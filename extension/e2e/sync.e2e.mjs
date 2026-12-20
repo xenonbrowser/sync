@@ -1527,8 +1527,11 @@ try {
     const sec = await dashboardPage("/security");
     await sec.getByLabel("Current password").fill(CURRENT_PASSWORD);
     await sec.getByLabel("New password", { exact: true }).fill(CHANGED);
-    await sec.getByRole("button", { name: "Update password" }).click();
+    const submit = sec.getByRole("button", { name: "Update password" });
+    await submit.click();
+    // The form's own message: the toast repeats the same text outside it.
     const updated = await sec
+      .locator("form", { has: submit })
       .getByText("Password updated.")
       .waitFor({ timeout: 30_000 })
       .then(
