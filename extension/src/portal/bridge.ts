@@ -151,6 +151,9 @@ interface BridgeSession {
   knownFolderTitles: Map<string, string>;
   knownDeviceIds: Set<string>;
   nonEmptyFolderIds: Set<string>;
+  // Title each folder had before this session first renamed it, so a delete
+  // prompt never shows a name the page chose.
+  titlesBeforeRename: Map<string, string>;
 }
 
 interface PendingApproval {
@@ -475,6 +478,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
           knownFolderTitles: new Map(),
           knownDeviceIds: new Set(),
           nonEmptyFolderIds: new Set(),
+          titlesBeforeRename: new Map(),
         });
         return {
           type: "vault.unlocked",
@@ -531,6 +535,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
               return { type: "vault.error", code: "failed" };
             }
           }
+          folderTitle = session.titlesBeforeRename.get(mutation.id) ?? folderTitle;
           if (childCount > 0) {
             const decision = await requestApproval(sender, {
               kind: "folder.delete",
@@ -545,9 +550,18 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
             }
           }
         }
+        const titleBeforeRename =
+          mutation.op === "folder.rename" ? session.knownFolderTitles.get(mutation.id) : undefined;
         try {
           const outcome = await deps.applyMutation(mutation);
           if (outcome !== "ok") return { type: "vault.error", code: outcome };
+          if (
+            mutation.op === "folder.rename" &&
+            titleBeforeRename !== undefined &&
+            !session.titlesBeforeRename.has(mutation.id)
+          ) {
+            session.titlesBeforeRename.set(mutation.id, titleBeforeRename);
+          }
           const snapshot = await deps.readSnapshot();
           recordSnapshot(session, snapshot);
           return { type: "vault.mutated", snapshot };

@@ -471,6 +471,61 @@ describe("portal Vault bridge", () => {
     vi.useRealTimers();
   });
 
+  it("names a folder in its delete prompt by its title from before the session renamed it", async () => {
+    const titles = new Map([
+      ["f-1", "Bookmarks Bar"],
+      ["f-full", "Projects"],
+      ["f-work", "Work"],
+    ]);
+    const prompts: Array<{ requestId: string; prompt: ApprovalPromptContext }> = [];
+    const bridge = createPortalBridge({
+      isHostedEnrolled: async () => true,
+      openApprovalPrompt: async (requestId, _origin, prompt) => {
+        prompts.push({ requestId, prompt });
+        return { windowId: 7 };
+      },
+      readSnapshot: async () =>
+        sampleSnapshot({
+          bookmarks: [
+            { id: "bm-1", title: "A", url: "https://a.example/", parent: "f-full", position: "000000" },
+            { id: "bm-2", title: "B", url: "https://b.example/", parent: "f-work", position: "000000" },
+          ],
+          folders: [...titles].map(([id, title], i) => ({
+            id,
+            title,
+            parent: id === "f-1" ? null : "f-1",
+            position: String(i).padStart(6, "0"),
+          })),
+        }),
+      inspectFolderDelete: async (folderId) => ({ exists: true, title: titles.get(folderId) ?? "", childCount: 1 }),
+      applyMutation: async (m) => {
+        if (m.op === "folder.rename") titles.set(m.id, m.title);
+        return "ok";
+      },
+    });
+    const sender = { tabId: 8, origin: PORTAL_ORIGIN };
+    const unlockP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await vi.waitFor(() => expect(prompts).toHaveLength(1));
+    bridge.resolveApproval(prompts[0].requestId, true, 7);
+    const { sessionId } = (await unlockP) as { sessionId: string };
+    await bridge.handleRequest({ type: "vault.read", sessionId }, sender);
+    const mutate = (mutation: PortalMutation) =>
+      bridge.handleRequest({ type: "vault.mutate", sessionId, mutation }, sender);
+    const deletePromptFor = async (id: string) => {
+      const deleteP = mutate({ op: "folder.delete", id });
+      await vi.waitFor(() => expect(prompts.length).toBeGreaterThan(1));
+      const { requestId, prompt } = prompts.splice(1)[0];
+      bridge.resolveApproval(requestId, false, 7);
+      await deleteP;
+      return prompt;
+    };
+
+    expect((await mutate({ op: "folder.rename", id: "f-full", title: "Old screenshots" }))?.type).toBe("vault.mutated");
+    expect((await mutate({ op: "folder.rename", id: "f-full", title: "Empty" }))?.type).toBe("vault.mutated");
+    expect(await deletePromptFor("f-full")).toEqual({ kind: "folder.delete", folderTitle: "Projects", childCount: 1 });
+    expect(await deletePromptFor("f-work")).toEqual({ kind: "folder.delete", folderTitle: "Work", childCount: 1 });
+  });
+
   it("answers vault.unlock without a prompt for 10 seconds after a decline or a timeout", async () => {
     vi.useFakeTimers();
     let clock = 1_700_000_000_000;

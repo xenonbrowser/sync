@@ -1758,8 +1758,9 @@ disabled collections and excluded or blocked items are omitted and rejected.
 `vault.mutate` accepts only `http:` and `https:` URLs for bookmarks, accepts
 only IDs and parents present in the session's last returned snapshot, and opens
 a dedicated confirmation prompt in the client's own UI before deleting any
-folder that has children. Hosted clients never expose browsing history or
-incognito tabs over the bridge.
+folder that has children. That prompt names the folder by the title it had
+before the session first renamed it, so it never shows a name the page chose.
+Hosted clients never expose browsing history or incognito tabs over the bridge.
 
 #### Hosted vault API
 
