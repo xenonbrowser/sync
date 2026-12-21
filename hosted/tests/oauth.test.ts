@@ -95,7 +95,6 @@ test.each(["apple", "google", "github"] as const)(
     expect(first).toEqual({
       accountId: expect.any(String),
       token: expect.any(String),
-      refreshToken: expect.any(String),
       expiresAt: expect.any(Number),
       method: provider,
       scope: "manage",
@@ -317,22 +316,15 @@ test("deleting a social account removes its provider links from @convex-dev/auth
   expect(rows).toEqual([]);
 });
 
-test("refresh rotates the @convex-dev/auth token and revokes the session on spent-token replay", async () => {
+test("refresh is not an account route", async () => {
   const t = backend();
-  const initial = await signup(t);
-
-  const rotated = await ok(post(t, "refresh", { refreshToken: initial.refreshToken }));
-  expect(rotated.accountId).toBe(initial.accountId);
-  expect(rotated.refreshToken).not.toBe(initial.refreshToken);
-  await ok(post(t, "inventory", { accountId: initial.accountId }, rotated.token));
-
-  // Redeem the rotated token once so the initial token transitions from redeemed -> spent.
-  const second = await ok(post(t, "refresh", { refreshToken: rotated.refreshToken }));
-  await ok(post(t, "inventory", { accountId: initial.accountId }, second.token));
-
-  // Replaying the spent initial refresh token revokes the entire session.
-  expect((await post(t, "refresh", { refreshToken: initial.refreshToken })).status).toBe(401);
-  expect((await post(t, "inventory", { accountId: initial.accountId }, second.token)).status).toBe(401);
+  const refresh = await post(t, "refresh", { refreshToken: "r".repeat(43) });
+  const unknown = await post(t, "unknown", { refreshToken: "r".repeat(43) });
+  // The router echoes the path in its 404 body.
+  expect({ status: refresh.status, body: (await refresh.text()).replace("/refresh", "/unknown") }).toEqual({
+    status: unknown.status,
+    body: await unknown.text(),
+  });
 });
 
 test("auth module exports no public Convex functions", () => {

@@ -177,7 +177,6 @@ export async function signup(t: Backend, respond = passkey()) {
     expiresAt: session.expiresAt as number,
     accountId: session.accountId as string,
     token: session.token as string,
-    refreshToken: session.refreshToken as string,
   };
 }
 

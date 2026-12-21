@@ -161,18 +161,17 @@ export async function endSession(ctx: MutationCtx, sessionId: string) {
 const sessionReply = v.object({
   accountId: v.string(),
   token: v.string(),
-  refreshToken: v.string(),
   expiresAt: v.number(),
   method: authMethod,
   scope: v.literal("manage"),
 });
 type SessionReply = Infer<typeof sessionReply>;
-type TokenBundle = { accessToken: string; refreshToken: string; refreshTokenExpiresAt: number; userId: string };
+type TokenBundle = { accessToken: string; refreshTokenExpiresAt: number; userId: string };
 
 async function recordSessionProof(
   ctx: MutationCtx,
   account: Doc<"accounts">,
-  tokens: { accessToken: string; refreshToken: string; refreshTokenExpiresAt: number },
+  tokens: { accessToken: string; refreshTokenExpiresAt: number },
   method: "passkey" | OAuthProvider | "email",
 ) {
   const provedAt = Math.floor(Date.now() / 1000) * 1000;
@@ -189,7 +188,6 @@ async function recordSessionProof(
   return {
     accountId: account.accountId,
     token: tokens.accessToken,
-    refreshToken: tokens.refreshToken,
     expiresAt,
     method,
     scope: "manage" as const,
@@ -639,38 +637,7 @@ export const openEmailSession = internalMutation({
   },
 });
 
-// --- Session refresh, logout, deletion, and backup-restore revocation ---
-
-export const refreshToken = internalMutation({
-  args: { refreshToken: v.string() },
-  returns: v.union(v.null(), sessionReply),
-  handler: async (ctx, { refreshToken }) => {
-    const rotated = await ctx.runMutation(components.auth.public.refresh, {
-      refreshToken,
-      ...authTtl,
-    });
-    if (rotated.kind !== "rotated") return null;
-    const sessionId = decodeJwtSubject(rotated.tokens.accessToken);
-    const proof = await ctx.db
-      .query("sessionProofs")
-      .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
-      .unique();
-    const accountIdDoc = ctx.db.normalizeId("accounts", rotated.tokens.userId);
-    const account = accountIdDoc ? await ctx.db.get(accountIdDoc) : null;
-    if (!proof || !account || account.deleting || proof.expiresAt <= Date.now()) {
-      await endSession(ctx, sessionId);
-      return null;
-    }
-    return {
-      accountId: account.accountId,
-      token: rotated.tokens.accessToken,
-      refreshToken: rotated.tokens.refreshToken,
-      expiresAt: proof.expiresAt,
-      method: proof.method,
-      scope: "manage" as const,
-    };
-  },
-});
+// --- Logout, deletion, and backup-restore revocation ---
 
 // Ends every session of the account except `keep`, the caller's own when it changes a sign-in method.
 export async function revokeAccountSessions(ctx: MutationCtx, account: Doc<"accounts">, keep?: string) {

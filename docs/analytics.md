@@ -167,7 +167,7 @@ clear text. Object content, titles and URLs stay encrypted.
 | `requests.limited_minutes` | counter | minutes | Rate windows that filled. Requests refused in a full window are not counted individually. |
 | `service.heartbeat_minutes` | counter | minutes | Minutes in which the scheduled account sweep ran. |
 
-`<route>` is one of `begin`, `finish`, `inventory`, `logout`, `refresh`, `email_begin`,
+`<route>` is one of `begin`, `finish`, `inventory`, `logout`, `email_begin`,
 `email_finish`, `email_remove`, `passkeys_begin`, `passkeys_remove`, `oauth_begin`,
 `oauth_finish`, `oauth_remove`, `vault_initialize`, `recovery_begin`,
 `recovery_finish`, `pairing_begin`, `devices_revoke`, `reset_begin`,

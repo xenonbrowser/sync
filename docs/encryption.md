@@ -930,10 +930,12 @@ provider, re-authentication included) ends the email session closest to
 expiry and proceeds, so control of the mailbox alone cannot keep the owner
 out. With eight strong sessions it returns 409 `capacity`, and an email
 sign-in at the limit always does. `@convex-dev/auth` issues ES256 JWT
-access tokens signed by the deployment key (verified via `auth.config.ts`) and SHA-256-hashed
-rotating refresh tokens with fork detection, paired with `sessionProofs`
-for method and 5-minute freshness checks (`passkey`, `apple`, `google`,
-`github` qualify as fresh strong proof; `email` never does). Recheck access
+access tokens signed by the deployment key (verified via `auth.config.ts`),
+paired with `sessionProofs` for method and 5-minute freshness checks
+(`passkey`, `apple`, `google`, `github` qualify as fresh strong proof;
+`email` never does). The session core stores a SHA-256-hashed refresh token
+for each session internally, and no client receives one: the account API
+has no refresh route, so a session ends at its 15-minute expiry. Recheck access
 live against `components.auth.public.getSession` on every use. A bounded
 sweep removes expired proofs, ceremonies, and the service-wide minute
 counter. Account deletion revokes all sessions and calls `deleteUser` across
