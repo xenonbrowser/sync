@@ -12,7 +12,6 @@ use xenon_sync_server::auth::extractors::{
     write_device_revocation_cache_entry, write_web_session_cache_entry, SESSION_COOKIE_NAME,
 };
 use xenon_sync_server::config::Config;
-use xenon_sync_server::crypto::hash_token;
 use xenon_sync_server::middleware::rate_limit::{
     RateLimitPartition, RateLimiter, LOGIN_EMAIL_LIMIT, TOKEN_REFRESH_IP_LIMIT, TOKEN_REFRESH_LIMIT,
 };
@@ -195,56 +194,40 @@ async fn logout_does_not_return_no_content_when_revoke_fails(pool: PgPool) {
     me_after.assert_status_ok();
 }
 
-/// Unknown session cookies cost a database lookup each, so one address gets
-/// 60 lookups a minute that find nothing. After that an uncached cookie gets
-/// 429 without a lookup; a cached miss is still answered from the cache.
+/// A session cookie whose tag does not verify is refused before the
+/// database and the cache. The second server's database is unreachable, so
+/// any lookup would answer 500, not 401.
 #[sqlx::test(migrations = "./migrations")]
-async fn unknown_session_cookies_are_limited_per_address(pool: PgPool) {
-    let state = AppState::new(pool, test_config());
-    let server = server_for_state(state.clone());
-    let me_with_cookie = |value: &str| {
-        server
-            .get("/api/xenon/v1/auth/me")
-            .add_header("cookie", format!("{SESSION_COOKIE_NAME}={value}"))
-    };
+async fn session_cookies_with_a_bad_tag_are_refused_without_a_lookup(pool: PgPool) {
+    let healthy = server_for(pool);
+    let register_res = healthy
+        .post("/api/xenon/v1/auth/register")
+        .json(&register_json(
+            "forged-cookie@example.com",
+            "correct horse battery staple",
+        ))
+        .await;
+    register_res.assert_status_ok();
+    let valid = register_res.cookie(SESSION_COOKIE_NAME).value().to_string();
+    let untagged = valid.split_once('.').map_or(valid.as_str(), |(id, _)| id);
+    let last = if valid.ends_with('A') { 'B' } else { 'A' };
+    let tampered = format!("{}{last}", &valid[..valid.len() - 1]);
 
-    for i in 0..60 {
-        me_with_cookie(&format!("unknown-{i}"))
+    let broken_pool = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_lazy("postgres://baduser:badpass@127.0.0.1:1/nonexistent")
+        .expect("connect_lazy must not eagerly connect");
+    let state = AppState::new(broken_pool, test_config());
+    let broken = server_for_state(state.clone());
+
+    for forged in [tampered.as_str(), untagged, "A".repeat(43).as_str()] {
+        broken
+            .get("/api/xenon/v1/auth/me")
+            .add_header("cookie", format!("{SESSION_COOKIE_NAME}={forged}"))
             .await
             .assert_status_unauthorized();
     }
-    me_with_cookie("unknown-60")
-        .await
-        .assert_status(axum::http::StatusCode::TOO_MANY_REQUESTS);
-    // Refused before the lookup, so nothing was learned or cached about it.
-    assert!(!state
-        .web_session_cache
-        .contains_key(&hash_token("unknown-60")));
-
-    me_with_cookie("unknown-0")
-        .await
-        .assert_status_unauthorized();
-}
-
-/// A session that resolves gives its lookup back, so a valid session whose
-/// cache entry has lapsed never spends the unknown-cookie allowance.
-#[sqlx::test(migrations = "./migrations")]
-async fn valid_session_lookups_do_not_spend_the_unknown_cookie_allowance(pool: PgPool) {
-    let state = AppState::new(pool, test_config());
-    let server = server_for_state(state.clone());
-    server
-        .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
-            "session-miss@example.com",
-            "correct horse battery staple",
-        ))
-        .await
-        .assert_status_ok();
-
-    for _ in 0..61 {
-        state.web_session_cache.clear();
-        server.get("/api/xenon/v1/auth/me").await.assert_status_ok();
-    }
+    assert!(state.web_session_cache.is_empty());
 }
 
 /// Login attempts on one email from many IPs must still hit the

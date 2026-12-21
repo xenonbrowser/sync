@@ -122,13 +122,51 @@ pub fn validate_auth_key(auth_key: &str) -> anyhow::Result<()> {
 /// compared in constant time. For secrets checked after a lookup by some
 /// other key (an email, a request id) rather than by the hash itself.
 pub fn token_hash_matches(token: &str, stored_hash: &str) -> bool {
-    let computed = hash_token(token);
-    computed.len() == stored_hash.len()
-        && computed
-            .bytes()
-            .zip(stored_hash.bytes())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
+    constant_time_eq(hash_token(token).as_bytes(), stored_hash.as_bytes())
+}
+
+/// Whether `a` equals `b`, in time that depends only on their lengths.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
+/// Domain-separation label for the web session cookie MAC. Changing it
+/// signs out every web session.
+const WEB_SESSION_MAC_LABEL: &[u8] = b"xenonsync-web-session-mac-v1";
+
+/// The tag a web session cookie carries after its id: base64url (no
+/// padding) of HMAC-SHA256 over the id under a labelled subkey.
+fn web_session_tag(jwt_signing_key: &[u8], id: &str) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(&derive_subkey(jwt_signing_key, WEB_SESSION_MAC_LABEL))
+            .expect("HMAC accepts a key of any length");
+    mac.update(id.as_bytes());
+    base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        mac.finalize().into_bytes(),
+    )
+}
+
+/// A new web session cookie value, `<id>.<tag>`, and its [`hash_token`]
+/// for storage. The tag lets [`web_session_tag_verifies`] refuse a forged
+/// cookie without a database lookup (docs/security.md §5).
+pub fn generate_web_session_token(jwt_signing_key: &[u8]) -> (String, String) {
+    let id = random_urlsafe_token::<32>();
+    let token = format!("{id}.{}", web_session_tag(jwt_signing_key, &id));
+    let hash = hash_token(&token);
+    (token, hash)
+}
+
+/// Whether a session cookie value carries the tag this server gives its id.
+/// A valid tag only means this server minted the cookie: the session must
+/// still be looked up.
+pub fn web_session_tag_verifies(jwt_signing_key: &[u8], token: &str) -> bool {
+    token.split_once('.').is_some_and(|(id, tag)| {
+        constant_time_eq(
+            web_session_tag(jwt_signing_key, id).as_bytes(),
+            tag.as_bytes(),
+        )
+    })
 }
 
 /// A login-with-device public key (docs/encryption.md §9.2) must be an
@@ -148,6 +186,16 @@ pub fn validate_ecdh_public_key(public_key: &str) -> anyhow::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// A purpose-specific subkey of the server's signing key: HMAC-SHA256 of
+/// `label` under `jwt_signing_key`. Each use of the signing key outside JWTs
+/// takes its own label, so no output can coincide with another use (F-05).
+fn derive_subkey(jwt_signing_key: &[u8], label: &[u8]) -> [u8; 32] {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(jwt_signing_key).expect("HMAC accepts a key of any length");
+    mac.update(label);
+    mac.finalize().into_bytes().into()
 }
 
 /// Domain-separation label for the key behind `fake_kdf_salt_for_unknown_email`.
@@ -172,13 +220,9 @@ const FAKE_SALT_KEY_LABEL: &[u8] = b"xenonsync-prelogin-fake-salt-v1";
 /// and let the salt length alone distinguish real accounts from fake ones
 /// (F-01).
 pub fn fake_kdf_salt_for_unknown_email(jwt_signing_key: &[u8], email: &str) -> String {
-    let mut subkey_mac =
-        Hmac::<Sha256>::new_from_slice(jwt_signing_key).expect("HMAC accepts a key of any length");
-    subkey_mac.update(FAKE_SALT_KEY_LABEL);
-    let subkey = subkey_mac.finalize().into_bytes();
-
     let mut mac =
-        Hmac::<Sha256>::new_from_slice(&subkey).expect("HMAC accepts a key of any length");
+        Hmac::<Sha256>::new_from_slice(&derive_subkey(jwt_signing_key, FAKE_SALT_KEY_LABEL))
+            .expect("HMAC accepts a key of any length");
     mac.update(email.as_bytes());
     let digest = mac.finalize().into_bytes();
     base64::Engine::encode(
