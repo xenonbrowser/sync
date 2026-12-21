@@ -5,7 +5,7 @@
 # cannot change what we ship. The tag is kept for readability (Docker ignores
 # it when a digest is present); its major matches .node-version. Refresh with:
 #   docker buildx imagetools inspect <tag>
-FROM node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS builder
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder
 
 # Node 25 and later ship without Corepack; it installs the pnpm that the root
 # package.json's packageManager names.
