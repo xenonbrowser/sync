@@ -2,6 +2,7 @@ use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use hmac::{Hmac, KeyInit, Mac};
 use rand::Rng;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 /// Max Argon2 jobs running at once, process-wide. Each one burns tens of ms
@@ -24,29 +25,46 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
         .is_ok()
 }
 
+/// Runs `job` on the blocking pool under an `ARGON2_CONCURRENCY_LIMIT` permit.
+/// The permit moves into the blocking task, so it is released when the job
+/// finishes, not when the caller's future is dropped: a blocking task can't
+/// be cancelled, and a disconnecting client must not free a slot for the next
+/// hash while its own keeps running. Errors if the semaphore is closed or the
+/// job panics.
+async fn run_with_argon2_permit<T: Send + 'static>(
+    semaphore: &Arc<Semaphore>,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> anyhow::Result<T> {
+    let permit = semaphore
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| anyhow::anyhow!("argon2 semaphore is closed"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        job()
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("password hashing task panicked: {e}"))
+}
+
 /// Runs `hash_password` on the blocking pool so the CPU-heavy hash doesn't
 /// stall a Tokio worker. Holds an `ARGON2_CONCURRENCY_LIMIT` permit while it runs.
 pub async fn hash_password_async(
     password: String,
-    semaphore: &Semaphore,
+    semaphore: &Arc<Semaphore>,
 ) -> anyhow::Result<String> {
-    let _permit = semaphore
-        .acquire()
-        .await
-        .expect("argon2 semaphore is never closed");
-    tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(|e| anyhow::anyhow!("password hashing task panicked: {e}"))?
+    run_with_argon2_permit(semaphore, move || hash_password(&password)).await?
 }
 
 /// Async version of `verify_password`; see `hash_password_async`.
-/// A panic in the task counts as a failed check.
-pub async fn verify_password_async(password: String, hash: String, semaphore: &Semaphore) -> bool {
-    let _permit = match semaphore.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => return false,
-    };
-    tokio::task::spawn_blocking(move || verify_password(&password, &hash))
+/// A closed semaphore or a panic in the task counts as a failed check.
+pub async fn verify_password_async(
+    password: String,
+    hash: String,
+    semaphore: &Arc<Semaphore>,
+) -> bool {
+    run_with_argon2_permit(semaphore, move || verify_password(&password, &hash))
         .await
         .unwrap_or(false)
 }
@@ -188,6 +206,86 @@ mod tests {
         let hash = "$argon2id$v=19$m=19456,t=2,p=1$8dRwXc1cT0WrCjK13mMpDw$BA4QZl2qoBa3sZR4IfjmAKO/UuubfDk3vTz+Nk1t2ZU";
         assert!(verify_password("correct horse battery staple", hash));
         assert!(!verify_password("wrong password", hash));
+    }
+
+    /// A dropped request future must not hand its permit to the next hash
+    /// while its blocking job is still running (XSYNC-60).
+    #[tokio::test]
+    async fn permit_is_held_until_the_job_finishes_even_if_the_caller_is_dropped() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const LIMIT: usize = 2;
+        let semaphore = Arc::new(Semaphore::new(LIMIT));
+        let running = Arc::new(AtomicUsize::new(0));
+        let max_running = Arc::new(AtomicUsize::new(0));
+        // Jobs block on a read lock while the test holds the write lock.
+        let gate = Arc::new(tokio::sync::RwLock::new(()));
+        let held = gate.write().await;
+
+        let start = |semaphore: &Arc<Semaphore>| {
+            let (semaphore, running, max_running, gate) = (
+                semaphore.clone(),
+                running.clone(),
+                max_running.clone(),
+                gate.clone(),
+            );
+            tokio::spawn(async move {
+                run_with_argon2_permit(&semaphore, move || {
+                    let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_running.fetch_max(now, Ordering::SeqCst);
+                    drop(gate.blocking_read());
+                    running.fetch_sub(1, Ordering::SeqCst);
+                })
+                .await
+            })
+        };
+
+        async fn wait_until(what: &str, done: impl Fn() -> bool) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !done() {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("timed out: {what}"));
+        }
+
+        let first: Vec<_> = (0..LIMIT).map(|_| start(&semaphore)).collect();
+        wait_until("the first jobs start", || {
+            running.load(Ordering::SeqCst) == LIMIT
+        })
+        .await;
+        for handle in first {
+            handle.abort();
+            assert!(handle.await.unwrap_err().is_cancelled());
+        }
+        assert_eq!(
+            semaphore.available_permits(),
+            0,
+            "a dropped caller released its permit while its job still runs"
+        );
+
+        let second: Vec<_> = (0..LIMIT).map(|_| start(&semaphore)).collect();
+        drop(held);
+        for handle in second {
+            handle.await.unwrap().unwrap();
+        }
+        // The aborted first jobs are detached, so their permits come back
+        // whenever they finish, not before the second batch does.
+        wait_until("every permit returns", || {
+            semaphore.available_permits() == LIMIT
+        })
+        .await;
+        assert!(max_running.load(Ordering::SeqCst) <= LIMIT);
+    }
+
+    #[tokio::test]
+    async fn verify_password_async_fails_on_a_closed_semaphore() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        let hash = hash_password("pw").unwrap();
+        assert!(verify_password_async("pw".into(), hash.clone(), &semaphore).await);
+        semaphore.close();
+        assert!(!verify_password_async("pw".into(), hash, &semaphore).await);
     }
 
     #[test]
