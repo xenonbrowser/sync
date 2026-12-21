@@ -469,7 +469,8 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
         return {
           type: "vault.unlocked",
           sessionId,
-          capabilities: ["bookmarks", "tabs", "devices", "edit"],
+          // Encrypted device inventory and `device.rename` are enabled once XSYNC-1 lands.
+          capabilities: ["bookmarks", "tabs", "edit"],
           expiresAt: ts + SESSION_IDLE_MS,
         };
       }

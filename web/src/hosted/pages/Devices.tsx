@@ -25,7 +25,7 @@ export default function Devices() {
   const [renaming, setRenaming] = useState<{ deviceId: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const canRename = vaultStatus === "unlocked" && capabilities.includes("edit");
+  const canRename = vaultStatus === "unlocked" && capabilities.includes("devices") && capabilities.includes("edit");
 
   async function saveRename(e: React.FormEvent) {
     e.preventDefault();

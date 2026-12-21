@@ -2,6 +2,7 @@
 // Only the ephemeral PKCE state of an in-flight top-level sign-in ever enters
 // sessionStorage, and it is removed as soon as the callback returns; session
 // tokens and account IDs never leave memory.
+import { routerBasename } from "@/design";
 import { LocalizedError } from "@/i18n/localized-error";
 import { OAUTH_PROVIDERS, type OAuthProvider } from "./api";
 
@@ -127,14 +128,19 @@ export function deliverPopupCallback(flow: string, code: string | null, error: s
   }
 }
 
+function signInCallbackUrl(): URL {
+  const base = routerBasename() ?? "";
+  return new URL(`${base}/sign-in`, window.location.origin);
+}
+
 export function popupRedirectTo(flow: string): string {
-  const url = new URL("/sign-in", window.location.origin);
+  const url = signInCallbackUrl();
   url.searchParams.set(OAUTH_FLOW_PARAM, flow);
   return url.toString();
 }
 
 export function signInRedirectTo(): string {
-  return new URL("/sign-in", window.location.origin).toString();
+  return signInCallbackUrl().toString();
 }
 
 /** Waits for the popup opened for `flow` to return its one-time ticket code. */

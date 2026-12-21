@@ -261,7 +261,7 @@ describe("portal Vault bridge", () => {
     expect(await unlockPromise).toMatchObject({
       type: "vault.unlocked",
       sessionId: expect.any(String),
-      capabilities: ["bookmarks", "tabs", "devices", "edit"],
+      capabilities: ["bookmarks", "tabs", "edit"],
     });
   });
 

@@ -75,19 +75,20 @@ function HostedVaultScope({ children }: { children: ReactNode }) {
     setStatus(actions?.includes("vault") ? "locked" : "unavailable");
   }, []);
 
-  // Lock on unmount (sign-out or account switch) and on pagehide.
+  // Lock on pagehide (clearing React state so bfcache cannot restore stale
+  // decrypted items) and release the session ref on unmount.
   useEffect(() => {
     const onHide = () => {
-      const active = sessionIdRef.current;
-      sessionIdRef.current = null;
-      if (active) lockClientVault(active);
+      if (sessionIdRef.current) clearUnlocked("locked");
     };
     window.addEventListener("pagehide", onHide);
     return () => {
       window.removeEventListener("pagehide", onHide);
-      onHide();
+      const active = sessionIdRef.current;
+      sessionIdRef.current = null;
+      if (active) lockClientVault(active);
     };
-  }, []);
+  }, [clearUnlocked]);
 
   const unlock = useCallback(async () => {
     setError(null);

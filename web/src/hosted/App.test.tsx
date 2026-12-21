@@ -5,7 +5,7 @@ import "@/i18n";
 import { installHandoffReceiver } from "../../design-check/handoff-receiver";
 import type { Inventory } from "./api";
 import HostedApp from "./App";
-import { oauthBrowser } from "./oauth";
+import { oauthBrowser, popupRedirectTo, signInRedirectTo } from "./oauth";
 
 // The portal runs against a fake account service at the HTTP boundary: every
 // request goes through the real client, so URLs, headers and bodies are what a
@@ -621,8 +621,57 @@ describe("Xenon Account portal", () => {
       await user.click(screen.getByRole("button", { name: "Lock" }));
       expect(await screen.findByRole("button", { name: "Unlock with Xenon" })).toBeInTheDocument();
       expect(receiver.received.some((msg) => msg.type === "vault.lock")).toBe(true);
+
+      // Re-unlock, then dispatch pagehide (bfcache): rendered Vault state must clear.
+      await user.click(screen.getByRole("button", { name: "Unlock with Xenon" }));
+      expect(await screen.findByRole("link", { name: "Xenon" })).toBeInTheDocument();
+      window.dispatchEvent(new Event("pagehide"));
+      expect(await screen.findByRole("button", { name: "Unlock with Xenon" })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Xenon" })).not.toBeInTheDocument();
     } finally {
       receiver.stop();
+    }
+  });
+
+  it("hides device renaming when the unlocked bridge does not advertise devices capability", async () => {
+    const receiver = installHandoffReceiver({
+      actions: ["vault"],
+      answer: "opened",
+      vault: {
+        unlock: "approved",
+        capabilities: ["bookmarks", "tabs", "edit"],
+        state: {
+          folders: [{ id: "f-1", title: "Work", parent: null, position: "000000" }],
+          bookmarks: [],
+          tabs: [],
+          windows: [],
+          tabGroups: [],
+          devices: [],
+        },
+      },
+    });
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      await openPage(user, "Vault");
+      await user.click(await screen.findByRole("button", { name: "Unlock with Xenon" }));
+      await screen.findByRole("button", { name: "Lock" });
+
+      await openPage(user, "Devices");
+      expect(await screen.findByText("Device 1")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Rename/ })).not.toBeInTheDocument();
+    } finally {
+      receiver.stop();
+    }
+  });
+
+  it("preserves a configured base path in OAuth sign-in and popup callback URLs", () => {
+    vi.stubEnv("BASE_URL", "/sync/");
+    try {
+      expect(signInRedirectTo()).toBe(`${window.location.origin}/sync/sign-in`);
+      expect(popupRedirectTo("flow-1")).toBe(`${window.location.origin}/sync/sign-in?flow=flow-1`);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
