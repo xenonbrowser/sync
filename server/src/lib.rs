@@ -68,10 +68,7 @@ pub fn app(state: AppState) -> Router {
         .nest("/auth", auth::routes::router())
         .nest("/devices", devices::routes::router())
         .nest("/sync", sync::routes::router())
-        .nest(
-            "/restore-points",
-            restore_points::routes::router(state.config.restore_points.max_bytes),
-        )
+        .nest("/restore-points", restore_points::routes::router())
         .nest("/rulesets", rulesets::routes::router())
         .nest("/backups", backup::status::router())
         .route("/ws", get(websocket::ws_handler))

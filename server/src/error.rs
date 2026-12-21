@@ -37,6 +37,11 @@ pub enum AppError {
     // 503, not 429: the client did nothing wrong and should just retry.
     #[error("server busy, try again shortly")]
     Busy,
+    #[error("request body too large")]
+    PayloadTooLarge,
+    // The request body stopped arriving (`middleware::upload_gate`).
+    #[error("request body timed out")]
+    RequestTimeout,
     #[error("database error")]
     Database {
         source: anyhow::Error,
@@ -74,6 +79,16 @@ impl IntoResponse for AppError {
                 self.to_string(),
             ),
             AppError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy", self.to_string()),
+            AppError::PayloadTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                self.to_string(),
+            ),
+            AppError::RequestTimeout => (
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                self.to_string(),
+            ),
             // Logged by `deleted_account_guard` instead, which first checks
             // whether the request's account was deleted mid-request.
             AppError::Database {

@@ -1,13 +1,11 @@
 use std::time::Duration;
 
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::extract::{Query, Request, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use serde::Deserialize;
-use tower::limit::ConcurrencyLimitLayer;
 
 use crate::auth::extractors::AnyAuthenticatedUser;
 use crate::auth::model::AuthenticatedDevice;
@@ -41,7 +39,8 @@ const MAX_UPLOAD_BODY_BYTES: usize = MAX_OPERATIONS_PER_BATCH * MAX_PAYLOAD_BYTE
 
 /// Max `/operations` requests read at once, across all users. Caps memory
 /// at `MAX_CONCURRENT_UPLOADS * MAX_UPLOAD_BODY_BYTES`; extra requests wait.
-const MAX_CONCURRENT_UPLOADS: usize = 16;
+/// One account holds at most two (`middleware::upload_gate`).
+pub const MAX_CONCURRENT_UPLOADS: usize = 16;
 
 /// Clients below the minimum protocol version can't write, but can still
 /// read (docs/protocol.md §13). The header is required.
@@ -58,15 +57,8 @@ pub(crate) fn reject_if_protocol_too_old(headers: &HeaderMap, state: &AppState) 
 }
 
 pub fn router() -> Router<AppState> {
-    // Only this route gets the large body limit; the rest keep 2MB.
-    let upload_route = Router::new()
-        .route("/operations", post(upload))
-        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
-        // Added last so it runs first, before any body bytes are read.
-        .layer(ConcurrencyLimitLayer::new(MAX_CONCURRENT_UPLOADS));
-
     Router::new()
-        .merge(upload_route)
+        .route("/operations", post(upload))
         .route("/changes", get(download))
         .route("/snapshot", get(snapshot))
         .route("/stats", get(super::stats::stats))
@@ -74,14 +66,17 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn upload(
-    device: AuthenticatedDevice,
     State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
+    request: Request,
 ) -> AppResult<Json<UploadResponse>> {
-    reject_if_protocol_too_old(&headers, &state)?;
+    let upload = state
+        .sync_upload_gate
+        .receive(&state, request, MAX_UPLOAD_BODY_BYTES)
+        .await?;
+    let device = &upload.device;
+    reject_if_protocol_too_old(&upload.headers, &state)?;
 
-    // Rate limit before parsing JSON, which is the costly part. `Bytes` only
+    // Rate limit before parsing JSON, which is the costly part. The gate only
     // buffers the raw body.
     enforce(
         &state.rate_limiter,
@@ -89,7 +84,7 @@ async fn upload(
         &device.device_id.to_string(),
     )?;
 
-    let mut req: UploadRequest = serde_json::from_slice(&body)
+    let mut req: UploadRequest = serde_json::from_slice(&upload.body)
         .map_err(|e| AppError::Validation(format!("invalid request body: {e}")))?;
 
     if req.operations.len() > MAX_OPERATIONS_PER_BATCH {
@@ -100,7 +95,7 @@ async fn upload(
 
     crate::devices::touch_last_seen_background(&state, device.device_id);
 
-    let outcome = process_batch(&state, &device, &mut req.operations).await?;
+    let outcome = process_batch(&state, device, &mut req.operations).await?;
 
     if !outcome.accepted.is_empty() {
         state.notifications().notify_changes(
