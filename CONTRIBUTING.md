@@ -244,7 +244,8 @@ Every pull request, every push to `main` and every manual run runs
 [`.github/ci-suites.json`](.github/ci-suites.json) routes changed paths to six
 suites. The Rust `server` and Convex `hosted` jobs are independent. Changes
 to `hosted/`, `extension/` or `web/` select their own suite and `js` for
-lint, formatting and the npm audit. The shared protocol fixture also
+lint and formatting. The `cargo audit` and `pnpm audit` jobs belong to no
+suite: every run runs both, whatever changed. The shared protocol fixture also
 selects `hosted` and `server`. The `conformance` suite compares the outcomes
 both of those jobs publish across all
 [seven configurations](docs/testing.md#conformance-across-configurations).
@@ -289,7 +290,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 
 # repository root
 pnpm lint && pnpm fmt:check
-pnpm audit --prod --audit-level high
+pnpm audit --audit-level moderate
 node --test "conformance/*.test.mjs"   # the gate's own tests; the full comparison is in docs/testing.md
 ```
 

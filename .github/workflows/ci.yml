@@ -257,12 +257,12 @@ jobs:
         run: cargo check --locked --lib --bins
 
   # Known-vulnerability scan of every crate in server/Cargo.lock, kept apart
-  # from the tests so a new advisory shows up as its own failure. No advisory
-  # is ignored.
+  # from the tests so a new advisory shows up as its own failure. It runs on
+  # every CI run, whatever changed, so a run on main or a documentation-only
+  # pull request still audits. A vulnerability advisory fails it; unmaintained
+  # and yanked warnings are reported for review (docs/security.md).
   server-audit:
     name: server / audit (cargo)
-    needs: changes
-    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -340,8 +340,10 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install Playwright Chromium for design audit
+        env:
+          CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
         run: |
-          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" == "true" ]]; then
+          if [[ "$CACHE_HIT" == "true" ]]; then
             pnpm exec playwright-core install-deps chromium
           else
             pnpm exec playwright-core install --with-deps chromium
@@ -424,13 +426,11 @@ jobs:
       - run: pnpm lint
       - run: pnpm fmt:check
 
-  # Known-vulnerability scan of what ships: the runtime npm dependencies of
-  # every workspace package (high and above), read from pnpm-lock.yaml with
-  # nothing installed.
+  # Known-vulnerability scan of every npm dependency of every workspace
+  # package, read from pnpm-lock.yaml with nothing installed. Like
+  # server-audit it runs on every CI run, whatever changed.
   pnpm-audit:
     name: js / audit (pnpm)
-    needs: changes
-    if: needs.changes.outputs.js == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -442,7 +442,7 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - run: pnpm audit --prod --audit-level high
+      - run: pnpm audit --audit-level moderate
 
   gate:
     name: CI Gate
@@ -456,6 +456,6 @@ jobs:
           needs: ${{ toJSON(needs) }}
           selected: ${{ needs.changes.outputs.suites }}
           jobs: >-
-            {"server": ["server"], "server-rules": ["server"], "server-audit": ["server"],
+            {"server": ["server"], "server-rules": ["server"],
             "extension": ["extension"], "web": ["web"], "hosted": ["hosted"],
-            "conformance": ["conformance"], "lint": ["js"], "pnpm-audit": ["js"]}
+            "conformance": ["conformance"], "lint": ["js"]}
