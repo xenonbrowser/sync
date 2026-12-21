@@ -20,8 +20,8 @@ pub(crate) struct SyncStats {
     pub(crate) bookmarks: i64,
     pub(crate) history_visits: i64,
     pub(crate) tabs: i64,
-    /// Bytes of `sync_operations.payload` currently on disk for this
-    /// account (F-04). See `Config::max_account_storage_bytes`.
+    /// Sync data bytes this account stores (F-04). See
+    /// `Config::max_account_storage_bytes`.
     pub(crate) storage_bytes: i64,
     /// The account's storage cap, so the dashboard can render usage
     /// relative to it without hardcoding the default.

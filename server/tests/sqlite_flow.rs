@@ -595,6 +595,46 @@ async fn snapshot_parts_restore_together_and_detect_missing_data() {
     read().await.assert_status_internal_server_error();
 }
 
+impl Installation {
+    async fn usage(&self) -> uploads::Usage {
+        let mut conn = self.probe().await;
+        let counters = sqlx::query_as(uploads::Usage::COUNTERS)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        let parts: Vec<Vec<u8>> = sqlx::query_scalar(uploads::Usage::PARTS)
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+        uploads::Usage::new(counters, &parts)
+    }
+}
+
+#[tokio::test]
+async fn compacted_objects_keep_their_quota() {
+    let dir = Installation::new();
+    dir.init();
+    let mut config = dir.config();
+    config.max_account_storage_bytes = 20_000;
+    let db = database::connect(&config).await.unwrap();
+    let state = AppState::new(db, config);
+    uploads::compacted_objects_keep_their_quota(&state, || dir.usage()).await;
+}
+
+#[tokio::test]
+async fn compaction_recounts_rewritten_object() {
+    let dir = Installation::new();
+    dir.init();
+    let state = dir.start().await;
+    let forget = || async {
+        sqlx::query("UPDATE sync_stats SET storage_bytes = 0")
+            .execute(&mut dir.probe().await)
+            .await
+            .unwrap();
+    };
+    uploads::compaction_recounts_rewritten_object(&state, || dir.usage(), forget).await;
+}
+
 #[tokio::test]
 async fn independent_installations_cannot_share_backup_retention() {
     let one = Installation::new();

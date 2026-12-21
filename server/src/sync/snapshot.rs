@@ -344,6 +344,13 @@ fn compress_json(json: &[u8]) -> AppResult<Vec<u8>> {
     Ok(encoder.finish().map_err(anyhow::Error::from)?)
 }
 
+/// The JSON size of a part [`compress_json`] wrote: gzip's ISIZE trailer
+/// (RFC 1952), exact because every part is capped below 4 GiB.
+pub(crate) fn uncompressed_len(part: &[u8]) -> i64 {
+    part.last_chunk::<4>()
+        .map_or(0, |size| u32::from_le_bytes(*size).into())
+}
+
 /// Group whole objects into independently readable JSON arrays. A bulk
 /// history object can exceed the target on its own (up to 96 MiB). The
 /// same hard read/write cap still applies to every individual array.
