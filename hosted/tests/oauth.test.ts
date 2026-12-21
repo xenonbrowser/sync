@@ -363,3 +363,23 @@ test("oauth/begin enforces origin, rejects disabled providers without writing ro
   expect(started.redirect).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize\?/);
   expect(started.state).toEqual(expect.any(String));
 });
+
+test("oauth/begin requests only the scope that carries each provider's account ID", async () => {
+  for (const provider of ["APPLE", "GOOGLE", "GITHUB"])
+    for (const part of ["CLIENT_ID", "CLIENT_SECRET", "TEAM_ID", "KEY_ID", "PRIVATE_KEY"])
+      vi.stubEnv(`AUTH_${provider}_${part}`, "configured");
+  vi.stubEnv("CLIENT_ID", "client");
+  const t = backend();
+  const requested: Record<string, unknown> = {};
+  for (const provider of ["apple", "google", "github"] as const) {
+    const started = await ok(post(t, "oauth/begin", { provider, redirectTo: `${origin}/sign-in` }));
+    const query = new URL(started.redirect).searchParams;
+    requested[provider] = { scope: query.get("scope"), responseMode: query.get("response_mode") };
+  }
+  // Apple gets no scope parameter at all, and still posts its callback.
+  expect(requested).toEqual({
+    apple: { scope: null, responseMode: "form_post" },
+    google: { scope: "openid", responseMode: null },
+    github: { scope: "user:email", responseMode: null },
+  });
+});

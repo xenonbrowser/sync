@@ -147,9 +147,11 @@ contents or device names. It processes an email address when you enter one.
 
 **Optional social sign-in.** If you choose to sign in with Apple, Google or
 GitHub, that provider learns that you signed in to Xenon Account at that
-time. Xenon receives your provider account ID through `@convex-dev/auth`'s
-isolated OAuth components, stores only that ID linked to your random account
-ID, and discards your name, email address, avatar and OAuth tokens. At
+time. Xenon asks Apple and Google for your account ID only. GitHub has no
+narrower permission, so a GitHub sign-in also returns your public profile and
+email addresses. Xenon receives this through `@convex-dev/auth`'s isolated
+OAuth components, stores only the provider account ID linked to your random
+account ID, and discards everything else, including OAuth tokens. At
 `@convex-dev/auth@2.1.0`, expired OAuth authorization-request hashes and
 encrypted one-time ticket rows in those components are not yet swept
 automatically. Social sign-in never receives or unlocks your encrypted data.

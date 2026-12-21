@@ -912,7 +912,12 @@ challenge expires after two minutes.
 
 Standalone social sign-in (Sign in with Apple, Google, and GitHub) uses
 PKCE and server-side code exchange in `@convex-dev/auth`'s isolated
-provider components (`/oauth/{apple,google,github}/callback`). Each
+provider components (`/oauth/{apple,google,github}/callback`). The
+authorization request asks for the account ID only: Google gets the scope
+`openid`, and Apple gets no `scope` parameter (its callback still arrives
+by `response_mode=form_post`). GitHub gets `user:email`, the least the
+component needs to read `/user/emails`, so a GitHub sign-in still returns
+the public profile and email addresses to the service. Each
 provider component persists only `{ providerAccountId, userId }`,
 discarding names, emails, avatars, and OAuth tokens, and never auto-links
 accounts by email. Short-lived callback tickets encrypt their transient

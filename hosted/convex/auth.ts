@@ -85,7 +85,8 @@ const providerConfig = {
     component: components.authApple,
     componentPath: "authApple",
     authorizationEndpoint: "https://appleid.apple.com/auth/authorize",
-    scopes: ["name", "email"] as const,
+    // Apple: no scope. Sign-in reads only the ID token's `sub`.
+    scopes: [] as const,
     callbackMethod: "POST" as const,
     requiredEnv: ["AUTH_APPLE_CLIENT_ID", "AUTH_APPLE_TEAM_ID", "AUTH_APPLE_KEY_ID", "AUTH_APPLE_PRIVATE_KEY"] as const,
     extractId: (payload: { claims?: { sub?: unknown } }) =>
@@ -95,7 +96,7 @@ const providerConfig = {
     component: components.authGoogle,
     componentPath: "authGoogle",
     authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
-    scopes: ["openid", "email", "profile"] as const,
+    scopes: ["openid"] as const,
     callbackMethod: "GET" as const,
     requiredEnv: ["AUTH_GOOGLE_CLIENT_ID", "AUTH_GOOGLE_CLIENT_SECRET"] as const,
     extractId: (payload: { claims?: { sub?: unknown } }) =>
@@ -105,7 +106,8 @@ const providerConfig = {
     component: components.authGithub,
     componentPath: "authGithub",
     authorizationEndpoint: "https://github.com/login/oauth/authorize",
-    scopes: ["read:user", "user:email"] as const,
+    // @convex-dev/auth fetches /user/emails, which needs user:email; /user is public.
+    scopes: ["user:email"] as const,
     callbackMethod: "GET" as const,
     requiredEnv: ["AUTH_GITHUB_CLIENT_ID", "AUTH_GITHUB_CLIENT_SECRET"] as const,
     extractId: (payload: { userInfoResponses?: { user?: { id?: unknown } } }) => {
@@ -500,7 +502,7 @@ export const beginOauth = internalMutation({
     url.searchParams.set("state", state);
     url.searchParams.set("code_challenge", await sha256Base64Url(codeVerifier));
     url.searchParams.set("code_challenge_method", "S256");
-    url.searchParams.set("scope", cfg.scopes.join(" "));
+    if (cfg.scopes.length) url.searchParams.set("scope", cfg.scopes.join(" "));
     if (cfg.callbackMethod === "POST") url.searchParams.set("response_mode", "form_post");
     return { redirect: url.toString(), state };
   },
