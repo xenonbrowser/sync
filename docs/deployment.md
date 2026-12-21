@@ -635,7 +635,7 @@ its working directory). The Compose files pass through the ones marked
 | `FILE_STORAGE_S3_BUCKET` | required for `s3` | Bucket name. The server never creates or configures it |
 | `FILE_STORAGE_S3_PREFIX` | empty | Key prefix, so one bucket can hold other data. The server touches no key outside it |
 | `FILE_STORAGE_S3_ACCESS_KEY_ID`, `FILE_STORAGE_S3_SECRET_ACCESS_KEY` | required for `s3` | Credentials for that prefix. They stay in the server's environment and never reach a client |
-| `RESTORE_POINT_MAX_BYTES` | `33554432` | Max size of one bookmark restore point (32 MiB). **C** |
+| `RESTORE_POINT_MAX_BYTES` | `33554432` | Max size of one bookmark restore point (32 MiB). The bundled nginx accepts uploads up to this default plus 64 KiB (`web/nginx.conf`), so a larger value also needs that location's `client_max_body_size` raised. **C** |
 | `RESTORE_POINT_MAX_ACCOUNT_BYTES` | `1073741824` | Restore point bytes per account (1 GiB), separate from `MAX_ACCOUNT_STORAGE_BYTES`. **C** |
 | `RESTORE_POINT_MAX_PER_ACCOUNT` | `50` | Restore points per account, pinned included. **C** |
 | `RESTORE_POINT_MAX_PINNED` | `10` | Pinned restore points per account. **C** |
@@ -1239,7 +1239,7 @@ for the store.
 With `FILE_STORAGE=database`, restore points (`bookmark_restore_points`) are
 rows in the same database, so backups include them, and they can be up to
 `RESTORE_POINT_MAX_ACCOUNT_BYTES` per account. If a reverse proxy sits in front of the server, let it accept
-bodies up to `RESTORE_POINT_MAX_BYTES` (the bundled nginx allows 150 MB).
+bodies up to `RESTORE_POINT_MAX_BYTES` plus 64 KiB of JSON overhead.
 
 If E2E encryption (`docs/encryption.md`) is enabled, `sync_operations.payload`
 and `sync_snapshots.data` contain only opaque encrypted blobs — a database

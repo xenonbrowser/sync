@@ -177,6 +177,14 @@ token issuance.
     call.
   - `index.html` is served with `Cache-Control: no-cache` so a deploy is
     picked up on the next load; hashed `/assets/*` are cached immutably.
+- The `web` image's nginx (`web/nginx.conf`) buffers a request body before
+  proxying it, so it accepts at most 2 MB, the server's default body limit.
+  Only the two upload routes, `/sync/operations` and `POST /restore-points`,
+  accept more, each exactly its own server-side limit; those still buffer up to
+  that limit before the server authenticates the request. nginx leaves API
+  responses uncompressed, so the server alone decides what is compressed
+  (never the responses that carry the CSRF token), compresses only the
+  dashboard's static files, and does not send its version in `Server`.
 - CORS: explicit allowlist of the configured web-app origin(s); no wildcard
   `*` when credentials are involved.
 
