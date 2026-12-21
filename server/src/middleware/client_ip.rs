@@ -4,38 +4,40 @@ use axum::http::HeaderMap;
 
 /// Picks the IP address to rate-limit on.
 ///
-/// In production the server sits behind nginx, so the TCP peer is always
-/// nginx. When `behind_proxy` is true we use `X-Real-IP` (set by nginx and
-/// can't be spoofed), then `X-Forwarded-For` (can be spoofed, kept for other
-/// proxies), then the peer address.
+/// With `trusted_proxy_hops` at 0 the server is reached directly, so the peer
+/// address is the client and forwarding headers are ignored: any client could
+/// set them.
 ///
-/// When `behind_proxy` is false these headers are ignored, since any client
-/// could set them.
-pub fn client_ip(headers: &HeaderMap, addr: SocketAddr, behind_proxy: bool) -> IpAddr {
-    if !behind_proxy {
-        return addr.ip();
-    }
+/// Behind proxies, only what the connected proxy wrote is trusted. Each proxy
+/// appends the address it saw to `X-Forwarded-For`, on the last line or on a
+/// line of its own, so the entry `trusted_proxy_hops` from the right end of
+/// the lines read as one list (RFC 9110 §5.3) is the client as the outermost
+/// trusted proxy saw it. Entries left of it, and
+/// `X-Real-IP`, may come from the client. Without a usable entry the peer
+/// address is used.
+///
+/// An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) comes back as its IPv4
+/// address, so it is keyed, stored and shown like one.
+pub fn client_ip(headers: &HeaderMap, addr: SocketAddr, trusted_proxy_hops: u32) -> IpAddr {
+    forwarded_ip(headers, trusted_proxy_hops)
+        .unwrap_or_else(|| addr.ip())
+        .to_canonical()
+}
 
-    if let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        if let Ok(ip) = real_ip.trim().parse::<IpAddr>() {
-            return ip;
-        }
-    }
-
-    if let Some(forwarded_for) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = forwarded_for
-            .split(',')
-            .next()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-        {
-            if let Ok(ip) = first.parse::<IpAddr>() {
-                return ip;
-            }
-        }
-    }
-
-    addr.ip()
+fn forwarded_ip(headers: &HeaderMap, trusted_proxy_hops: u32) -> Option<IpAddr> {
+    let skip = trusted_proxy_hops.checked_sub(1)?;
+    let lines = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|line| line.to_str().ok())
+        .collect::<Option<Vec<_>>>()?;
+    lines
+        .join(",")
+        .rsplit(',')
+        .nth(skip as usize)?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Rate-limit key for an IP. IPv4 uses the full address. IPv6 uses the /64
@@ -61,81 +63,117 @@ mod tests {
         "10.0.0.1:12345".parse().unwrap()
     }
 
-    #[test]
-    fn not_behind_proxy_always_uses_connect_info() {
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", "203.0.113.5".parse().unwrap());
-        assert_eq!(client_ip(&headers, addr(), false), addr().ip());
+        for (name, value) in pairs {
+            headers.append(*name, value.parse().unwrap());
+        }
+        headers
     }
 
     #[test]
-    fn behind_proxy_falls_back_to_forwarded_for_when_real_ip_missing() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            "203.0.113.5, 172.18.0.9".parse().unwrap(),
-        );
-        assert_eq!(
-            client_ip(&headers, addr(), true),
-            "203.0.113.5".parse::<IpAddr>().unwrap()
-        );
+    fn not_behind_proxy_ignores_both_headers() {
+        let headers = headers(&[
+            ("x-forwarded-for", "203.0.113.5"),
+            ("x-real-ip", "198.51.100.1"),
+        ]);
+        assert_eq!(client_ip(&headers, addr(), 0), addr().ip());
     }
 
     #[test]
-    fn behind_proxy_uses_real_ip_when_forwarded_for_missing() {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-real-ip", "203.0.113.7".parse().unwrap());
-        assert_eq!(
-            client_ip(&headers, addr(), true),
-            "203.0.113.7".parse::<IpAddr>().unwrap()
-        );
+    fn behind_proxy_ignores_client_real_ip_for_forwarded_for() {
+        let headers = headers(&[
+            ("x-real-ip", "198.51.100.1"),
+            ("x-forwarded-for", "203.0.113.5"),
+        ]);
+        assert_eq!(client_ip(&headers, addr(), 1), ip("203.0.113.5"));
     }
 
     #[test]
-    fn behind_proxy_prefers_real_ip_over_spoofed_forwarded_for() {
-        // X-Forwarded-For can be spoofed, X-Real-IP can't. X-Real-IP must win.
-        let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", "203.0.113.199".parse().unwrap());
-        headers.insert("x-real-ip", "198.51.100.1".parse().unwrap());
-        assert_eq!(
-            client_ip(&headers, addr(), true),
-            "198.51.100.1".parse::<IpAddr>().unwrap()
-        );
+    fn behind_proxy_ignores_client_real_ip_without_forwarded_for() {
+        let headers = headers(&[("x-real-ip", "198.51.100.1")]);
+        assert_eq!(client_ip(&headers, addr(), 1), addr().ip());
+    }
+
+    #[test]
+    fn behind_proxy_takes_the_rightmost_forwarded_for_entry() {
+        let headers = headers(&[("x-forwarded-for", "198.51.100.1, 203.0.113.5")]);
+        assert_eq!(client_ip(&headers, addr(), 1), ip("203.0.113.5"));
+    }
+
+    #[test]
+    fn behind_proxy_reads_the_last_forwarded_for_line() {
+        let headers = headers(&[
+            ("x-forwarded-for", "198.51.100.1"),
+            ("x-forwarded-for", "203.0.113.5"),
+        ]);
+        assert_eq!(client_ip(&headers, addr(), 1), ip("203.0.113.5"));
+    }
+
+    #[test]
+    fn trusted_proxy_hops_count_across_forwarded_for_lines() {
+        // HAProxy adds its own line instead of appending to the last one.
+        let headers = headers(&[
+            ("x-forwarded-for", "198.51.100.1, 203.0.113.5"),
+            ("x-forwarded-for", "198.51.100.9"),
+        ]);
+        assert_eq!(client_ip(&headers, addr(), 2), ip("203.0.113.5"));
+    }
+
+    #[test]
+    fn trusted_proxy_hops_counts_entries_from_the_right() {
+        let headers = headers(&[("x-forwarded-for", "203.0.113.5, 198.51.100.9")]);
+        assert_eq!(client_ip(&headers, addr(), 1), ip("198.51.100.9"));
+        assert_eq!(client_ip(&headers, addr(), 2), ip("203.0.113.5"));
+        assert_eq!(client_ip(&headers, addr(), 3), addr().ip());
     }
 
     #[test]
     fn behind_proxy_falls_back_to_connect_info_when_headers_absent() {
-        let headers = HeaderMap::new();
-        assert_eq!(client_ip(&headers, addr(), true), addr().ip());
+        assert_eq!(client_ip(&HeaderMap::new(), addr(), 1), addr().ip());
     }
 
     #[test]
-    fn behind_proxy_falls_back_to_connect_info_when_headers_unparseable() {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", "not-an-ip".parse().unwrap());
-        headers.insert("x-real-ip", "also-not-an-ip".parse().unwrap());
-        assert_eq!(client_ip(&headers, addr(), true), addr().ip());
+    fn behind_proxy_falls_back_to_connect_info_when_header_unparseable() {
+        let headers = headers(&[("x-forwarded-for", "not-an-ip")]);
+        assert_eq!(client_ip(&headers, addr(), 1), addr().ip());
+    }
+
+    #[test]
+    fn ipv4_mapped_addresses_are_keyed_as_ipv4() {
+        let key = |peer: &str, forwarded: &str| {
+            let headers = headers(&[("x-forwarded-for", forwarded)]);
+            rate_limit_ip_key(client_ip(&headers, peer.parse().unwrap(), 1))
+        };
+        let mapped = key("10.0.0.1:1", "::ffff:203.0.113.5");
+        assert_eq!(mapped, rate_limit_ip_key(ip("203.0.113.5")));
+        assert_ne!(mapped, key("10.0.0.1:1", "::ffff:203.0.113.6"));
+        // A dual-stack listener reports an IPv4 peer in mapped form too.
+        assert_eq!(key("[::ffff:203.0.113.5]:1", "bogus"), "203.0.113.5");
     }
 
     #[test]
     fn rate_limit_ip_key_keeps_ipv4_as_full_address() {
-        let ip: IpAddr = "203.0.113.5".parse().unwrap();
-        assert_eq!(rate_limit_ip_key(ip), "203.0.113.5");
+        assert_eq!(rate_limit_ip_key(ip("203.0.113.5")), "203.0.113.5");
     }
 
     #[test]
     fn rate_limit_ip_key_collapses_ipv6_to_slash_64() {
         // Addresses in the same /64 must share a key.
-        let a: IpAddr = "2001:db8:1234:5678:aaaa:bbbb:cccc:dddd".parse().unwrap();
-        let b: IpAddr = "2001:db8:1234:5678:1111:2222:3333:4444".parse().unwrap();
+        let a = ip("2001:db8:1234:5678:aaaa:bbbb:cccc:dddd");
+        let b = ip("2001:db8:1234:5678:1111:2222:3333:4444");
         assert_eq!(rate_limit_ip_key(a), rate_limit_ip_key(b));
         assert_eq!(rate_limit_ip_key(a), "2001:db8:1234:5678::/64");
     }
 
     #[test]
     fn rate_limit_ip_key_distinguishes_different_ipv6_prefixes() {
-        let a: IpAddr = "2001:db8:1234:5678::1".parse().unwrap();
-        let b: IpAddr = "2001:db8:1234:5679::1".parse().unwrap();
+        let a = ip("2001:db8:1234:5678::1");
+        let b = ip("2001:db8:1234:5679::1");
         assert_ne!(rate_limit_ip_key(a), rate_limit_ip_key(b));
     }
 }

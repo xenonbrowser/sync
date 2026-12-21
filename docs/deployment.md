@@ -622,7 +622,8 @@ its working directory). The Compose files pass through the ones marked
 | `DATABASE_URL` | required | PostgreSQL connection URL or [SQLite](#sqlite) absolute file URL. **C** (built from `POSTGRES_*`) |
 | `JWT_SIGNING_KEY` | required | At least 32 characters, never a `.env.example` placeholder. **C** |
 | `BIND_ADDR` | `127.0.0.1:8080` | `ip:port` to listen on. The Docker image sets `0.0.0.0:8080`. **C** |
-| `BEHIND_PROXY` | `false` | Trust `X-Real-IP` / `X-Forwarded-For` for rate limiting. **C** (always `true`) |
+| `BEHIND_PROXY` | `false` | Take the client address for rate limiting, sessions and approval prompts from `X-Forwarded-For` instead of the connection. `X-Real-IP` is never read. **C** (always `true`) |
+| `TRUSTED_PROXY_HOPS` | `1` | With `BEHIND_PROXY`, how many proxies in front of the server append to `X-Forwarded-For`. The server reads the entry this many places from the right of the header, its lines read as one list: `1` is the address the proxy next to the server saw, `2` skips a CDN in front of it, provided that proxy keeps the CDN's `X-Forwarded-For` (Caddy does only for addresses in its `trusted_proxies`). Entries further left can be written by the client. A missing or unparseable entry falls back to the connection address |
 | `CORS_ALLOWED_ORIGINS` | empty | Comma-separated origins allowed to call the API cross-origin. **C** |
 | `DASHBOARD_DIR` | empty | A built dashboard (`web/dist`) the server serves beside the API, with the security headers of `web/security-headers.conf`. The [single-container image](installation.md#quick-start-one-container-with-sqlite) sets it; a directory without `index.html` stops startup. Empty: the API alone, as behind the `web` image |
 | `REQUIRE_ENCRYPTION` | `true` | Reject unencrypted sync payloads. **C** |
@@ -743,12 +744,12 @@ so one proxy in front of both:
 - forward `/api/` to the server, including WebSocket upgrades on `/api/xenon/v1/ws`;
 - terminate TLS and allow request bodies of at least the server's upload limit
   (about 126 MiB; the `web` image's nginx allows 150 MB);
-- overwrite `X-Real-IP` with the real client address. With `BEHIND_PROXY=true`
-  the server trusts `X-Real-IP` first and `X-Forwarded-For` second for per-client
-  rate limiting, so a proxy that passes a client-supplied `X-Real-IP` through
-  lets that client choose its own rate-limit bucket. Only set `BEHIND_PROXY=true`
-  when the proxy is the sole way to reach the server, and bind the server to
-  loopback so that holds.
+- append the client address to `X-Forwarded-For`, or set it to that address
+  alone. With `BEHIND_PROXY=true` the server keys per-client rate limits on the
+  rightmost entry (`TRUSTED_PROXY_HOPS` from the right when several proxies
+  append) and never reads `X-Real-IP`, so entries a client sends itself are
+  ignored. Only set `BEHIND_PROXY=true` when the proxy is the sole way to reach
+  the server, and bind the server to loopback so that holds.
 
 The [installation guide](installation.md#e-without-docker) has a Caddy example that does all of this. The `web` image's
 [`nginx.conf`](../web/nginx.conf) is a complete nginx equivalent: replace

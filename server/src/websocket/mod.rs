@@ -211,7 +211,7 @@ pub async fn ws_handler(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<impl IntoResponse, AppError> {
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(
         &state.rate_limiter,
         WEBSOCKET_HANDSHAKE_LIMIT,

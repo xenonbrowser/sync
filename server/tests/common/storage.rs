@@ -13,7 +13,7 @@ pub fn test_config() -> Config {
         web_session_ttl_secs: 60 * 60 * 24 * 14,
         require_encryption: false,
         allow_registration: true,
-        behind_proxy: false,
+        trusted_proxy_hops: 0,
         cors_allowed_origins: vec![],
         protocol_version: 1,
         minimum_supported_protocol_version: 1,

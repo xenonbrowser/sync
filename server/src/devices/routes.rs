@@ -177,7 +177,7 @@ async fn register_device(
     Json(req): Json<RegisterDeviceRequest>,
 ) -> AppResult<Json<RegisterDeviceResponse>> {
     // Real client IP, even behind nginx (see middleware::client_ip).
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(
         &state.rate_limiter,
         DEVICE_REGISTER_LIMIT,
@@ -298,7 +298,7 @@ async fn refresh_credentials(
     headers: HeaderMap,
     Json(req): Json<RefreshRequest>,
 ) -> AppResult<Json<RefreshResponse>> {
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(
         &state.rate_limiter,
         TOKEN_REFRESH_IP_LIMIT,
