@@ -278,8 +278,9 @@ struct RefreshResponse {
 }
 
 /// A token presented within this long of its own rotation is treated as a
-/// lost-response retry rather than theft. Outside the window, reuse revokes
-/// the whole device (SEC-09).
+/// lost-response retry rather than theft, and only recorded as
+/// `refresh_token_reused_in_grace`. Outside the window, reuse revokes the
+/// whole device (SEC-09).
 const REFRESH_TOKEN_REUSE_GRACE_SECS: i64 = 30;
 
 /// Rotates a refresh token (docs/security.md §1.2). The old token is revoked
@@ -311,9 +312,18 @@ async fn refresh_credentials(
     let cred = state.db.credential(&hash).await?;
 
     if let Some(cred_revoked_at) = cred.cred_revoked_at {
-        if cred.device_revoked_at.is_none()
-            && Utc::now() - cred_revoked_at > Duration::seconds(REFRESH_TOKEN_REUSE_GRACE_SECS)
-        {
+        let in_grace =
+            Utc::now() - cred_revoked_at <= Duration::seconds(REFRESH_TOKEN_REUSE_GRACE_SECS);
+        if cred.device_revoked_at.is_none() && in_grace {
+            // A retry, or a second holder of the token who refreshed first.
+            crate::audit::log(
+                &state,
+                Some(cred.user_id),
+                Some(cred.device_id),
+                "refresh_token_reused_in_grace",
+            )
+            .await;
+        } else if cred.device_revoked_at.is_none() {
             match revoke(
                 &state,
                 cred.user_id,

@@ -922,6 +922,17 @@ async fn reused_refresh_token_within_grace_window_does_not_revoke_device(pool: P
         device_revoked_at.is_none(),
         "a token replayed within the grace window must not revoke the device"
     );
+    // ...but it leaves a trace, in case a second holder refreshed first (L5).
+    let event_count: i64 = sqlx::query_scalar!(
+        "SELECT count(*) FROM audit_logs \
+         WHERE device_id = $1 AND event_type = 'refresh_token_reused_in_grace'",
+        device_id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(event_count, 1);
 
     // The device's real (current) token must still work.
     let retry_res = server
