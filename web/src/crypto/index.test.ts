@@ -1,8 +1,11 @@
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { describe, expect, it } from "vitest";
+import approvalVector from "./fixtures/approval-vector.json";
 import {
   DEFAULT_KDF_PARAMS,
   accountKeyCheckPhrase,
   authRequestFingerprint,
+  deriveApprovalPublicKey,
   deriveAuthKey,
   deriveKek,
   deriveMasterKey,
@@ -273,5 +276,17 @@ describe("account key check phrase", () => {
     expect(await accountKeyCheckPhrase(a)).toMatch(/^[0-9A-Z]{4}(-[0-9A-Z]{4}){3}$/);
     expect(await accountKeyCheckPhrase(a)).toBe(await accountKeyCheckPhrase(a));
     expect(await accountKeyCheckPhrase(a)).not.toBe(await accountKeyCheckPhrase(b));
+  });
+});
+
+describe("approval key (docs/encryption.md §9.2)", () => {
+  it("registers the key that verifies the extension's pinned signature", async () => {
+    const { akB64, request, signature } = approvalVector;
+    const publicKey = await deriveApprovalPublicKey(fromB64(akB64));
+    expect(publicKey).toBe(approvalVector.approvalPublicKey);
+    const message = new TextEncoder().encode(
+      ["xenonsync-approval-v1", request.id, request.kind, request.publicKey].join("\n"),
+    );
+    expect(ed25519.verify(fromB64(signature), message, fromB64(publicKey))).toBe(true);
   });
 });

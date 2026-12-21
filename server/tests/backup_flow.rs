@@ -874,15 +874,7 @@ async fn a_device_ahead_of_the_restored_data_is_sent_to_a_snapshot(pool: PgPool)
     let email = "cursor@example.com";
     server
         .post("/api/xenon/v1/auth/register")
-        .json(&json!({
-            "email": email,
-            "authKey": common::test_auth_key("pw"),
-            "kdfSalt": common::test_kdf_salt(),
-            "kdfParams": common::test_kdf_params(),
-            "wrappedAk": common::test_wrapped_ak(),
-            "recoveryAuthKey": common::test_recovery_auth_key(),
-            "recoveryWrappedAk": common::test_recovery_wrapped_ak(),
-        }))
+        .json(&common::test_registration(email, "pw"))
         .await
         .assert_status_ok();
     let registered: serde_json::Value = server

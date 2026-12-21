@@ -79,15 +79,7 @@ const NEW_KDF_SALT: &str = "EBESExQVFhcYGRobHB0eHw";
 async fn register(browser: &TestServer) -> String {
     let res = browser
         .post("/api/xenon/v1/auth/register")
-        .json(&json!({
-            "email": EMAIL,
-            "authKey": common::test_auth_key(PASSWORD),
-            "kdfSalt": common::test_kdf_salt(),
-            "kdfParams": common::test_kdf_params(),
-            "wrappedAk": common::test_wrapped_ak(),
-            "recoveryAuthKey": common::test_recovery_auth_key(),
-            "recoveryWrappedAk": common::test_recovery_wrapped_ak(),
-        }))
+        .json(&common::test_registration(EMAIL, PASSWORD))
         .await;
     res.assert_status_ok();
     res.json::<serde_json::Value>()["csrfToken"]
@@ -161,15 +153,11 @@ async fn register_rejects_a_recovery_auth_key_that_is_not_32_bytes(pool: PgPool)
     let state = state_for(pool.clone());
     let res = browser(&state)
         .post("/api/xenon/v1/auth/register")
-        .json(&json!({
-            "email": EMAIL,
-            "authKey": common::test_auth_key(PASSWORD),
-            "kdfSalt": common::test_kdf_salt(),
-            "kdfParams": common::test_kdf_params(),
-            "wrappedAk": common::test_wrapped_ak(),
-            "recoveryAuthKey": "ABCD-EFGH-the-raw-code",
-            "recoveryWrappedAk": common::test_recovery_wrapped_ak(),
-        }))
+        .json(&{
+            let mut body = common::test_registration(EMAIL, PASSWORD);
+            body["recoveryAuthKey"] = json!("ABCD-EFGH-the-raw-code");
+            body
+        })
         .await;
     res.assert_status(StatusCode::BAD_REQUEST);
     let users = sqlx::query_scalar!("SELECT count(*) FROM users")

@@ -75,15 +75,7 @@ const PASSWORD: &str = "correct horse battery staple";
 async fn register(browser: &TestServer, email: &str) -> String {
     let res = browser
         .post("/api/xenon/v1/auth/register")
-        .json(&json!({
-            "email": email,
-            "authKey": common::test_auth_key(PASSWORD),
-            "kdfSalt": common::test_kdf_salt(),
-            "kdfParams": common::test_kdf_params(),
-            "wrappedAk": common::test_wrapped_ak(),
-            "recoveryAuthKey": common::test_recovery_auth_key(),
-            "recoveryWrappedAk": common::test_recovery_wrapped_ak(),
-        }))
+        .json(&common::test_registration(email, PASSWORD))
         .await;
     res.assert_status_ok();
     res.json::<serde_json::Value>()["csrfToken"]
@@ -154,12 +146,21 @@ async fn poll_status(server: &TestServer, id: &str, secret: &str) -> String {
         .to_string()
 }
 
-fn approve_device_json() -> serde_json::Value {
+/// An approval of request `id` of `kind`, signed with the test account key.
+fn approve(id: &str, kind: &str) -> serde_json::Value {
     json!({
         "approve": true,
-        "encryptedAccountKey": "{\"v\":1,\"alg\":\"xchacha20poly1305\",\"nonce\":\"n\",\"ciphertext\":\"c\"}",
-        "approverPublicKey": public_key(2),
+        "approvalSignature": common::test_approval_signature(id, kind, &public_key(1)),
     })
+}
+
+/// A new browser's approval: [`approve`] carrying the encrypted account key.
+fn approve_device_json(id: &str) -> serde_json::Value {
+    let mut body = approve(id, "device");
+    body["encryptedAccountKey"] =
+        json!("{\"v\":1,\"alg\":\"xchacha20poly1305\",\"nonce\":\"n\",\"ciphertext\":\"c\"}");
+    body["approverPublicKey"] = json!(public_key(2));
+    body
 }
 
 async fn respond(
@@ -239,7 +240,7 @@ async fn an_approved_new_browser_gets_its_device_and_the_encrypted_key_once(pool
     assert!(pending[0]["requestIp"].is_string());
     assert_eq!(poll_status(&new_browser, &id, &secret).await, "pending");
 
-    respond(&approver, &approver_token, &id, approve_device_json())
+    respond(&approver, &approver_token, &id, approve_device_json(&id))
         .await
         .assert_status_ok();
 
@@ -249,7 +250,7 @@ async fn an_approved_new_browser_gets_its_device_and_the_encrypted_key_once(pool
     assert_eq!(body["status"], "approved");
     assert_eq!(
         body["encryptedAccountKey"],
-        approve_device_json()["encryptedAccountKey"]
+        approve_device_json(&id)["encryptedAccountKey"]
     );
     assert_eq!(body["approverPublicKey"], public_key(2));
     assert_eq!(body["accountKeyVersion"], 1);
@@ -296,7 +297,7 @@ async fn an_approved_dashboard_login_starts_a_session(pool: PgPool) {
         .await
         .assert_status_unauthorized();
 
-    respond(&approver, &approver_token, &id, json!({ "approve": true }))
+    respond(&approver, &approver_token, &id, approve(&id, "web"))
         .await
         .assert_status_ok();
 
@@ -327,10 +328,12 @@ async fn the_account_key_goes_only_to_an_approved_new_browser(pool: PgPool) {
     let (web_id, _) = create(&server, EMAIL, "web").await;
     let (device_id, _) = create(&server, EMAIL, "device").await;
 
-    respond(&server, &token, &web_id, approve_device_json())
+    let mut web_with_key = approve_device_json(&web_id);
+    web_with_key["approvalSignature"] = approve(&web_id, "web")["approvalSignature"].clone();
+    respond(&server, &token, &web_id, web_with_key)
         .await
         .assert_status(StatusCode::BAD_REQUEST);
-    respond(&server, &token, &device_id, json!({ "approve": true }))
+    respond(&server, &token, &device_id, approve(&device_id, "device"))
         .await
         .assert_status(StatusCode::BAD_REQUEST);
     respond(
@@ -341,7 +344,7 @@ async fn the_account_key_goes_only_to_an_approved_new_browser(pool: PgPool) {
     )
     .await
     .assert_status(StatusCode::BAD_REQUEST);
-    let mut bad_key = approve_device_json();
+    let mut bad_key = approve_device_json(&device_id);
     bad_key["approverPublicKey"] = json!("not-a-point");
     respond(&server, &token, &device_id, bad_key)
         .await
@@ -364,7 +367,7 @@ async fn a_denied_request_reads_denied_and_cannot_be_answered_again(pool: PgPool
         .assert_status_ok();
 
     assert_eq!(poll_status(&server, &id, &secret).await, "denied");
-    respond(&server, &token, &id, approve_device_json())
+    respond(&server, &token, &id, approve_device_json(&id))
         .await
         .assert_status_not_found();
     assert_eq!(audit_count(&pool, "auth_request_denied").await, 1);
@@ -377,7 +380,7 @@ async fn an_expired_request_cannot_be_answered_or_collected(pool: PgPool) {
     register(&server, EMAIL).await;
     let (_, token) = register_device(&server, EMAIL, "Desktop").await;
     let (id, secret) = create(&server, EMAIL, "device").await;
-    respond(&server, &token, &id, approve_device_json())
+    respond(&server, &token, &id, approve_device_json(&id))
         .await
         .assert_status_ok();
     let (unanswered_id, _) = create(&server, EMAIL, "web").await;
@@ -389,9 +392,14 @@ async fn an_expired_request_cannot_be_answered_or_collected(pool: PgPool) {
 
     assert_eq!(poll_status(&server, &id, &secret).await, "expired");
     assert!(pending_for(&server, &token).await.is_empty());
-    respond(&server, &token, &unanswered_id, json!({ "approve": true }))
-        .await
-        .assert_status_not_found();
+    respond(
+        &server,
+        &token,
+        &unanswered_id,
+        approve(&unanswered_id, "web"),
+    )
+    .await
+    .assert_status_not_found();
 
     xenon_sync_server::housekeeping::run_once(&state).await;
     assert_eq!(request_count(&pool).await, 0);
@@ -404,7 +412,7 @@ async fn a_wrong_secret_reads_as_pending_and_collects_nothing(pool: PgPool) {
     register(&server, EMAIL).await;
     let (_, token) = register_device(&server, EMAIL, "Desktop").await;
     let (id, secret) = create(&server, EMAIL, "device").await;
-    respond(&server, &token, &id, approve_device_json())
+    respond(&server, &token, &id, approve_device_json(&id))
         .await
         .assert_status_ok();
 
@@ -488,7 +496,7 @@ async fn another_accounts_devices_cannot_see_or_answer_a_request(pool: PgPool) {
     let (id, _) = create(&server, EMAIL, "device").await;
 
     assert!(pending_for(&server, &stranger_token).await.is_empty());
-    respond(&server, &stranger_token, &id, approve_device_json())
+    respond(&server, &stranger_token, &id, approve_device_json(&id))
         .await
         .assert_status_not_found();
 }
@@ -534,7 +542,7 @@ async fn an_approval_waits_out_the_device_cap(pool: PgPool) {
     let csrf = register(&dashboard, EMAIL).await;
     let (approver_id, approver_token) = register_device(&dashboard, EMAIL, "Desktop").await;
     let (id, secret) = create(&dashboard, EMAIL, "device").await;
-    respond(&dashboard, &approver_token, &id, approve_device_json())
+    respond(&dashboard, &approver_token, &id, approve_device_json(&id))
         .await
         .assert_status_ok();
 
@@ -585,4 +593,154 @@ async fn requests_are_rate_limited_per_email(pool: PgPool) {
         .json(&json!({ "email": EMAIL, "kind": "web", "publicKey": public_key(1) }))
         .await
         .assert_status(StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// The security review's sequence (docs/security.md): someone holding one
+/// device's access token and the email, but not the account key, tries to
+/// approve their own new browser, dashboard login and password reset.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_device_token_without_the_account_key_approves_nothing(pool: PgPool) {
+    let state = state_for(pool.clone(), test_config());
+    let server = browser(&state);
+    register(&server, EMAIL).await;
+    let (_, token) = register_device(&server, EMAIL, "Stolen").await;
+    let zeros =
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, [0u8; 64]);
+
+    for kind in ["device", "web", "reset"] {
+        let (id, secret) = create(&server, EMAIL, kind).await;
+        let mut unsigned = if kind == "device" {
+            approve_device_json(&id)
+        } else {
+            approve(&id, kind)
+        };
+        unsigned
+            .as_object_mut()
+            .unwrap()
+            .remove("approvalSignature");
+        let other_key = common::approval_signature(&[9; 32], &id, kind, &public_key(1));
+        for signature in [None, Some(zeros.clone()), Some(other_key)] {
+            let mut body = unsigned.clone();
+            if let Some(signature) = signature {
+                body["approvalSignature"] = json!(signature);
+            }
+            respond(&server, &token, &id, body)
+                .await
+                .assert_status(StatusCode::FORBIDDEN);
+        }
+        assert_eq!(
+            poll_status(&server, &id, &secret).await,
+            "pending",
+            "{kind}"
+        );
+    }
+
+    let pending = pending_for(&server, &token).await;
+    assert_eq!(pending.len(), 3, "every request stays pending");
+    assert!(pending.iter().all(|request| request["approvals"] == 0));
+    assert_eq!(
+        audit_count(&pool, "auth_request_approval_rejected").await,
+        9
+    );
+    assert_eq!(audit_count(&pool, "auth_request_approved").await, 0);
+}
+
+/// A signature covers one request: its id, kind and requester key.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_signature_approves_only_the_request_it_was_made_for(pool: PgPool) {
+    let state = state_for(pool, test_config());
+    let server = browser(&state);
+    register(&server, EMAIL).await;
+    let (_, token) = register_device(&server, EMAIL, "Desktop").await;
+    let (id, secret) = create(&server, EMAIL, "device").await;
+    let (other_id, _) = create(&server, EMAIL, "device").await;
+
+    let mut elsewhere = approve_device_json(&id);
+    elsewhere["approvalSignature"] = approve_device_json(&other_id)["approvalSignature"].clone();
+    let mut other_kind = approve_device_json(&id);
+    other_kind["approvalSignature"] = approve(&id, "web")["approvalSignature"].clone();
+    let mut other_requester = approve_device_json(&id);
+    other_requester["approvalSignature"] = json!(common::test_approval_signature(
+        &id,
+        "device",
+        &public_key(3)
+    ));
+    for body in [elsewhere, other_kind, other_requester] {
+        respond(&server, &token, &id, body)
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    assert_eq!(poll_status(&server, &id, &secret).await, "pending");
+
+    respond(&server, &token, &id, approve_device_json(&id))
+        .await
+        .assert_status_ok();
+    assert_eq!(poll_status(&server, &id, &secret).await, "approved");
+}
+
+/// An account registered without an approval key (a development leftover)
+/// cannot approve anything, but can still deny.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_without_an_approval_key_can_deny_but_not_approve(pool: PgPool) {
+    let state = state_for(pool.clone(), test_config());
+    let server = browser(&state);
+    register(&server, EMAIL).await;
+    let (_, token) = register_device(&server, EMAIL, "Desktop").await;
+    sqlx::query("UPDATE users SET approval_public_key = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (id, secret) = create(&server, EMAIL, "web").await;
+
+    respond(&server, &token, &id, approve(&id, "web"))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(
+        audit_count(&pool, "auth_request_approval_rejected").await,
+        1
+    );
+    respond(&server, &token, &id, json!({ "approve": false }))
+        .await
+        .assert_status_ok();
+    assert_eq!(poll_status(&server, &id, &secret).await, "denied");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn registration_stores_a_32_byte_approval_key_and_nothing_else(pool: PgPool) {
+    let state = state_for(pool.clone(), test_config());
+    let server = browser(&state);
+    let b64 = |bytes: &[u8]| {
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes)
+    };
+
+    let mut missing = common::test_registration(EMAIL, PASSWORD);
+    missing.as_object_mut().unwrap().remove("approvalPublicKey");
+    server
+        .post("/api/xenon/v1/auth/register")
+        .json(&missing)
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    for bad in [b64(&[1; 31]), b64(&[1; 33]), "not base64!".to_string()] {
+        let mut body = common::test_registration(EMAIL, PASSWORD);
+        body["approvalPublicKey"] = json!(bad);
+        server
+            .post("/api/xenon/v1/auth/register")
+            .json(&body)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+
+    register(&server, EMAIL).await;
+    let stored: Option<String> = sqlx::query_scalar("SELECT approval_public_key FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, Some(common::test_approval_public_key()));
 }

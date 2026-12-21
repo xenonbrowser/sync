@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import {
   acceptApproval,
+  approvalPublicKey,
   approveRequest,
   b64,
   hkdf,
@@ -75,7 +76,8 @@ async function credentials() {
 async function register(call, email) {
   const ak = random(32);
   const keys = await credentials();
-  await expect(call("POST", "/auth/register", { body: registration(email, ak, keys) }));
+  const body = { ...registration(email, ak, keys), approvalPublicKey: await approvalPublicKey(ak) };
+  await expect(call("POST", "/auth/register", { body }));
   return { email, ak, keys };
 }
 const registration = (email, ak, keys, prefix = "") => {

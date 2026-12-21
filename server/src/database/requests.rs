@@ -3,8 +3,8 @@ use super::Database;
 use crate::auth::{
     model::{AuthenticatedDevice, LoginAccount, PasswordReset},
     requests::{
-        AuthRequestPublic, DeviceApproval, NewRequest, RequestStatus, APPROVERS_NOT_INDEPENDENT,
-        RESET_APPROVER_MIN_AGE,
+        AuthRequestPublic, DeviceApproval, NewRequest, PendingRequest, RequestStatus,
+        APPROVERS_NOT_INDEPENDENT, RESET_APPROVER_MIN_AGE,
     },
 };
 use crate::config::Config;
@@ -243,10 +243,15 @@ impl Database {
         Ok(requests)
     }
 
-    pub(crate) async fn request_kind(&self, user_id: Uuid, id: Uuid) -> AppResult<String> {
-        let kind = sqlx::query_scalar(
-            "SELECT kind FROM auth_requests WHERE id = $1 AND user_id = $2 AND status =
-             'pending' AND expires_at > $3",
+    pub(crate) async fn pending_request(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> AppResult<PendingRequest> {
+        let request = sqlx::query_as(
+            "SELECT r.kind, r.public_key, u.approval_public_key
+             FROM auth_requests r JOIN users u ON u.id = r.user_id
+             WHERE r.id = $1 AND r.user_id = $2 AND r.status = 'pending' AND r.expires_at > $3",
         )
         .bind(id)
         .bind(user_id)
@@ -255,7 +260,7 @@ impl Database {
         .await?
         .ok_or(AppError::NotFound)?;
 
-        Ok(kind)
+        Ok(request)
     }
 
     pub(crate) async fn respond(

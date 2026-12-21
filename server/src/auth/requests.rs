@@ -6,6 +6,10 @@
 //! and needs two different connected extensions to approve; only the second
 //! approval carries the account key.
 //!
+//! Every approval carries the account's signature of that one request
+//! (docs/encryption.md §9.2), which only a holder of the account key can
+//! make, so a device's access token alone approves nothing.
+//!
 //! A dashboard approval only starts a web session; the dashboard never holds
 //! the account key. A new-browser approval also carries the account key,
 //! encrypted by the approving extension to the requester's one-time public
@@ -25,8 +29,8 @@ use uuid::Uuid;
 use crate::auth::extractors::{write_web_session_cache_entry, AuthenticatedDevice};
 use crate::auth::request_email;
 use crate::crypto::{
-    generate_opaque_token, hash_password_async, hash_token, token_hash_matches,
-    validate_ecdh_public_key,
+    approval_signature_valid, generate_opaque_token, hash_password_async, hash_token,
+    token_hash_matches, validate_ecdh_public_key,
 };
 use crate::devices::model::NewDevice;
 use crate::devices::routes::{
@@ -428,14 +432,18 @@ pub(crate) async fn list_auth_requests(
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RespondAuthRequest {
     approve: bool,
+    approval_signature: Option<String>,
     encrypted_account_key: Option<String>,
     approver_public_key: Option<String>,
 }
 
-/// Approves or denies a request on behalf of the account. Approving a new
-/// browser must include the account key encrypted to the request's public
-/// key; a dashboard approval must not, since the dashboard never holds the
-/// account key. `404` once the request is answered or expired.
+/// Approves or denies a request on behalf of the account. Every approval
+/// must carry the account's signature of this request (docs/encryption.md
+/// §9.2), which a device token alone cannot make: without a valid one it is
+/// a `403`, audited, and the request stays pending. Approving a new browser
+/// must include the account key encrypted to the request's public key; a
+/// dashboard approval must not, since the dashboard never holds the account
+/// key. `404` once the request is answered or expired.
 pub(crate) async fn respond_auth_request(
     device: AuthenticatedDevice,
     State(state): State<AppState>,
@@ -448,7 +456,26 @@ pub(crate) async fn respond_auth_request(
         &device.device_id.to_string(),
     )?;
 
-    let kind = state.db.request_kind(device.user_id, id).await?;
+    let request = state.db.pending_request(device.user_id, id).await?;
+    let kind = request.kind.as_str();
+    if req.approve
+        && !approval_signature_valid(
+            request.approval_public_key.as_deref(),
+            req.approval_signature.as_deref(),
+            id,
+            kind,
+            &request.public_key,
+        )
+    {
+        crate::audit::log(
+            &state,
+            Some(device.user_id),
+            Some(device.device_id),
+            "auth_request_approval_rejected",
+        )
+        .await;
+        return Err(AppError::Forbidden);
+    }
 
     if req.approve && kind == "reset" {
         return approve_reset(&state, &device, id, req).await;
@@ -688,6 +715,15 @@ pub(crate) struct NewRequest {
     pub ip: String,
     pub user_agent: Option<String>,
     pub expires_at: DateTime<Utc>,
+}
+
+/// What answering a pending request checks: its kind, the requester's public
+/// key, and the account's approval key (`None` for an account without one).
+#[derive(sqlx::FromRow)]
+pub(crate) struct PendingRequest {
+    pub kind: String,
+    pub public_key: String,
+    pub approval_public_key: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]

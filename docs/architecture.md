@@ -159,7 +159,7 @@ revocation removes the device’s assignments.
 
 | Table | Holds |
 |-------|-------|
-| `users`, `user_settings` | Accounts (email, `authKey` hash, KDF salt/parameters, wrapped account key) and per-account sync settings |
+| `users`, `user_settings` | Accounts (email, `authKey` hash, KDF salt/parameters, wrapped account key, approval public key) and per-account sync settings |
 | `devices`, `device_credentials` | Registered browsers, each with the enrolment root it descends from ([`encryption.md`](encryption.md) §9.4), and their hashed, rotating refresh credentials |
 | `web_sessions` | Dashboard sessions: a hash of the session identifier, expiry, and the client's IP address and user agent |
 | `sync_operations` | The append-only operation log; payloads are opaque ciphertext |

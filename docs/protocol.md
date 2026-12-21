@@ -288,6 +288,23 @@ approved by a connected one (§7.4).
 All subsequent sync/API/WebSocket calls from the extension use
 `Authorization: Bearer <deviceAccessToken>`, never the web session cookie.
 
+Only the web dashboard creates accounts (docs/encryption.md §2):
+
+```http
+POST /api/xenon/v1/auth/register
+Content-Type: application/json
+
+{ "email": "...", "authKey": "...", "kdfSalt": "...", "kdfParams": {...},
+  "wrappedAk": "...", "recoveryAuthKey": "...", "recoveryWrappedAk": "...",
+  "approvalPublicKey": "<Ed25519 public key, base64url, 32 bytes>" }
+```
+
+`200` with the login response and the session and CSRF cookies.
+`approvalPublicKey` is derived from the account key (docs/encryption.md §1)
+and verifies every approval's signature (§7.4). It is stored once: no
+endpoint sets or replaces it. A value that is not 32 bytes of base64url is
+`400`, a request without it `422`.
+
 ### 7.1 Device self-revocation
 
 ```http
@@ -390,9 +407,19 @@ POST /api/xenon/v1/devices/auth-requests/{id}/respond
 Authorization: Bearer <deviceAccessToken>
 Content-Type: application/json
 
-{ "approve": true, "encryptedAccountKey": "...", "approverPublicKey": "..." }
+{ "approve": true, "approvalSignature": "<Ed25519, base64url, 64 bytes>",
+  "encryptedAccountKey": "...", "approverPublicKey": "..." }
 ```
 
+Every approval (`device`, `web` and both of a `reset`) requires
+`approvalSignature`: the signature, by the account's approval key, of the
+UTF-8 bytes of `"xenonsync-approval-v1\n" + id + "\n" + kind + "\n" + publicKey`,
+where `publicKey` is the request's as listed above (docs/encryption.md §9.2).
+The server rebuilds the message from the request it stores. A missing or
+invalid signature, and any approval on an account without an approval key,
+is `403`, audited as `auth_request_approval_rejected`, and leaves the
+request pending; like every answer it counts toward the limit of 60 per
+minute per device. A denial (`"approve": false`) needs no signature.
 Approving a `device` request requires both key fields; a `web` approval and
 any denial must leave them out (`400` otherwise). `404` once the request is
 answered, expired, or belongs to another account. Every answer also pushes
@@ -428,10 +455,12 @@ account. An approval is handed out once (afterwards `expired`):
 `kind: "reset"` (docs/encryption.md §9.4) takes no `deviceName`. Two different
 connected devices must approve through the same `respond` route:
 
-- the first approval is `{ "approve": true }` with no key fields (`400`
-  otherwise); the request stays `pending`; `200 { ok, approvals: 1 }`;
-- the second, from a different device, must carry `encryptedAccountKey` and
-  `approverPublicKey`; the request becomes `approved`; `200 { ok, approvals: 2 }`;
+- the first approval is `{ "approve": true, "approvalSignature": "..." }` with
+  no key fields (`400` otherwise); the request stays `pending`;
+  `200 { ok, approvals: 1 }`;
+- the second, from a different device, must carry `approvalSignature`,
+  `encryptedAccountKey` and `approverPublicKey`; the request becomes
+  `approved`; `200 { ok, approvals: 2 }`;
 - the same device approving again is `409 already_approved`;
 - a second device that does not count together with the first is
   `409 approvers_not_independent`, and the request stays `pending`. Two

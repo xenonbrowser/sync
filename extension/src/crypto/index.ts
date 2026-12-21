@@ -1,8 +1,10 @@
 // E2E encryption per docs/encryption.md. No custom cryptography:
 // XChaCha20-Poly1305 and Argon2id come from the audited pure-TS @noble
-// libraries (libsodium-wrappers' ESM build can't be bundled by Vite), and
-// HKDF-SHA256 uses WebCrypto.
+// libraries (libsodium-wrappers' ESM build can't be bundled by Vite), as
+// does Ed25519 (WebCrypto has it only from Chrome 137), and HKDF-SHA256 uses
+// WebCrypto.
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { argon2idAsync } from "@noble/hashes/argon2.js";
 import { randomBytes } from "@noble/hashes/utils.js";
 
@@ -500,6 +502,22 @@ export async function encryptAccountKeyForRequest(
     encryptedAccountKey: JSON.stringify(envelope),
     approverPublicKey: toB64(new Uint8Array(await crypto.subtle.exportKey("raw", approver.publicKey))),
   };
+}
+
+const APPROVAL_LABEL = "xenonsync-approval-v1";
+
+/** The `approvalSignature` every approval carries (docs/encryption.md §9.2):
+ * Ed25519 under the seed HKDF-SHA256(AK, "xenonsync-approval-v1"), over the
+ * label, request id, kind and requester public key, one per line. The server
+ * checks it against the public key the dashboard registered, so a device
+ * token alone can't approve, and a captured signature approves nothing else. */
+export async function signApproval(
+  accountKeyB64: string,
+  request: { id: string; kind: string; publicKey: string },
+): Promise<string> {
+  const seed = await hkdfSha256(fromB64(accountKeyB64), APPROVAL_LABEL);
+  const message = [APPROVAL_LABEL, request.id, request.kind, request.publicKey].join("\n");
+  return toB64(ed25519.sign(sharedTextEncoder.encode(message), seed));
 }
 
 /** Requester side: recovers the account key from an approval. Throws if the

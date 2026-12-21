@@ -51,6 +51,9 @@ zstd = "0.14"
 object_store = { version = "0.14", default-features = false, features = ["fs", "aws-base", "ring", "reqwest"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# Verifies sign-in approval signatures (Ed25519, src/crypto). Already compiled
+# in as the TLS provider above; named here at the locked version.
+ring = "0.17.14"
 
 # Free space before an offline migration (src/database/migrate.rs).
 [target.'cfg(unix)'.dependencies]

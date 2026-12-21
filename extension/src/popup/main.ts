@@ -39,6 +39,7 @@ import {
   decryptAccountKeyFromApproval,
   encryptAccountKeyForRequest,
   generateAuthRequestKeyPair,
+  signApproval,
 } from "../crypto";
 import { retentionCutoffMs } from "../util/retention";
 import { assertSecureServerUrl, InsecureServerUrlError } from "./serverUrl";
@@ -1243,11 +1244,15 @@ async function renderAuthRequests(device: DeviceRecord, requests: PendingAuthReq
       deny.disabled = true;
       error.textContent = "";
       try {
-        if (approved && (request.kind === "device" || completesReset)) {
-          const keys = await encryptAccountKeyForRequest(device.accountKey, request.publicKey, request.id);
-          await respondAuthRequest(request.id, { approve: true, ...keys });
+        if (approved) {
+          const approvalSignature = await signApproval(device.accountKey, request);
+          const keys =
+            request.kind === "device" || completesReset
+              ? await encryptAccountKeyForRequest(device.accountKey, request.publicKey, request.id)
+              : {};
+          await respondAuthRequest(request.id, { approve: true, approvalSignature, ...keys });
         } else {
-          await respondAuthRequest(request.id, { approve: approved });
+          await respondAuthRequest(request.id, { approve: false });
         }
         await render();
       } catch (err) {

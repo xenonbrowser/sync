@@ -5028,6 +5028,7 @@ dependencies = [
  "object_store",
  "rand 0.10.4",
  "reqwest",
+ "ring",
  "rustls",
  "s3s",
  "s3s-fs",

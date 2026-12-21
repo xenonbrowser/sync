@@ -305,6 +305,7 @@ one client's real output and test the other against it:
 | `web/src/vault/fixtures/extension-vectors.json` | the extension's `encryptWithSdek` / `encryptBytesWithSdek` | `web/src/crypto/*.test.ts`, `web/src/vault/decode.test.ts`, `web/src/rulesets/*.test.ts` |
 | `rulesets/fixtures/ruleset-vector.json` in `web/src/` and `extension/src/` | the dashboard's `encryptRuleset` | `web/src/rulesets/vector.test.ts`, `extension/src/rulesets/fetch.test.ts` |
 | `rulesets/fixtures/matcher-vectors.json` in `web/src/` and `extension/src/` | shared matcher cases both clients must agree on | `web/src/rulesets/match.test.ts`, `extension/src/rulesets/match.test.ts` |
+| `crypto/fixtures/approval-vector.json` in `web/src/` and `extension/src/` | the dashboard's `deriveApprovalPublicKey` and the extension's `signApproval` | `web/src/crypto/index.test.ts`, `extension/src/crypto/index.test.ts`, `server/src/crypto/mod.rs` |
 
 Each fixture's `_comment` says how it was produced. Change a fixture only together with the encryption or matching
 behavior it pins, and keep the web and extension copies identical.

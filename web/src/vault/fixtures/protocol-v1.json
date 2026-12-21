@@ -46,7 +46,8 @@
       "authKey": "BJcb-PITbTlNq3dShTWV2uBCShsBfkQ93D3QXI_ytcw",
       "wrappedAk": "{\"v\":1,\"alg\":\"xchacha20poly1305\",\"nonce\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZX\",\"ciphertext\":\"nQTNveNwDU0MGC8UG_fBbZ9IjKGkjaszy9VZZwHkYmB7Kx8Pb4jd9DK2p8Jf8YXx\"}",
       "recoveryAuthKey": "oqfXnXOJYM84lxu9lsGVA4BmZkZlEoQdl1OcPt5kR00",
-      "recoveryWrappedAk": "{\"v\":1,\"alg\":\"xchacha20poly1305\",\"nonce\":\"YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3\",\"ciphertext\":\"oDoZnnXOE2_bMP1lDLkvknJsA7EnmPGfycMUpqgdlW4BWHol6HThvoP5XbXK5NuO\"}"
+      "recoveryWrappedAk": "{\"v\":1,\"alg\":\"xchacha20poly1305\",\"nonce\":\"YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3\",\"ciphertext\":\"oDoZnnXOE2_bMP1lDLkvknJsA7EnmPGfycMUpqgdlW4BWHol6HThvoP5XbXK5NuO\"}",
+      "approvalPublicKey": "99ct3Uqb7qJtDoj56z2Z6pFfsFzBzOjbOJxfW66c2jo"
     }
   },
   "rotated": {

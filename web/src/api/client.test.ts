@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_KDF_PARAMS,
+  deriveApprovalPublicKey,
   deriveKek,
   deriveMasterKey,
   deriveRecoveryKeys,
@@ -292,6 +293,7 @@ describe("password handling (SEC-01)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const sent = call(0).body as Record<string, unknown>;
     expect(Object.keys(sent).sort()).toEqual([
+      "approvalPublicKey",
       "authKey",
       "email",
       "kdfParams",
@@ -314,6 +316,8 @@ describe("password handling (SEC-01)", () => {
     const recovery = await deriveRecoveryKeys(parseRecoveryCode(result.recoveryCode));
     expect(sent.recoveryAuthKey).toBe(recovery.authKey);
     expect(unwrapAccountKey(recovery.kek, sent.recoveryWrappedAk as string)).toEqual(accountKey);
+    // And the approval key is the one that account key derives.
+    expect(sent.approvalPublicKey).toBe(await deriveApprovalPublicKey(accountKey));
   }, 30_000);
 });
 

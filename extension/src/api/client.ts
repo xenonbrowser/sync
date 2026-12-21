@@ -370,14 +370,19 @@ export async function listAuthRequests(): Promise<PendingAuthRequest[]> {
   return res.json();
 }
 
-/** Approving a new browser must carry the account key encrypted to its
- * request (crypto::encryptAccountKeyForRequest); a dashboard approval and a
- * denial carry nothing. A password reset (docs/encryption.md §9.4) needs two
- * devices: the first approval carries nothing, and only the second carries
- * the key. */
+/** Every approval carries `approvalSignature` (crypto::signApproval); a
+ * denial carries nothing. Approving a new browser also carries the account
+ * key encrypted to its request (crypto::encryptAccountKeyForRequest); a
+ * dashboard approval does not. A password reset (docs/encryption.md §9.4)
+ * needs two devices: only the second approval carries the key. */
 export async function respondAuthRequest(
   id: string,
-  answer: { approve: boolean; encryptedAccountKey?: string; approverPublicKey?: string },
+  answer: {
+    approve: boolean;
+    approvalSignature?: string;
+    encryptedAccountKey?: string;
+    approverPublicKey?: string;
+  },
 ): Promise<void> {
   const res = await authedFetch(`/devices/auth-requests/${encodeURIComponent(id)}/respond`, {
     method: "POST",
