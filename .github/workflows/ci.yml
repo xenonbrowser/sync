@@ -340,8 +340,10 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install Playwright Chromium for design audit
+        env:
+          CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
         run: |
-          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" == "true" ]]; then
+          if [[ "$CACHE_HIT" == "true" ]]; then
             pnpm exec playwright-core install-deps chromium
           else
             pnpm exec playwright-core install --with-deps chromium
