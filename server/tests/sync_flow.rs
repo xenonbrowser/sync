@@ -1155,6 +1155,104 @@ async fn compaction_recounts_rewritten_object(pool: PgPool) {
     uploads::compaction_recounts_rewritten_object(&state, || usage(&pool), forget).await;
 }
 
+/// `/snapshot` and compaction both build from the one memory budget: while
+/// it is spent, neither runs.
+#[sqlx::test(migrations = "./migrations")]
+async fn snapshot_and_compaction_wait_for_the_memory_budget(pool: PgPool) {
+    let state = AppState::new(
+        pool,
+        Config {
+            snapshot_memory_budget_mb: 2,
+            ..test_config()
+        },
+    );
+    let server = server_for_state(state.clone());
+    let email = "budget@example.com";
+    register_and_login(&server, email).await;
+    let (_, token) = register_device(&server, email, "Laptop").await;
+    server
+        .post("/api/xenon/v1/sync/operations")
+        .add_header("x-protocol-version", "1")
+        .authorization_bearer(&token)
+        .json(&json!({ "operations": [sample_bookmark_op(Uuid::now_v7(), Uuid::now_v7(), 1, 1)] }))
+        .await
+        .assert_status_ok();
+    sync_device(&server, &token).await;
+    let snapshot = || {
+        server
+            .get("/api/xenon/v1/sync/snapshot")
+            .authorization_bearer(&token)
+    };
+    let compact = || async { compaction::run_once(&state).await.unwrap() };
+    let briefly = std::time::Duration::from_millis(500);
+
+    let spent = state.snapshot_memory_budget.reserve(i64::MAX).await;
+    assert!(
+        tokio::time::timeout(briefly, snapshot()).await.is_err(),
+        "/snapshot built while the budget was spent"
+    );
+    assert!(
+        tokio::time::timeout(briefly, compact()).await.is_err(),
+        "compaction built while the budget was spent"
+    );
+    drop(spent);
+    snapshot().await.assert_status_ok();
+    compact().await;
+    // Compaction stored a snapshot and pruned the log it covers.
+    server
+        .get("/api/xenon/v1/sync/changes?cursor=0")
+        .authorization_bearer(&token)
+        .await
+        .assert_status(axum::http::StatusCode::CONFLICT);
+}
+
+/// A build also reserves a KiB per object the account has created, so an
+/// account of many tiny objects is not charged only its few payload bytes.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_build_reserves_for_each_object_of_its_account(pool: PgPool) {
+    let state = AppState::new(
+        pool.clone(),
+        Config {
+            snapshot_memory_budget_mb: 2,
+            ..test_config()
+        },
+    );
+    let server = server_for_state(state.clone());
+    let email = "objects@example.com";
+    register_and_login(&server, email).await;
+    let (_, token) = register_device(&server, email, "Laptop").await;
+    // 2 MiB of per-object overhead and no stored payload bytes.
+    sqlx::query(
+        "INSERT INTO sync_objects (user_id, object_type, object_id)
+         SELECT id, 'extensionStorageEntry', gen_random_uuid()
+         FROM users, generate_series(1, 2048) WHERE email = $1",
+    )
+    .bind(email)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let snapshot = || {
+        server
+            .get("/api/xenon/v1/sync/snapshot")
+            .authorization_bearer(&token)
+    };
+
+    let half = state.snapshot_memory_budget.reserve(1).await;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), snapshot())
+            .await
+            .is_err(),
+        "the build fit in 1 MiB beside 2048 objects"
+    );
+    drop(half);
+    snapshot().await.assert_status_ok();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unparsable_payloads_read_back(pool: PgPool) {
+    uploads::unparsable_payloads_read_back(&AppState::new(pool, test_config())).await;
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn batch_upload_rejects_payload_too_large(pool: PgPool) {
     let server = server_for(pool);
@@ -1210,6 +1308,33 @@ async fn batch_upload_rejects_dense_payload(pool: PgPool) {
     let rejected = body["rejected"].as_array().unwrap();
     assert_eq!(rejected.len(), 1);
     assert_eq!(rejected[0]["reason"], "payload_too_dense");
+}
+
+/// XSYNC-66: PostgreSQL would store `1e999` written out, 1,000 digits for
+/// 5 charged bytes, so the upload refuses it.
+#[sqlx::test(migrations = "./migrations")]
+async fn batch_upload_rejects_payload_exponent_beyond_nine(pool: PgPool) {
+    let server = server_for(pool);
+    register_and_login(&server, "exponent@example.com").await;
+    let (_device_id, access_token) =
+        register_device(&server, "exponent@example.com", "Laptop").await;
+    let mut op = sample_bookmark_op(Uuid::now_v7(), Uuid::now_v7(), 1, 1);
+    op["payload"] = json!("PAYLOAD");
+    let body = json!({ "operations": [op] })
+        .to_string()
+        .replace(r#""PAYLOAD""#, r#"{"n":1e999}"#);
+
+    let res = server
+        .post("/api/xenon/v1/sync/operations")
+        .add_header("x-protocol-version", "1")
+        .authorization_bearer(&access_token)
+        .content_type("application/json")
+        .text(body)
+        .await;
+    res.assert_status_ok();
+    let body: serde_json::Value = res.json();
+    assert!(body["accepted"].as_array().unwrap().is_empty());
+    assert_eq!(body["rejected"][0]["reason"], "payload_exponent_too_large");
 }
 
 /// A normal encrypted envelope (mostly opaque string content) and a

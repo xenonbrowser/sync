@@ -10,8 +10,34 @@ use crate::files::{Files, Stored};
 use crate::sync::conflict::OrderingKey;
 use crate::sync::model::SnapshotObject;
 use crate::sync::snapshot::{
-    decompress_snapshot_data_async, flush_object_group, SnapshotSourceRow,
+    decompress_snapshot_data_async, flush_object_group, MemoryBudget, Reservation,
+    SnapshotSourceRow, OBJECT_OVERHEAD_BYTES,
 };
+
+/// Reserves `user_id`'s share of `budget` for one object build, sized by
+/// the bytes the account stores plus [`OBJECT_OVERHEAD_BYTES`] for each
+/// object it has created. Every build reserves here before opening
+/// its transaction, so a build waiting for room holds no connection that a
+/// running build might need.
+pub(super) async fn reserve_build<'b>(
+    pool: &sqlx::Pool<super::Engine>,
+    budget: &'b MemoryBudget,
+    user_id: Uuid,
+) -> AppResult<Reservation<'b>> {
+    budget
+        .reserve_current(|| async move {
+            let bytes: i64 = sqlx::query_scalar(
+                "SELECT COALESCE((SELECT storage_bytes FROM sync_stats WHERE user_id = $1), 0)
+                      + (SELECT COUNT(*) FROM sync_objects WHERE user_id = $1) * $2",
+            )
+            .bind(user_id)
+            .bind(OBJECT_OVERHEAD_BYTES)
+            .fetch_one(pool)
+            .await?;
+            AppResult::Ok(bytes)
+        })
+        .await
+}
 /// Streams rows grouped by object and merges each group as soon as the next
 /// one starts. Only one object's rows are in memory at a time.
 async fn fold_new_rows_into_objects(
@@ -144,10 +170,12 @@ pub(super) async fn load_base(
 /// `history_cutoff` drops older `historyVisit` ops (`None` disables it).
 ///
 /// Returns `(resolved_cursor, objects_by_key)`. Callers filter tombstones
-/// themselves.
+/// themselves, and keep `_reserved` (from [`reserve_build`]) until they have
+/// dropped the objects.
 pub(super) async fn compute_objects(
     tx: &mut sqlx::Transaction<'_, super::Engine>,
     files: &Files,
+    _reserved: &Reservation<'_>,
     user_id: Uuid,
     ceiling: Option<i64>,
     history_cutoff: Option<DateTime<Utc>>,

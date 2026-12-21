@@ -607,6 +607,10 @@ Each account is also capped at `MAX_ACCOUNT_STORAGE_BYTES` of stored sync data
 (default 5 GiB, `5368709120`): its operation payloads plus its compacted
 snapshot. Uploads past the cap are rejected. Lower
 it if you share an instance and want a tighter bound per account.
+A snapshot or compaction holds a whole account in memory, and all of them
+together stay within `SNAPSHOT_MEMORY_BUDGET_MB` (default 1 GiB), so leave
+the server that much memory beyond its other use. An account larger than
+the budget, which the default cap allows, builds alone while others wait.
 
 Other variables you may want to change are in `.env.example`, each with a
 comment. `CORS_ALLOWED_ORIGINS` only matters if something calls the API from
@@ -631,6 +635,7 @@ its working directory). The Compose files pass through the ones marked
 | `REQUIRE_ENCRYPTION` | `true` | Reject unencrypted sync payloads. **C** |
 | `ALLOW_REGISTRATION` | `true` | Accept new accounts. **C** |
 | `MAX_ACCOUNT_STORAGE_BYTES` | `5368709120` | Stored sync data bytes per account, operations and snapshot. **C** |
+| `SNAPSHOT_MEMORY_BUDGET_MB` | `1024` | Memory, in MiB, that snapshot and compaction builds share. Each build waits for room for its account's stored bytes plus 1 KiB per object first; an account larger than the budget builds alone |
 | `MAX_DEVICES_PER_ACCOUNT` | `25` | Connected browsers per account. **C** |
 | `FILE_STORAGE` | `database` | Where snapshot and restore point bytes are kept: `database`, `filesystem` or `s3`. See [File storage](#file-storage). Any other value, a missing setting of the chosen provider, or a setting of a provider not chosen stops startup. The server never falls back to another store |
 | `FILE_STORAGE_PATH` | required for `filesystem` | Absolute path of the directory holding the files. Created with mode 0700 when missing. A directory other users can read stops startup |

@@ -1,13 +1,13 @@
 use super::Database;
 use super::{
     files::publish_file,
-    snapshot::{compute_objects, history_retention_cutoff, load_active_tombstones},
+    snapshot::{compute_objects, history_retention_cutoff, load_active_tombstones, reserve_build},
     stats::lock_user_stats,
 };
 use crate::config::Config;
 use crate::error::AppResult;
 use crate::files::{sha256, Staged};
-use crate::sync::snapshot::{self as codec, filter_tombstoned};
+use crate::sync::snapshot::{self as codec, filter_tombstoned, MemoryBudget, Reservation};
 use chrono::Utc;
 use uuid::Uuid;
 
@@ -19,8 +19,19 @@ impl Database {
         Ok(user_ids)
     }
 
-    pub(crate) async fn compact_user(&self, config: &Config, user_id: Uuid) -> AppResult<()> {
-        let Some(parts) = self.compact_pass(config, user_id, Vec::new()).await? else {
+    pub(crate) async fn compact_user(
+        &self,
+        config: &Config,
+        budget: &MemoryBudget,
+        user_id: Uuid,
+    ) -> AppResult<()> {
+        // Held across both passes and the prune: a pass may build the
+        // account twice.
+        let reserved = reserve_build(&self.pool, budget, user_id).await?;
+        let Some(parts) = self
+            .compact_pass(config, &reserved, user_id, Vec::new())
+            .await?
+        else {
             return Ok(());
         };
         // On SQLite the pass's transaction holds the only connection, so a
@@ -34,7 +45,8 @@ impl Database {
         for data in &parts {
             staged.push(self.stage_file(user_id, data, None).await?);
         }
-        self.compact_pass(config, user_id, staged).await?;
+        self.compact_pass(config, &reserved, user_id, staged)
+            .await?;
         Ok(())
     }
 
@@ -44,6 +56,7 @@ impl Database {
     async fn compact_pass(
         &self,
         config: &Config,
+        reserved: &Reservation<'_>,
         user_id: Uuid,
         staged: Vec<Staged>,
     ) -> AppResult<Option<Vec<Vec<u8>>>> {
@@ -146,6 +159,7 @@ impl Database {
             let (_, objects_map) = compute_objects(
                 &mut tx,
                 &self.files,
+                reserved,
                 user_id,
                 Some(ack_boundary),
                 history_cutoff,
@@ -267,8 +281,15 @@ impl Database {
             // can't overwrite each other's counts.
             lock_user_stats(&mut tx, user_id).await?;
 
-            let (_, stats_objects_map) =
-                compute_objects(&mut tx, &self.files, user_id, None, history_cutoff).await?;
+            let (_, stats_objects_map) = compute_objects(
+                &mut tx,
+                &self.files,
+                reserved,
+                user_id,
+                None,
+                history_cutoff,
+            )
+            .await?;
 
             // Read tombstones again now that we hold the lock.
             let now_tombstones = load_active_tombstones(&mut *tx, user_id, None).await?;

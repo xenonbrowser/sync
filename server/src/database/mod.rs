@@ -21,6 +21,7 @@ use crate::{
     sync::{
         model::{DownloadResponse, OperationIn, SnapshotResponse, UploadResponse},
         settings::{UpdateSettingsRequest, UserSettings},
+        snapshot::MemoryBudget,
         stats::SyncStats,
     },
 };
@@ -154,7 +155,7 @@ impl Database {
         pub(crate) fn delete_old_history_visit_hours() -> AppResult<()>;
         pub(crate) fn prune_restore_points(config: &Config) -> AppResult<()>;
         pub(crate) fn compaction_users() -> AppResult<Vec<Uuid>>;
-        pub(crate) fn compact_user(config: &Config, user_id: Uuid) -> AppResult<()>;
+        pub(crate) fn compact_user(config: &Config, budget: &MemoryBudget, user_id: Uuid) -> AppResult<()>;
         pub fn prune_compacted_operations(config: &Config, user_id: Uuid, ack_boundary: i64) -> AppResult<()>;
         pub(crate) fn register_device(user_id: Uuid, device: NewDevice, config: &Config, verified_password: &str) -> AppResult<Option<IssuedDevice>>;
         pub(crate) fn credential(hash: &str) -> AppResult<RefreshCredential>;
@@ -195,7 +196,7 @@ impl Database {
         pub(crate) fn update_settings(user_id: Uuid, req: UpdateSettingsRequest) -> AppResult<UserSettings>;
         pub(crate) fn append(device: &AuthenticatedDevice, ops: &mut [OperationIn], config: &Config) -> AppResult<UploadResponse>;
         pub(crate) fn changes(device: &AuthenticatedDevice, cursor: i64, limit: i64, max_payload_bytes: usize, generation: Option<&str>) -> AppResult<DownloadResponse>;
-        pub(crate) fn snapshot(user_id: Uuid) -> AppResult<SnapshotResponse>;
+        pub(crate) fn snapshot(user_id: Uuid, budget: &MemoryBudget) -> AppResult<SnapshotResponse>;
     }
 }
 

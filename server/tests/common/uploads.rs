@@ -271,3 +271,133 @@ pub async fn compaction_recounts_rewritten_object<F, G>(
         );
     }
 }
+
+/// One operation as `/changes` and `/snapshot` return it, with its payload
+/// kept as the server sent it: a `Value` refuses some of these payloads.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawOperation {
+    object_id: Uuid,
+    payload: Box<serde_json::value::RawValue>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawChanges {
+    operations: Vec<RawOperation>,
+    next_cursor: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct RawSnapshot {
+    objects: Vec<RawOperation>,
+}
+
+/// JSON nested past `serde_json::Value`'s depth limit, and an integer past
+/// `f64`, both of which an upload accepts, read back from `/changes`,
+/// `/snapshot` and a compacted snapshot (XSYNC-66). Expects the only
+/// account of `state`.
+pub async fn unparsable_payloads_read_back(state: &xenon_sync_server::state::AppState) {
+    let server = crate::storage::server_for(state.clone(), false);
+    let token = one_account(&server, "raw@example.com").await;
+    let nested = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    let huge = format!(r#"{{"n":1{}}}"#, "0".repeat(399));
+    let sent = [nested, huge].map(|payload| (Uuid::now_v7(), payload));
+    let ops: Vec<String> = sent
+        .iter()
+        .enumerate()
+        .map(|(i, (object, payload))| {
+            json!({
+                "operationId": Uuid::now_v7(),
+                "deviceSequence": i + 1,
+                "lamportTimestamp": i + 1,
+                "objectType": "extensionStorageEntry",
+                "objectId": object,
+                "operationType": "set",
+                "encryptionVersion": 1,
+                "payload": "PAYLOAD",
+            })
+            .to_string()
+            .replace(r#""PAYLOAD""#, payload)
+        })
+        .collect();
+    let reply = server
+        .post("/api/xenon/v1/sync/operations")
+        .add_header("x-protocol-version", "1")
+        .authorization_bearer(&token)
+        .content_type("application/json")
+        .text(format!(r#"{{"operations":[{}]}}"#, ops.join(",")))
+        .await;
+    reply.assert_status_ok();
+    assert_eq!(
+        reply.json::<serde_json::Value>()["accepted"]
+            .as_array()
+            .unwrap()
+            .len(),
+        sent.len()
+    );
+
+    let assert_returned = |operations: &[RawOperation], source: &str| {
+        assert_eq!(operations.len(), sent.len(), "{source}");
+        for (object, payload) in &sent {
+            let got = operations
+                .iter()
+                .find(|op| op.object_id == *object)
+                .unwrap_or_else(|| panic!("{source} lost {object}"))
+                .payload
+                .get();
+            // Neither fits a `Value`, so they compare as text, less the
+            // spaces PostgreSQL adds; they hold no strings.
+            assert!(
+                got.replace(' ', "") == *payload,
+                "{source} returned {} for {payload}",
+                got.chars().take(80).collect::<String>()
+            );
+        }
+    };
+    let snapshot = |label: &'static str| {
+        let server = &server;
+        let token = &token;
+        async move {
+            let res = server
+                .get("/api/xenon/v1/sync/snapshot")
+                .authorization_bearer(token)
+                .await;
+            res.assert_status_ok();
+            let view: RawSnapshot = serde_json::from_slice(res.as_bytes()).unwrap();
+            (view.objects, label)
+        }
+    };
+
+    // Downloading every page also acknowledges them, so compaction can run.
+    let mut cursor = 0;
+    let mut downloaded = Vec::new();
+    loop {
+        let res = server
+            .get(&format!("/api/xenon/v1/sync/changes?cursor={cursor}"))
+            .authorization_bearer(&token)
+            .await;
+        res.assert_status_ok();
+        let page: RawChanges = serde_json::from_slice(res.as_bytes()).unwrap();
+        downloaded.extend(page.operations);
+        if page.next_cursor == cursor {
+            break;
+        }
+        cursor = page.next_cursor;
+    }
+    assert_returned(&downloaded, "/changes");
+    let (objects, source) = snapshot("/snapshot").await;
+    assert_returned(&objects, source);
+
+    xenon_sync_server::sync::compaction::run_once(state)
+        .await
+        .unwrap();
+    // Compaction stored a snapshot and pruned the log it covers.
+    server
+        .get("/api/xenon/v1/sync/changes?cursor=0")
+        .authorization_bearer(&token)
+        .await
+        .assert_status(axum::http::StatusCode::CONFLICT);
+    let (objects, source) = snapshot("/snapshot after compaction").await;
+    assert_returned(&objects, source);
+}

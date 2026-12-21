@@ -147,18 +147,33 @@ const DENSITY_CHECK_THRESHOLD_BYTES: usize = 64 * 1024;
 /// a `serde_json::Value` DOM downstream.
 const MIN_BYTES_PER_JSON_NODE: usize = 8;
 
-/// Single-pass scan of raw JSON text (no parsing, no allocation) counting
-/// "node starts": each `[`, `{` and `,` outside of a string literal. This
-/// is a cheap upper-bound proxy for the number of `serde_json::Value` nodes
-/// a full parse would allocate, without doing that parse.
-fn json_node_density_too_high(raw: &str) -> bool {
-    if raw.len() <= DENSITY_CHECK_THRESHOLD_BYTES {
-        return false;
-    }
-    let mut nodes: usize = 0;
+/// Largest exponent a payload number may carry. PostgreSQL stores a JSONB
+/// number as `numeric` and prints it written out, so `1e100000` reads back
+/// as 100 KB that quota, paging and the build budget never counted. Up to
+/// this bound a number grows at most about 3x (XSYNC-66).
+const MAX_JSON_EXPONENT: u32 = 9;
+
+/// What one pass over raw JSON text, outside string literals, finds. No
+/// parsing, no allocation.
+struct JsonScan {
+    /// "Node starts": each `[`, `{` and `,`, a cheap upper bound on the
+    /// `serde_json::Value` nodes a full parse would allocate.
+    nodes: usize,
+    /// Some number's exponent is past [`MAX_JSON_EXPONENT`].
+    exponent_too_large: bool,
+}
+
+fn scan_json(raw: &str) -> JsonScan {
+    let bytes = raw.as_bytes();
+    let mut scan = JsonScan {
+        nodes: 0,
+        exponent_too_large: false,
+    };
     let mut in_string = false;
     let mut escaped = false;
-    for &b in raw.as_bytes() {
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        i += 1;
         if in_string {
             if escaped {
                 escaped = false;
@@ -171,11 +186,31 @@ fn json_node_density_too_high(raw: &str) -> bool {
         }
         match b {
             b'"' => in_string = true,
-            b'[' | b'{' | b',' => nodes += 1,
+            b'[' | b'{' | b',' => scan.nodes += 1,
+            // Outside a string, `e` after a digit only starts an exponent.
+            b'e' | b'E' if i >= 2 && bytes[i - 2].is_ascii_digit() => {
+                if matches!(bytes.get(i), Some(b'+' | b'-')) {
+                    i += 1;
+                }
+                let mut exponent: u32 = 0;
+                while let Some(digit) = bytes.get(i).filter(|d| d.is_ascii_digit()) {
+                    exponent = exponent
+                        .saturating_mul(10)
+                        .saturating_add(u32::from(digit - b'0'));
+                    i += 1;
+                }
+                scan.exponent_too_large |= exponent > MAX_JSON_EXPONENT;
+            }
             _ => {}
         }
     }
-    nodes > raw.len() / MIN_BYTES_PER_JSON_NODE
+    scan
+}
+
+/// Above `DENSITY_CHECK_THRESHOLD_BYTES`, whether `nodes` exceeds one per
+/// `MIN_BYTES_PER_JSON_NODE` raw bytes.
+fn json_node_density_too_high(raw: &str, nodes: usize) -> bool {
+    raw.len() > DENSITY_CHECK_THRESHOLD_BYTES && nodes > raw.len() / MIN_BYTES_PER_JSON_NODE
 }
 
 /// Checks one op's shape: vocabulary, encryption, payload size, and the
@@ -212,8 +247,12 @@ fn check_op_shape(op: &OperationIn, require_encryption: bool) -> Result<(), &'st
     }
     // Bounds the amplification a later full parse (snapshot, compaction,
     // download) can produce, before any such parse happens (SEC-02).
-    if json_node_density_too_high(payload_text) {
+    let scan = scan_json(payload_text);
+    if json_node_density_too_high(payload_text, scan.nodes) {
         return Err("payload_too_dense");
+    }
+    if scan.exponent_too_large {
+        return Err("payload_exponent_too_large");
     }
     // bulkImport needs visitCount >= 1; other ops may not set it
     // (docs/protocol.md §8.3). The segments themselves are opaque.
@@ -280,11 +319,30 @@ fn check_op_shape(op: &OperationIn, require_encryption: bool) -> Result<(), &'st
 mod json_node_density_tests {
     use super::*;
 
+    fn dense_check(raw: &str) -> bool {
+        json_node_density_too_high(raw, scan_json(raw).nodes)
+    }
+
+    #[test]
+    fn numbers_may_carry_an_exponent_up_to_nine() {
+        for accepted in [
+            "[1e9]",
+            "[1E+9,2.5e-9]",
+            "[1e0000000009]",
+            r#"{"s":"1e999","t":true,"f":false}"#,
+        ] {
+            assert!(!scan_json(accepted).exponent_too_large, "{accepted}");
+        }
+        for refused in ["[1e10]", "[1E-10]", r#"{"n":1e999}"#, "[1e99999999999]"] {
+            assert!(scan_json(refused).exponent_too_large, "{refused}");
+        }
+    }
+
     #[test]
     fn small_payloads_are_never_flagged() {
         let dense = format!("[{}]", "0,".repeat(1000));
         assert!(dense.len() <= DENSITY_CHECK_THRESHOLD_BYTES);
-        assert!(!json_node_density_too_high(&dense));
+        assert!(!dense_check(&dense));
     }
 
     #[test]
@@ -292,7 +350,7 @@ mod json_node_density_tests {
         // One node (`,`) every 2 bytes, well past the large-body threshold.
         let dense = format!("[{}]", "0,".repeat(100_000));
         assert!(dense.len() > DENSITY_CHECK_THRESHOLD_BYTES);
-        assert!(json_node_density_too_high(&dense));
+        assert!(dense_check(&dense));
     }
 
     #[test]
@@ -302,7 +360,7 @@ mod json_node_density_tests {
         let body = "A".repeat(200_000);
         let envelope = format!(r#"{{"v":1,"ciphertext":"{body}"}}"#);
         assert!(envelope.len() > DENSITY_CHECK_THRESHOLD_BYTES);
-        assert!(!json_node_density_too_high(&envelope));
+        assert!(!dense_check(&envelope));
     }
 
     #[test]
@@ -311,6 +369,6 @@ mod json_node_density_tests {
         let body = "0,".repeat(100_000);
         let quoted = format!(r#"{{"blob":"{body}"}}"#);
         assert!(quoted.len() > DENSITY_CHECK_THRESHOLD_BYTES);
-        assert!(!json_node_density_too_high(&quoted));
+        assert!(!dense_check(&quoted));
     }
 }
