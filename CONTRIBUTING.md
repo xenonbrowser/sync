@@ -289,7 +289,7 @@ pnpm run typecheck && pnpm test && pnpm run build
 
 # repository root
 pnpm lint && pnpm fmt:check
-pnpm audit --prod --audit-level high
+pnpm audit --audit-level moderate
 node --test "conformance/*.test.mjs"   # the gate's own tests; the full comparison is in docs/testing.md
 ```
 

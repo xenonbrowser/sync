@@ -442,7 +442,7 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - run: pnpm audit --prod --audit-level high
+      - run: pnpm audit --audit-level moderate
 
   gate:
     name: CI Gate
