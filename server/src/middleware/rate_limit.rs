@@ -1,8 +1,9 @@
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::hash::RandomState;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use dashmap::DashMap;
+use hashlink::LinkedHashMap;
 
 use crate::background::run_pass;
 use crate::error::AppError;
@@ -15,87 +16,73 @@ struct TokenBucket {
     window: Duration,
 }
 
-/// State for one [`RateLimitPartition`]. Each partition has its own map,
-/// capacity, and cooldown clocks, so one can't use up the other's space.
+impl TokenBucket {
+    /// Idle for a full window: back at full tokens, so dropping it changes
+    /// nothing.
+    fn is_idle(&self, now: Instant) -> bool {
+        now.duration_since(self.last_refill) >= self.window
+    }
+}
+
+/// One bucket's keys, least recently used first. Keys are client-chosen, so
+/// they use the standard library's DoS-resistant hasher.
+type Bucket = LinkedHashMap<String, TokenBucket, RandomState>;
+
+/// State for one [`RateLimitPartition`]. Each partition has its own entries
+/// and capacity, so one can't use up the other's space.
 struct Partition {
-    windows: DashMap<(&'static str, String), TokenBucket>,
-    /// Entries per bucket, so one bucket can't crowd out the others.
-    bucket_counts: DashMap<&'static str, AtomicUsize>,
-    /// Max entries in `windows`. See `MAX_UNTRUSTED_ENTRIES`.
+    // ponytail: one lock per partition, held for a few map operations per
+    // request. Shard it by bucket if contention ever shows up.
+    buckets: Mutex<HashMap<&'static str, Bucket>>,
+    /// Max entries across all buckets. See `MAX_UNTRUSTED_ENTRIES`.
     capacity: usize,
-    /// When the last emergency sweep ran, as nanos since
-    /// `RateLimiter::created_at`. Limits those sweeps to one per
-    /// `EMERGENCY_SWEEP_COOLDOWN` so a full map doesn't cost a scan per request.
-    last_emergency_sweep_nanos: AtomicU64,
-    /// When the last eviction scan found nothing. See `EVICTION_SCAN_COOLDOWN`.
-    last_failed_eviction_scan_nanos: AtomicU64,
 }
 
 impl Partition {
     fn new(capacity: usize) -> Self {
         Self {
-            windows: DashMap::new(),
-            bucket_counts: DashMap::new(),
+            buckets: Mutex::new(HashMap::new()),
             capacity,
-            last_emergency_sweep_nanos: AtomicU64::new(0),
-            // u64::MAX means "no failed scan yet". 0 would wrongly block
-            // the first eviction.
-            last_failed_eviction_scan_nanos: AtomicU64::new(u64::MAX),
         }
     }
 
-    fn bucket_count(&self, bucket: &'static str) -> usize {
-        self.bucket_counts
-            .get(bucket)
-            .map(|c| c.load(Ordering::Relaxed))
-            .unwrap_or(0)
+    /// The state is only counters, so a panic elsewhere can't leave it in a
+    /// state worth refusing requests over.
+    fn lock(&self) -> MutexGuard<'_, HashMap<&'static str, Bucket>> {
+        self.buckets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn increment_bucket_count(&self, bucket: &'static str) {
-        self.bucket_counts
-            .entry(bucket)
-            .or_insert_with(|| AtomicUsize::new(0))
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn decrement_bucket_count(&self, bucket: &'static str) {
-        if let Some(counter) = self.bucket_counts.get(bucket) {
-            let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |val| {
-                Some(val.saturating_sub(1))
-            });
-        }
-    }
-
-    /// True if an eviction scan found nothing within `EVICTION_SCAN_COOLDOWN`
-    /// of `now_nanos`; a new scan would likely fail again.
-    fn eviction_scan_on_cooldown(&self, now_nanos: u64) -> bool {
-        let last = self.last_failed_eviction_scan_nanos.load(Ordering::Relaxed);
-        let cooldown_nanos = EVICTION_SCAN_COOLDOWN.as_nanos() as u64;
-        last != u64::MAX && now_nanos.saturating_sub(last) < cooldown_nanos
-    }
-
-    /// Removes `key` if still present. Returns true if a slot was freed.
-    fn remove(&self, key: &(&'static str, String)) -> bool {
-        match self.windows.remove(key) {
-            Some((k, _)) => {
-                self.decrement_bucket_count(k.0);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Removes entries that have been idle for a full window. They're back
-    /// at full tokens, so dropping them changes nothing and frees memory.
+    /// Removes idle entries. Each bucket is in use order, so its idle entries
+    /// are at the front.
     fn sweep(&self) {
         let now = Instant::now();
-        self.windows.retain(|(b, _), bucket| {
-            let keep = now.duration_since(bucket.last_refill) < bucket.window;
-            if !keep {
-                self.decrement_bucket_count(b);
+        for entries in self.lock().values_mut() {
+            while entries.front().is_some_and(|(_, e)| e.is_idle(now)) {
+                entries.pop_front();
             }
-            keep
-        });
+        }
+    }
+}
+
+/// Frees one slot in a full partition for a new key in `bucket`: an idle
+/// entry if there is one, otherwise the least recently used entry of
+/// `bucket` when it holds its share, otherwise of the largest bucket.
+fn make_room(buckets: &mut HashMap<&'static str, Bucket>, bucket: &'static str, now: Instant) {
+    let idle = buckets
+        .iter()
+        .find(|(_, entries)| entries.front().is_some_and(|(_, e)| e.is_idle(now)))
+        .map(|(name, _)| *name);
+    let own_len = buckets.get(bucket).map_or(0, Bucket::len);
+    let victim = idle.or(if own_len >= MAX_ENTRIES_PER_BUCKET {
+        Some(bucket)
+    } else {
+        buckets
+            .iter()
+            .max_by_key(|(_, entries)| entries.len())
+            .map(|(name, _)| *name)
+    });
+    if let Some(entries) = victim.and_then(|name| buckets.get_mut(name)) {
+        entries.pop_front();
     }
 }
 
@@ -109,17 +96,15 @@ pub struct RateLimiter {
     /// user/device keys so they can't use up their capacity.
     untrusted: Partition,
     authenticated: Partition,
-    /// Base time for the `*_nanos` fields in `Partition`.
-    created_at: Instant,
 }
 
 /// Max entries per partition. Stops an attacker who sends a new key on
-/// every request from growing the map without limit. Only new keys are
-/// affected, and only when full.
+/// every request from growing the map without limit.
 const MAX_UNTRUSTED_ENTRIES: usize = 25_000;
 const MAX_AUTHENTICATED_ENTRIES: usize = 25_000;
-/// Max entries one bucket may hold when the partition is full, so one bucket
-/// (e.g. refresh token hashes) can't starve the others (e.g. login).
+/// A full partition makes room in a bucket that holds this many entries
+/// before taking from others, so one bucket (e.g. refresh token hashes)
+/// can't push out the others (e.g. login).
 pub const MAX_ENTRIES_PER_BUCKET: usize = 5_000;
 
 /// How much the rate-limit key is trusted. A route can use both, e.g.
@@ -130,23 +115,11 @@ pub enum RateLimitPartition {
     Authenticated,
 }
 
-/// Min time between emergency sweeps. Short, but not zero, so a flood of
-/// new keys can't force a full scan on every request.
-const EMERGENCY_SWEEP_COOLDOWN: Duration = Duration::from_secs(1);
-
-/// Max entries one eviction scan looks at.
-const EVICTION_SCAN_CAP: usize = 64;
-
-/// After a scan finds nothing to evict, skip scans for this long. Stops
-/// every new key from paying for a scan that will fail anyway.
-const EVICTION_SCAN_COOLDOWN: Duration = Duration::from_millis(200);
-
 impl RateLimiter {
     pub fn new() -> Self {
         Self {
             untrusted: Partition::new(MAX_UNTRUSTED_ENTRIES),
             authenticated: Partition::new(MAX_AUTHENTICATED_ENTRIES),
-            created_at: Instant::now(),
         }
     }
 
@@ -154,114 +127,6 @@ impl RateLimiter {
         match partition {
             RateLimitPartition::Untrusted => &self.untrusted,
             RateLimitPartition::Authenticated => &self.authenticated,
-        }
-    }
-
-    fn now_nanos(&self) -> u64 {
-        self.created_at.elapsed().as_nanos() as u64
-    }
-
-    /// Frees one slot by removing an expired entry, or an entry from a
-    /// bucket over its share. Scans at most `EVICTION_SCAN_CAP` entries and
-    /// backs off after a failed scan. Returns false if nothing was freed.
-    fn evict_one_entry(&self, part: &Partition, exempt_bucket: &'static str) -> bool {
-        let now_nanos = self.now_nanos();
-        if part.eviction_scan_on_cooldown(now_nanos) {
-            // A recent scan found nothing; assume it would fail again.
-            return false;
-        }
-
-        let now = Instant::now();
-        let candidate = {
-            let mut expired = None;
-            let mut monopolizer = None;
-            let mut checked = 0;
-            for entry in part.windows.iter() {
-                let (b, _) = entry.key();
-                if now.duration_since(entry.value().last_refill) >= entry.value().window {
-                    expired = Some(entry.key().clone());
-                    break;
-                }
-                if monopolizer.is_none()
-                    && *b != exempt_bucket
-                    && part.bucket_count(b) >= MAX_ENTRIES_PER_BUCKET
-                {
-                    monopolizer = Some(entry.key().clone());
-                }
-                checked += 1;
-                if checked >= EVICTION_SCAN_CAP {
-                    break;
-                }
-            }
-            expired.or(monopolizer)
-        };
-
-        let Some(key) = candidate else {
-            part.last_failed_eviction_scan_nanos
-                .store(now_nanos, Ordering::Relaxed);
-            return false;
-        };
-
-        part.remove(&key)
-    }
-
-    /// Frees one slot by removing the oldest entry in `bucket` itself. Used
-    /// when the caller's own bucket is full, e.g. an attacker flooding
-    /// `login` with many keys. Without this, new legitimate keys would be
-    /// locked out until entries expire.
-    ///
-    /// Existing keys never reach here, so an attacker gains nothing by
-    /// evicting their own entries. Same scan cap and cooldown as `evict_one_entry`.
-    fn evict_lru_in_bucket(&self, part: &Partition, bucket: &'static str) -> bool {
-        let now_nanos = self.now_nanos();
-        if part.eviction_scan_on_cooldown(now_nanos) {
-            return false;
-        }
-
-        let candidate = {
-            let mut oldest: Option<((&'static str, String), Instant)> = None;
-            let mut checked = 0;
-            for entry in part.windows.iter() {
-                let (b, _) = entry.key();
-                if *b == bucket {
-                    let refill = entry.value().last_refill;
-                    let is_older = oldest.as_ref().is_none_or(|(_, t)| refill < *t);
-                    if is_older {
-                        oldest = Some((entry.key().clone(), refill));
-                    }
-                }
-                checked += 1;
-                if checked >= EVICTION_SCAN_CAP {
-                    break;
-                }
-            }
-            oldest.map(|(k, _)| k)
-        };
-
-        let Some(key) = candidate else {
-            part.last_failed_eviction_scan_nanos
-                .store(now_nanos, Ordering::Relaxed);
-            return false;
-        };
-
-        part.remove(&key)
-    }
-
-    /// Runs `Partition::sweep` unless one ran within `EMERGENCY_SWEEP_COOLDOWN`.
-    /// The compare-exchange makes sure only one caller does the scan.
-    fn maybe_emergency_sweep(&self, part: &Partition) {
-        let now_nanos = self.now_nanos();
-        let last_sweep = &part.last_emergency_sweep_nanos;
-        let last = last_sweep.load(Ordering::Relaxed);
-        let cooldown_nanos = EMERGENCY_SWEEP_COOLDOWN.as_nanos() as u64;
-        if now_nanos.saturating_sub(last) < cooldown_nanos {
-            return;
-        }
-        if last_sweep
-            .compare_exchange(last, now_nanos, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-        {
-            part.sweep();
         }
     }
 
@@ -284,9 +149,12 @@ impl RateLimiter {
     /// A new key starts with a full bucket (`limit` tokens). Each call adds
     /// tokens for the elapsed time (capped at `limit`) and takes one.
     ///
-    /// When the partition is full, a new key first tries to free space (sweep
-    /// or eviction). If none can be freed, it's rejected like a rate-limited
-    /// request. Existing keys are never affected.
+    /// A full partition never rejects a request. A new key takes the slot
+    /// of an idle entry, or else of the least recently used entry: from its
+    /// own bucket when that bucket holds `MAX_ENTRIES_PER_BUCKET`, otherwise
+    /// from the bucket with the most entries. An evicted key only regains a
+    /// full allowance, so only a key that has spent its own tokens is
+    /// rejected.
     pub fn check_with_retry_after(
         &self,
         partition: RateLimitPartition,
@@ -296,49 +164,30 @@ impl RateLimiter {
         window: Duration,
     ) -> Result<(), Duration> {
         let part = self.partition(partition);
-        let (windows, capacity) = (&part.windows, part.capacity);
-        let map_key = (bucket, key.to_string());
+        let now = Instant::now();
+        let mut buckets = part.lock();
 
-        if !windows.contains_key(&map_key) && windows.len() >= capacity {
-            let bucket_count = part.bucket_count(bucket);
-            if bucket_count >= MAX_ENTRIES_PER_BUCKET {
-                self.maybe_emergency_sweep(part);
-                let count_after = part.bucket_count(bucket);
-                if count_after >= MAX_ENTRIES_PER_BUCKET {
-                    // Still over its share: evict this bucket's oldest entry
-                    // instead of locking out new keys.
-                    if !self.evict_lru_in_bucket(part, bucket) {
-                        return Err(window);
-                    }
-                } else if windows.len() >= capacity {
-                    // Partition still full of other buckets' entries.
-                    return Err(window);
-                }
-            } else {
-                // Under its share: free an expired or over-share entry.
-                // If nothing can be freed, reject instead of going over the cap.
-                if !self.evict_one_entry(part, bucket) && windows.len() >= capacity {
-                    return Err(window);
-                }
-            }
+        let is_new = !buckets
+            .get(bucket)
+            .is_some_and(|entries| entries.contains_key(key));
+        if is_new && buckets.values().map(Bucket::len).sum::<usize>() >= part.capacity {
+            make_room(&mut buckets, bucket, now);
         }
 
-        let now = Instant::now();
-        let (mut entry, is_new) = match windows.entry(map_key) {
-            dashmap::mapref::entry::Entry::Occupied(occ) => (occ.into_ref(), false),
-            dashmap::mapref::entry::Entry::Vacant(vac) => {
-                let entry = vac.insert(TokenBucket {
+        let entries = buckets.entry(bucket).or_default();
+        if is_new {
+            entries.insert(
+                key.to_owned(),
+                TokenBucket {
                     last_refill: now,
                     tokens: limit as f64,
                     window,
-                });
-                (entry, true)
-            }
-        };
-
-        if is_new {
-            part.increment_bucket_count(bucket);
+                },
+            );
         }
+        let entry = entries
+            .to_back(key)
+            .expect("the key is present or was just inserted");
 
         let rate = limit as f64 / window.as_secs_f64(); // tokens/sec
         let elapsed = now.duration_since(entry.last_refill);
@@ -673,6 +522,36 @@ pub fn enforce_with_retry_after(
 mod tests {
     use super::*;
 
+    trait Inspect {
+        fn len(&self, partition: RateLimitPartition) -> usize;
+        fn bucket_len(&self, partition: RateLimitPartition, bucket: &'static str) -> usize;
+        fn contains(&self, partition: RateLimitPartition, bucket: &'static str, key: &str) -> bool;
+    }
+
+    impl Inspect for RateLimiter {
+        fn len(&self, partition: RateLimitPartition) -> usize {
+            self.partition(partition)
+                .lock()
+                .values()
+                .map(Bucket::len)
+                .sum()
+        }
+
+        fn bucket_len(&self, partition: RateLimitPartition, bucket: &'static str) -> usize {
+            self.partition(partition)
+                .lock()
+                .get(bucket)
+                .map_or(0, Bucket::len)
+        }
+
+        fn contains(&self, partition: RateLimitPartition, bucket: &'static str, key: &str) -> bool {
+            self.partition(partition)
+                .lock()
+                .get(bucket)
+                .is_some_and(|entries| entries.contains_key(key))
+        }
+    }
+
     #[test]
     fn fresh_key_allows_limit_requests_immediately() {
         let limiter = RateLimiter::new();
@@ -742,45 +621,7 @@ mod tests {
             let key = format!("key-{i}");
             limiter.check(RateLimitPartition::Untrusted, "test", &key, 1000, window);
         }
-        assert!(limiter.untrusted.windows.len() <= MAX_UNTRUSTED_ENTRIES);
-    }
-
-    #[test]
-    fn existing_key_is_unaffected_by_a_full_map() {
-        let limiter = RateLimiter::new();
-        let window = Duration::from_secs(60);
-
-        // Track one key first, then saturate the map with other keys.
-        assert!(limiter.check(
-            RateLimitPartition::Untrusted,
-            "test",
-            "known-key",
-            5,
-            window
-        ));
-        for i in 0..MAX_UNTRUSTED_ENTRIES {
-            let key = format!("filler-{i}");
-            limiter.check(RateLimitPartition::Untrusted, "test", &key, 1000, window);
-        }
-        assert!(limiter.untrusted.windows.len() >= MAX_UNTRUSTED_ENTRIES);
-
-        // The existing key keeps its quota even though the map is full.
-        for _ in 0..4 {
-            assert!(limiter.check(
-                RateLimitPartition::Untrusted,
-                "test",
-                "known-key",
-                5,
-                window
-            ));
-        }
-        assert!(!limiter.check(
-            RateLimitPartition::Untrusted,
-            "test",
-            "known-key",
-            5,
-            window
-        ));
+        assert!(limiter.len(RateLimitPartition::Untrusted) <= MAX_UNTRUSTED_ENTRIES);
     }
 
     #[test]
@@ -793,7 +634,7 @@ mod tests {
             let key = format!("filler-{i}");
             limiter.check(RateLimitPartition::Untrusted, "test", &key, 1000, window);
         }
-        assert!(limiter.untrusted.windows.len() >= MAX_UNTRUSTED_ENTRIES);
+        assert!(limiter.len(RateLimitPartition::Untrusted) >= MAX_UNTRUSTED_ENTRIES);
 
         // A new key in that same bucket still gets in by evicting the
         // bucket's oldest entry.
@@ -805,7 +646,7 @@ mod tests {
             window
         ));
         // Still capped: eviction swaps one entry for another.
-        assert!(limiter.untrusted.windows.len() <= MAX_UNTRUSTED_ENTRIES);
+        assert!(limiter.len(RateLimitPartition::Untrusted) <= MAX_UNTRUSTED_ENTRIES);
 
         // The authenticated partition should still have space and allow new keys
         assert!(limiter.check(
@@ -815,7 +656,7 @@ mod tests {
             1000,
             window
         ));
-        assert!(limiter.authenticated.windows.len() == 1);
+        assert!(limiter.len(RateLimitPartition::Authenticated) == 1);
     }
 
     #[test]
@@ -832,11 +673,11 @@ mod tests {
             let key = format!("filler-{i}");
             enforce(&limiter, TOKEN_REFRESH_LIMIT, &key).unwrap();
         }
-        assert!(limiter.untrusted.windows.len() >= MAX_UNTRUSTED_ENTRIES);
+        assert!(limiter.len(RateLimitPartition::Untrusted) >= MAX_UNTRUSTED_ENTRIES);
 
         // A new key in the full bucket is still accepted, and the cap holds.
         assert!(enforce(&limiter, TOKEN_REFRESH_LIMIT, "new-token-hash").is_ok());
-        assert!(limiter.untrusted.windows.len() <= MAX_UNTRUSTED_ENTRIES);
+        assert!(limiter.len(RateLimitPartition::Untrusted) <= MAX_UNTRUSTED_ENTRIES);
 
         // The two partitions are independent.
         assert!(enforce(
@@ -845,10 +686,11 @@ mod tests {
             "device-uuid-123"
         )
         .is_ok());
-        assert!(limiter
-            .authenticated
-            .windows
-            .contains_key(&("token_refresh", "device-uuid-123".to_string())));
+        assert!(limiter.contains(
+            RateLimitPartition::Authenticated,
+            "token_refresh",
+            "device-uuid-123"
+        ));
     }
 
     #[test]
@@ -860,12 +702,12 @@ mod tests {
             let key = format!("token-{i}");
             assert!(enforce(&limiter, TOKEN_REFRESH_LIMIT, &key).is_ok());
         }
-        assert!(limiter.untrusted.windows.len() >= MAX_UNTRUSTED_ENTRIES);
+        assert!(limiter.len(RateLimitPartition::Untrusted) >= MAX_UNTRUSTED_ENTRIES);
 
         // Another token_refresh key still gets in (evicts the oldest), and
         // the cap holds.
         assert!(enforce(&limiter, TOKEN_REFRESH_LIMIT, "new-token-hash").is_ok());
-        assert!(limiter.untrusted.windows.len() <= MAX_UNTRUSTED_ENTRIES);
+        assert!(limiter.len(RateLimitPartition::Untrusted) <= MAX_UNTRUSTED_ENTRIES);
 
         // Other untrusted buckets must not be starved:
         // 1. New login attempt
@@ -881,7 +723,7 @@ mod tests {
         assert!(enforce(&limiter, WEBSOCKET_HANDSHAKE_LIMIT, "192.168.1.4").is_ok());
 
         // Partition capacity must remain strictly bounded
-        assert!(limiter.untrusted.windows.len() <= MAX_UNTRUSTED_ENTRIES);
+        assert!(limiter.len(RateLimitPartition::Untrusted) <= MAX_UNTRUSTED_ENTRIES);
     }
 
     #[test]
@@ -915,7 +757,8 @@ mod tests {
     }
 
     // Spread keys over several buckets, each under its share, until the
-    // partition is full. Eviction must stay cheap and the cap must hold.
+    // partition is full. Eviction must stay cheap, the cap must hold and a
+    // new key must still get in.
     #[test]
     fn saturation_spread_across_buckets_stays_within_hard_cap_without_unbounded_scans() {
         let limiter = RateLimiter::new();
@@ -940,20 +783,93 @@ mod tests {
         // Loose bound; bounded scans should finish well under a second.
         assert!(
             elapsed < Duration::from_secs(5),
-            "saturating across buckets took {elapsed:?} — evict_one_entry may be scanning unboundedly"
+            "saturating across buckets took {elapsed:?} — eviction may be scanning unboundedly"
         );
 
         // The cap holds even though no bucket went over its share.
-        assert!(limiter.untrusted.windows.len() <= MAX_UNTRUSTED_ENTRIES);
+        assert!(limiter.len(RateLimitPartition::Untrusted) <= MAX_UNTRUSTED_ENTRIES);
 
-        // A new key in a new bucket is rejected, not forced in.
-        assert!(!limiter.check(
+        // A new key in a new bucket is admitted, and the cap still holds.
+        assert!(limiter.check(
             RateLimitPartition::Untrusted,
             "bucket_g",
             "overflow-key",
             1000,
             window
         ));
-        assert!(limiter.untrusted.windows.len() <= MAX_UNTRUSTED_ENTRIES);
+        assert!(limiter.len(RateLimitPartition::Untrusted) <= MAX_UNTRUSTED_ENTRIES);
+    }
+
+    const UNTRUSTED: RateLimitPartition = RateLimitPartition::Untrusted;
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// Adds `n` new keys `{bucket}-{i}` to `bucket`, each with quota left.
+    fn fill(limiter: &RateLimiter, bucket: &'static str, n: usize) {
+        for i in 0..n {
+            let key = format!("{bucket}-{i}");
+            assert!(limiter.check(UNTRUSTED, bucket, &key, 1000, MINUTE));
+        }
+    }
+
+    #[test]
+    fn new_key_in_a_full_bucket_evicts_that_buckets_least_recently_used_entry() {
+        let limiter = RateLimiter::new();
+        fill(&limiter, "big", MAX_ENTRIES_PER_BUCKET);
+        for bucket in ["b", "c", "d", "e"] {
+            fill(&limiter, bucket, MAX_ENTRIES_PER_BUCKET);
+        }
+        assert_eq!(limiter.len(UNTRUSTED), MAX_UNTRUSTED_ENTRIES);
+        // Use big-0 again, so big-1 is now the least recently used.
+        assert!(limiter.check(UNTRUSTED, "big", "big-0", 1000, MINUTE));
+
+        assert!(limiter.check(UNTRUSTED, "big", "big-new", 1000, MINUTE));
+
+        assert!(!limiter.contains(UNTRUSTED, "big", "big-1"));
+        assert!(limiter.contains(UNTRUSTED, "big", "big-0"));
+        assert!(limiter.contains(UNTRUSTED, "big", "big-new"));
+        assert_eq!(limiter.bucket_len(UNTRUSTED, "big"), MAX_ENTRIES_PER_BUCKET);
+        assert_eq!(limiter.len(UNTRUSTED), MAX_UNTRUSTED_ENTRIES);
+    }
+
+    #[test]
+    fn new_key_in_a_small_bucket_evicts_from_the_largest_bucket() {
+        let limiter = RateLimiter::new();
+        // No bucket at its share, so nothing is over-share or expired.
+        fill(&limiter, "big", MAX_ENTRIES_PER_BUCKET - 1);
+        for bucket in ["b", "c", "d", "e"] {
+            fill(&limiter, bucket, 4_000);
+        }
+        fill(
+            &limiter,
+            "f",
+            MAX_UNTRUSTED_ENTRIES - limiter.len(UNTRUSTED),
+        );
+        assert_eq!(limiter.len(UNTRUSTED), MAX_UNTRUSTED_ENTRIES);
+
+        assert!(limiter.check(UNTRUSTED, "small", "small-0", 1000, MINUTE));
+
+        assert!(!limiter.contains(UNTRUSTED, "big", "big-0"));
+        assert_eq!(
+            limiter.bucket_len(UNTRUSTED, "big"),
+            MAX_ENTRIES_PER_BUCKET - 2
+        );
+        assert_eq!(limiter.bucket_len(UNTRUSTED, "b"), 4_000);
+        assert!(limiter.contains(UNTRUSTED, "small", "small-0"));
+        assert_eq!(limiter.len(UNTRUSTED), MAX_UNTRUSTED_ENTRIES);
+    }
+
+    #[test]
+    fn spent_key_is_still_rejected_with_retry_after_when_the_partition_is_full() {
+        let limiter = RateLimiter::new();
+        assert!(limiter.check(UNTRUSTED, "login", "spent", 1, MINUTE));
+        for bucket in ["b", "c", "d", "e", "f"] {
+            fill(&limiter, bucket, MAX_ENTRIES_PER_BUCKET);
+        }
+        assert!(limiter.len(UNTRUSTED) >= MAX_UNTRUSTED_ENTRIES);
+
+        let retry_after = limiter
+            .check_with_retry_after(UNTRUSTED, "login", "spent", 1, MINUTE)
+            .expect_err("spent key must stay limited");
+        assert!(retry_after > Duration::ZERO && retry_after <= MINUTE);
     }
 }

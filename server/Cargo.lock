@@ -5021,6 +5021,7 @@ dependencies = [
  "dotenvy",
  "flate2",
  "futures",
+ "hashlink",
  "hmac",
  "hyper-util",
  "jsonwebtoken",

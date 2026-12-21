@@ -206,6 +206,12 @@ Creating a login-with-device request is limited to 3 per 10 minutes per
 email, which also caps how many approval prompts anyone can push to an
 account's extensions.
 
+The limiter keeps at most 25,000 keys for unauthenticated clients and 25,000
+for signed-in ones. When it is full, a new key takes the slot of an idle key
+or of the least recently used one, so a flood of new keys never locks anyone
+out. An evicted key only gets its full allowance back; a key that has spent
+its allowance and is still held stays limited.
+
 Sending a tab to another device (`docs/protocol.md` §12.5) is limited to 30 a
 minute per sending device, and the receiving extension opens at most 10 a
 minute whatever arrives, so one compromised device cannot flood another's
