@@ -67,6 +67,10 @@ session cookie; it always authenticates with a device-bound bearer token.
 - A successful password change revokes every other active web session for
   the account in the same request (a stolen session cookie must not keep
   working after the password changes) — see `docs/encryption.md` §4.
+- A login or device registration whose password check passed before a
+  password change, and whose session or device would be written after it,
+  is refused with `401`: the write requires the stored hash to still be the
+  one that was checked.
 
 ### 1.2 Device registration and credentials
 

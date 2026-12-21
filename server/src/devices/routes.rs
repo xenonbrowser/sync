@@ -211,7 +211,7 @@ async fn register_device(
         return Err(AppError::Unauthorized);
     };
 
-    if !verify_password_async(req.auth_key, password_hash, &state.argon2_semaphore).await {
+    if !verify_password_async(req.auth_key, password_hash.clone(), &state.argon2_semaphore).await {
         crate::audit::log(&state, Some(user.id), None, "device_registration_failed").await;
         return Err(AppError::Unauthorized);
     }
@@ -223,11 +223,15 @@ async fn register_device(
         platform: req.platform,
         extension_version: req.extension_version,
     };
-    let Some(issued) = state
+    let registered = state
         .db
-        .register_device(user.id, new_device, &state.config)
-        .await?
-    else {
+        .register_device(user.id, new_device, &state.config, &password_hash)
+        .await;
+    if let Err(AppError::Unauthorized) = registered {
+        // The password changed after it was verified.
+        crate::audit::log(&state, Some(user.id), None, "device_registration_failed").await;
+    }
+    let Some(issued) = registered? else {
         crate::audit::log(
             &state,
             Some(user.id),
