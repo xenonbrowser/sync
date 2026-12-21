@@ -25,9 +25,7 @@ pub struct MemoryBudget {
 
 /// A build's share of [`MemoryBudget`], returned to it when dropped. Building
 /// objects requires one.
-pub struct Reservation<'a>(
-    #[expect(dead_code, reason = "held for its drop")] tokio::sync::SemaphorePermit<'a>,
-);
+pub struct Reservation<'a>(tokio::sync::SemaphorePermit<'a>);
 
 impl MemoryBudget {
     pub fn new(mib: u32) -> Self {
@@ -37,19 +35,43 @@ impl MemoryBudget {
         }
     }
 
-    /// Waits for room for an account storing `storage_bytes`: its size in
-    /// MiB, at least 1 and at most the whole budget, so an account larger
-    /// than the budget builds alone. Waiters are served in order.
-    pub async fn reserve(&self, storage_bytes: i64) -> Reservation<'_> {
-        let mib = u32::try_from(u64::try_from(storage_bytes).unwrap_or(0).div_ceil(MIB))
+    /// An account's share: its size in MiB, at least 1 and at most the
+    /// whole budget, so an account larger than the budget builds alone.
+    fn share(&self, storage_bytes: i64) -> u32 {
+        u32::try_from(u64::try_from(storage_bytes).unwrap_or(0).div_ceil(MIB))
             .unwrap_or(u32::MAX)
-            .clamp(1, self.mib);
+            .clamp(1, self.mib)
+    }
+
+    /// Waits for room for an account storing `storage_bytes`. Waiters are
+    /// served in order.
+    pub async fn reserve(&self, storage_bytes: i64) -> Reservation<'_> {
         Reservation(
             self.permits
-                .acquire_many(mib)
+                .acquire_many(self.share(storage_bytes))
                 .await
                 .expect("the memory budget is never closed"),
         )
+    }
+
+    /// [`reserve`](Self::reserve) for the size `stored` reads, read again
+    /// once admitted: uploads can grow the account while its build waits.
+    /// A share that has become too small goes back and the build waits for
+    /// the new one.
+    pub async fn reserve_current<F, Fut, E>(&self, mut stored: F) -> Result<Reservation<'_>, E>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<i64, E>>,
+    {
+        let mut reserved = self.reserve(stored().await?).await;
+        loop {
+            let now = stored().await?;
+            if reserved.0.num_permits() >= self.share(now) as usize {
+                return Ok(reserved);
+            }
+            drop(reserved);
+            reserved = self.reserve(now).await;
+        }
     }
 }
 
@@ -1044,6 +1066,35 @@ mod memory_budget_tests {
             .now_or_never()
             .expect("3 MiB came back");
         drop(small);
+    }
+
+    #[test]
+    fn a_build_waits_again_when_its_account_grew_while_it_waited() {
+        let budget = MemoryBudget::new(4);
+        let spent = budget.reserve(4 * MB).now_or_never().unwrap();
+        // The account stores 1 MiB when the build arrives, then 3 MiB.
+        let reads = std::cell::Cell::new(0);
+        let stored = || {
+            reads.set(reads.get() + 1);
+            std::future::ready(Ok::<_, ()>(if reads.get() == 1 { MB } else { 3 * MB }))
+        };
+        let mut build = Box::pin(budget.reserve_current(stored));
+        assert!((&mut build).now_or_never().is_none());
+        drop(spent);
+        let other = budget
+            .reserve(2 * MB)
+            .now_or_never()
+            .expect("3 MiB are free beside the build's 1 MiB");
+        assert!(
+            (&mut build).now_or_never().is_none(),
+            "1 MiB no longer covers the account"
+        );
+        drop(other);
+        let _reserved = build.now_or_never().expect("3 MiB, once free").unwrap();
+        assert!(
+            budget.reserve(2 * MB).now_or_never().is_none(),
+            "the build holds 3 MiB"
+        );
     }
 
     #[test]

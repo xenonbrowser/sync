@@ -23,12 +23,16 @@ pub(super) async fn reserve_build<'b>(
     budget: &'b MemoryBudget,
     user_id: Uuid,
 ) -> AppResult<Reservation<'b>> {
-    let stored: Option<i64> =
-        sqlx::query_scalar("SELECT storage_bytes FROM sync_stats WHERE user_id = $1")
-            .bind(user_id)
-            .fetch_optional(pool)
-            .await?;
-    Ok(budget.reserve(stored.unwrap_or(0)).await)
+    budget
+        .reserve_current(|| async move {
+            let stored: Option<i64> =
+                sqlx::query_scalar("SELECT storage_bytes FROM sync_stats WHERE user_id = $1")
+                    .bind(user_id)
+                    .fetch_optional(pool)
+                    .await?;
+            AppResult::Ok(stored.unwrap_or(0))
+        })
+        .await
 }
 /// Streams rows grouped by object and merges each group as soon as the next
 /// one starts. Only one object's rows are in memory at a time.
