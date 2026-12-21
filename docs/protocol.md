@@ -1647,10 +1647,11 @@ check capacity and return 409 if full. Issued options reserve no slot.
 
 Email is optional and never replaces a strong sign-in method (a passkey or a
 linked social provider). A code expires after 10
-minutes, works once and is consumed after five wrong entries. An address has
-at most three live codes; a fourth request returns 429 whether or not the
-address is known. An account attaching addresses also has at most three
-live codes. A wrong, expired, used or unknown code returns the same 401.
+minutes, works once and is spent after five wrong entries. A spent code
+still counts as live until it expires. An address has at most three live
+codes, so at most 15 wrong guesses per code lifetime; a fourth request
+returns 429 whether or not the address is known. An account attaching
+addresses also has at most three live codes. A wrong, expired, used or unknown code returns the same 401.
 Attaching an address that already belongs to another account returns 409
 after the code is proven. A session opened by an email code can read the
 inventory and sign out but cannot attach, change or remove an address.

@@ -221,9 +221,11 @@ export const verify = internalMutation({
       await db.delete(row._id);
       return "denied" as const;
     }
+    // A spent code keeps its row until the sweep, so it still counts against
+    // the address's live codes and the guess limit holds.
+    if (row.attempts >= maxAttempts) return "denied" as const;
     if (row.verifier !== verifier || (sessionId === undefined) !== (row.purpose === "login")) {
-      if (row.attempts + 1 >= maxAttempts) await db.delete(row._id);
-      else await db.patch(row._id, { attempts: row.attempts + 1 });
+      await db.patch(row._id, { attempts: row.attempts + 1 });
       return "denied" as const;
     }
     await db.delete(row._id);
