@@ -112,8 +112,17 @@ sync.example.com {
 
 The server rate-limits each client by the rightmost `X-Forwarded-For` entry,
 the address the proxy appended, and ignores `X-Real-IP`, so a client cannot
-pick its own address. With a second proxy such as a CDN in front of this one,
-set `TRUSTED_PROXY_HOPS: "2"` in `environment:`.
+pick its own address. With a CDN in front of Caddy, have Caddy keep the CDN's
+`X-Forwarded-For` by listing the CDN's address ranges in its global options,
+then set `TRUSTED_PROXY_HOPS: "2"` in `environment:`:
+
+```caddyfile
+{
+    servers {
+        trusted_proxies static 192.0.2.0/24 # your CDN's published ranges
+    }
+}
+```
 
 A proxy in a container on the Compose network uses `xenon-sync:8080` instead.
 For nginx, use the [option D](#d-reverse-proxy-with-https) block with

@@ -9,9 +9,10 @@ use axum::http::HeaderMap;
 /// set them.
 ///
 /// Behind proxies, only what the connected proxy wrote is trusted. Each proxy
-/// appends the address it saw to `X-Forwarded-For`, so the entry
-/// `trusted_proxy_hops` from the right end of the last header line is the
-/// client as the outermost trusted proxy saw it. Entries left of it, and
+/// appends the address it saw to `X-Forwarded-For`, on the last line or on a
+/// line of its own, so the entry `trusted_proxy_hops` from the right end of
+/// the lines read as one list (RFC 9110 §5.3) is the client as the outermost
+/// trusted proxy saw it. Entries left of it, and
 /// `X-Real-IP`, may come from the client. Without a usable entry the peer
 /// address is used.
 ///
@@ -25,13 +26,18 @@ pub fn client_ip(headers: &HeaderMap, addr: SocketAddr, trusted_proxy_hops: u32)
 
 fn forwarded_ip(headers: &HeaderMap, trusted_proxy_hops: u32) -> Option<IpAddr> {
     let skip = trusted_proxy_hops.checked_sub(1)?;
-    let line = headers
+    let lines = headers
         .get_all("x-forwarded-for")
         .iter()
-        .next_back()?
-        .to_str()
-        .ok()?;
-    line.rsplit(',').nth(skip as usize)?.trim().parse().ok()
+        .map(|line| line.to_str().ok())
+        .collect::<Option<Vec<_>>>()?;
+    lines
+        .join(",")
+        .rsplit(',')
+        .nth(skip as usize)?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Rate-limit key for an IP. IPv4 uses the full address. IPv6 uses the /64
@@ -106,6 +112,16 @@ mod tests {
             ("x-forwarded-for", "203.0.113.5"),
         ]);
         assert_eq!(client_ip(&headers, addr(), 1), ip("203.0.113.5"));
+    }
+
+    #[test]
+    fn trusted_proxy_hops_count_across_forwarded_for_lines() {
+        // HAProxy adds its own line instead of appending to the last one.
+        let headers = headers(&[
+            ("x-forwarded-for", "198.51.100.1, 203.0.113.5"),
+            ("x-forwarded-for", "198.51.100.9"),
+        ]);
+        assert_eq!(client_ip(&headers, addr(), 2), ip("203.0.113.5"));
     }
 
     #[test]
