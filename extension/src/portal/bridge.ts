@@ -15,6 +15,9 @@ export const PORTAL_APPROVE_PATH = "/portal-approve.html";
 export const SESSION_IDLE_MS = 15 * 60_000;
 export const SESSION_MAX_MS = 60 * 60_000;
 export const APPROVAL_TIMEOUT_MS = 60_000;
+// After a declined or timed-out unlock prompt, the same tab gets no new prompt
+// for this long, so a page cannot reopen the prompt each time it is closed.
+const UNLOCK_RETRY_PAUSE_MS = 10_000;
 
 const PROTECTED_BOOKMARK_IDS = new Set([
   "0",
@@ -148,6 +151,9 @@ interface BridgeSession {
   knownFolderTitles: Map<string, string>;
   knownDeviceIds: Set<string>;
   nonEmptyFolderIds: Set<string>;
+  // Title each folder had before this session first renamed it, so a delete
+  // prompt never shows a name the page chose.
+  titlesBeforeRename: Map<string, string>;
 }
 
 interface PendingApproval {
@@ -362,6 +368,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
 
   const sessions = new Map<string, BridgeSession>();
   const pending = new Map<string, PendingApproval>();
+  const unlockRefusedAt = new Map<number, number>();
 
   function verifySession(sessionId: string | undefined, sender: PortalSenderContext): BridgeSession | null {
     if (!sessionId) return null;
@@ -447,8 +454,14 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
         return { type: "declined", action: request.action };
       }
       case "vault.unlock": {
+        const refusedAt = unlockRefusedAt.get(sender.tabId);
+        if (refusedAt !== undefined && now() - refusedAt < UNLOCK_RETRY_PAUSE_MS) {
+          return { type: "vault.denied", reason: "declined" };
+        }
+        unlockRefusedAt.delete(sender.tabId);
         const decision = await requestApproval(sender, { kind: "vault.unlock" });
         if (decision !== "approved") {
+          unlockRefusedAt.set(sender.tabId, now());
           return { type: "vault.denied", reason: decision };
         }
         if (!(await deps.isHostedEnrolled())) return null;
@@ -465,6 +478,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
           knownFolderTitles: new Map(),
           knownDeviceIds: new Set(),
           nonEmptyFolderIds: new Set(),
+          titlesBeforeRename: new Map(),
         });
         return {
           type: "vault.unlocked",
@@ -521,6 +535,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
               return { type: "vault.error", code: "failed" };
             }
           }
+          folderTitle = session.titlesBeforeRename.get(mutation.id) ?? folderTitle;
           if (childCount > 0) {
             const decision = await requestApproval(sender, {
               kind: "folder.delete",
@@ -535,9 +550,18 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
             }
           }
         }
+        const titleBeforeRename =
+          mutation.op === "folder.rename" ? session.knownFolderTitles.get(mutation.id) : undefined;
         try {
           const outcome = await deps.applyMutation(mutation);
           if (outcome !== "ok") return { type: "vault.error", code: outcome };
+          if (
+            mutation.op === "folder.rename" &&
+            titleBeforeRename !== undefined &&
+            !session.titlesBeforeRename.has(mutation.id)
+          ) {
+            session.titlesBeforeRename.set(mutation.id, titleBeforeRename);
+          }
           const snapshot = await deps.readSnapshot();
           recordSnapshot(session, snapshot);
           return { type: "vault.mutated", snapshot };
@@ -593,6 +617,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
 
   function clearAll(): void {
     sessions.clear();
+    unlockRefusedAt.clear();
     for (const requestId of pending.keys()) settlePending(requestId, "declined");
   }
 

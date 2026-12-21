@@ -9,7 +9,8 @@ const kind = params.get("kind") ?? "vault.unlock";
 const titleEl = document.getElementById("title");
 const descEl = document.getElementById("description");
 const originEl = document.getElementById("origin");
-const approveEl = document.getElementById("approve");
+const approveEl = document.getElementById("approve") as HTMLButtonElement | null;
+const APPROVE_DELAY_MS = 500;
 
 if (originEl) originEl.textContent = portalOrigin;
 
@@ -38,6 +39,15 @@ function respond(approved: boolean) {
     window.close();
   });
 }
+
+// Approve only becomes clickable after a short delay, so a click the person was
+// already making when the window opened cannot approve it.
+if (approveEl) approveEl.disabled = true;
+window.addEventListener("load", () => {
+  setTimeout(() => {
+    if (approveEl) approveEl.disabled = false;
+  }, APPROVE_DELAY_MS);
+});
 
 approveEl?.addEventListener("click", () => respond(true));
 document.getElementById("deny")?.addEventListener("click", () => respond(false));

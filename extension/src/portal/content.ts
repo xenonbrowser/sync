@@ -28,6 +28,15 @@
     }
 
     const nonce = msg.nonce;
+    // A page script cannot fake user activation, so an unlock prompt only
+    // appears right after the person clicked something on the portal.
+    if (msg.type === "vault.unlock" && !navigator.userActivation?.isActive) {
+      window.postMessage(
+        { channel: CHANNEL, v: VERSION, nonce, type: "vault.denied", reason: "declined" },
+        ALLOWED_ORIGIN,
+      );
+      return;
+    }
     const payload = {
       type: msg.type,
       ...(typeof msg.action === "string" && { action: msg.action }),

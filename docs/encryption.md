@@ -578,6 +578,15 @@ tab-bound bridge session. A compromised portal page therefore cannot extract
 the account key or recovery kit, and users who do not approve an unlock session
 expose zero decrypted data to the page.
 
+An approved session does give the page what the bridge serves. While it lasts,
+a compromised portal page can read the bookmarks and tabs this device syncs and
+make every edit the bridge allows: create, edit and delete bookmarks, and
+create, rename and delete folders, deleting a folder that has children only
+after the person confirms it in the client's own prompt. Those edits sync to the
+account's other devices like any local change. The session ends after
+15 minutes of inactivity or 60 minutes in total, whichever comes first, or
+sooner when the tab locks, closes, leaves the portal origin or signs out.
+
 ---
 
 ## 9. Account Recovery

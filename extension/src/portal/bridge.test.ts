@@ -444,6 +444,8 @@ describe("portal Vault bridge", () => {
     await vi.advanceTimersByTimeAsync(APPROVAL_TIMEOUT_MS);
     expect(await timedOut).toEqual({ type: "vault.denied", reason: "timeout" });
     expect(closePrompt).toHaveBeenCalledWith(99);
+    // Wait out the pause that follows a refused unlock prompt.
+    clock += APPROVAL_TIMEOUT_MS + 10_000;
 
     // Idle expiry locks an approved session.
     const unlock1 = bridge.handleRequest({ type: "vault.unlock" }, sender);
@@ -466,6 +468,121 @@ describe("portal Vault bridge", () => {
       type: "vault.error",
       code: "locked",
     });
+    vi.useRealTimers();
+  });
+
+  it("names a folder in its delete prompt by its title from before the session renamed it", async () => {
+    const titles = new Map([
+      ["f-1", "Bookmarks Bar"],
+      ["f-full", "Projects"],
+      ["f-work", "Work"],
+    ]);
+    const prompts: Array<{ requestId: string; prompt: ApprovalPromptContext }> = [];
+    const bridge = createPortalBridge({
+      isHostedEnrolled: async () => true,
+      openApprovalPrompt: async (requestId, _origin, prompt) => {
+        prompts.push({ requestId, prompt });
+        return { windowId: 7 };
+      },
+      readSnapshot: async () =>
+        sampleSnapshot({
+          bookmarks: [
+            { id: "bm-1", title: "A", url: "https://a.example/", parent: "f-full", position: "000000" },
+            { id: "bm-2", title: "B", url: "https://b.example/", parent: "f-work", position: "000000" },
+          ],
+          folders: [...titles].map(([id, title], i) => ({
+            id,
+            title,
+            parent: id === "f-1" ? null : "f-1",
+            position: String(i).padStart(6, "0"),
+          })),
+        }),
+      inspectFolderDelete: async (folderId) => ({ exists: true, title: titles.get(folderId) ?? "", childCount: 1 }),
+      applyMutation: async (m) => {
+        if (m.op === "folder.rename") titles.set(m.id, m.title);
+        return "ok";
+      },
+    });
+    const sender = { tabId: 8, origin: PORTAL_ORIGIN };
+    const unlockP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await vi.waitFor(() => expect(prompts).toHaveLength(1));
+    bridge.resolveApproval(prompts[0].requestId, true, 7);
+    const { sessionId } = (await unlockP) as { sessionId: string };
+    await bridge.handleRequest({ type: "vault.read", sessionId }, sender);
+    const mutate = (mutation: PortalMutation) =>
+      bridge.handleRequest({ type: "vault.mutate", sessionId, mutation }, sender);
+    const deletePromptFor = async (id: string) => {
+      const deleteP = mutate({ op: "folder.delete", id });
+      await vi.waitFor(() => expect(prompts.length).toBeGreaterThan(1));
+      const { requestId, prompt } = prompts.splice(1)[0];
+      bridge.resolveApproval(requestId, false, 7);
+      await deleteP;
+      return prompt;
+    };
+
+    expect((await mutate({ op: "folder.rename", id: "f-full", title: "Old screenshots" }))?.type).toBe("vault.mutated");
+    expect((await mutate({ op: "folder.rename", id: "f-full", title: "Empty" }))?.type).toBe("vault.mutated");
+    expect(await deletePromptFor("f-full")).toEqual({ kind: "folder.delete", folderTitle: "Projects", childCount: 1 });
+    expect(await deletePromptFor("f-work")).toEqual({ kind: "folder.delete", folderTitle: "Work", childCount: 1 });
+  });
+
+  it("answers vault.unlock without a prompt for 10 seconds after a decline or a timeout", async () => {
+    vi.useFakeTimers();
+    let clock = 1_700_000_000_000;
+    const requestIds: string[] = [];
+    const openPrompt = vi.fn(async (requestId: string) => {
+      requestIds.push(requestId);
+      return { windowId: 99 };
+    });
+    const bridge = createPortalBridge({
+      now: () => clock,
+      isHostedEnrolled: async () => true,
+      openApprovalPrompt: openPrompt,
+      readSnapshot: async () => sampleSnapshot(),
+      applyMutation: async () => "ok",
+    });
+    const sender = { tabId: 3, origin: PORTAL_ORIGIN };
+    const otherTab = { tabId: 4, origin: PORTAL_ORIGIN };
+    const denied = { type: "vault.denied", reason: "declined" };
+    const flush = async () => {
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    };
+
+    const declinedP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await vi.waitFor(() => expect(openPrompt).toHaveBeenCalledTimes(1));
+    bridge.resolveApproval(requestIds[0], false, 99);
+    expect(await declinedP).toEqual(denied);
+
+    clock += 9_999;
+    const pausedP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await flush();
+    expect(openPrompt).toHaveBeenCalledTimes(1);
+    expect(await pausedP).toEqual(denied);
+
+    // The pause is per tab.
+    const otherP = bridge.handleRequest({ type: "vault.unlock" }, otherTab);
+    await vi.waitFor(() => expect(openPrompt).toHaveBeenCalledTimes(2));
+    bridge.resolveApproval(requestIds[1], false, 99);
+    await otherP;
+
+    clock += 1;
+    const timedOutP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await vi.waitFor(() => expect(openPrompt).toHaveBeenCalledTimes(3));
+    clock += APPROVAL_TIMEOUT_MS;
+    await vi.advanceTimersByTimeAsync(APPROVAL_TIMEOUT_MS);
+    expect(await timedOutP).toEqual({ type: "vault.denied", reason: "timeout" });
+
+    clock += 9_999;
+    const pausedAgainP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await flush();
+    expect(openPrompt).toHaveBeenCalledTimes(3);
+    expect(await pausedAgainP).toEqual(denied);
+
+    clock += 1;
+    const approvedP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await vi.waitFor(() => expect(openPrompt).toHaveBeenCalledTimes(4));
+    bridge.resolveApproval(requestIds[3], true, 99);
+    expect((await approvedP)?.type).toBe("vault.unlocked");
     vi.useRealTimers();
   });
 
