@@ -537,10 +537,11 @@ sample defaults in any real deployment:
   `openssl rand -hex 32`: the Compose files embed it in a connection URL, where
   characters such as `/` or `@` (which base64 output can contain) would break
   the URL.
-- `JWT_SIGNING_KEY` — signs device access tokens; generate with
-  `openssl rand -base64 48`. Rotating this invalidates all outstanding
-  access tokens (refresh tokens are unaffected, since they're validated
-  against `device_credentials.credential_hash` in the database, not signed).
+- `JWT_SIGNING_KEY` — signs device access tokens and web session cookies;
+  generate with `openssl rand -base64 48`. Rotating this invalidates all
+  outstanding access tokens and signs every dashboard session out (refresh
+  tokens are unaffected, since they're validated against
+  `device_credentials.credential_hash` in the database, not signed).
 
 `REQUIRE_ENCRYPTION` defaults to on (an unset variable means `true`) and must
 stay on for any deployment holding real user data — see `docs/encryption.md`

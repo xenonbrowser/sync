@@ -212,24 +212,6 @@ impl RateLimiter {
         }
     }
 
-    /// Gives back the token a check just took, never above `limit`. Does
-    /// nothing for a key the limiter doesn't hold.
-    pub fn refund(
-        &self,
-        partition: RateLimitPartition,
-        bucket: &'static str,
-        key: &str,
-        limit: u32,
-    ) {
-        let mut buckets = self.partition(partition).lock();
-        if let Some(entry) = buckets
-            .get_mut(bucket)
-            .and_then(|entries| entries.get_mut(key))
-        {
-            entry.tokens = (entry.tokens + 1.0).min(limit as f64);
-        }
-    }
-
     fn sweep(&self) {
         self.untrusted.sweep();
         self.account.sweep();
@@ -281,15 +263,6 @@ pub const ACCOUNT_DELETE_LIMIT: RateLimitConfig = RateLimitConfig {
     limit: 5,
     window: Duration::from_secs(60),
     partition: RateLimitPartition::Authenticated,
-};
-// Database lookups of uncached session cookies that find no session, per
-// IP. A lookup takes a token first and a session that resolves gives it
-// back, so a spent IP gets 429 without a lookup. Cached answers cost nothing.
-pub const SESSION_MISS_LIMIT: RateLimitConfig = RateLimitConfig {
-    bucket: "session_miss",
-    limit: 60,
-    window: Duration::from_secs(60),
-    partition: RateLimitPartition::Untrusted,
 };
 pub const REGISTER_LIMIT: RateLimitConfig = RateLimitConfig {
     bucket: "register",
@@ -539,12 +512,6 @@ pub fn enforce(limiter: &RateLimiter, config: RateLimitConfig, key: &str) -> Res
     enforce_with_retry_after(limiter, config, key).map_err(AppError::RateLimited)
 }
 
-/// Gives back the token `enforce` took, for a request that turned out not
-/// to count against `config`.
-pub fn refund(limiter: &RateLimiter, config: RateLimitConfig, key: &str) {
-    limiter.refund(config.partition, config.bucket, key, config.limit);
-}
-
 /// Like `enforce`, but returns the retry time directly (used by the websocket).
 pub fn enforce_with_retry_after(
     limiter: &RateLimiter,
@@ -682,30 +649,6 @@ mod tests {
         fill(&limiter, "small", 10);
 
         assert!(enforce(&limiter, LOGIN_EMAIL_LIMIT, victim).is_err());
-    }
-
-    #[test]
-    fn refund_gives_back_one_token_up_to_the_limit() {
-        let limiter = RateLimiter::new();
-        assert!(limiter.check(UNTRUSTED, "test", "key", 2, MINUTE));
-        assert!(limiter.check(UNTRUSTED, "test", "key", 2, MINUTE));
-        assert!(!limiter.check(UNTRUSTED, "test", "key", 2, MINUTE));
-
-        limiter.refund(UNTRUSTED, "test", "key", 2);
-        assert!(limiter.check(UNTRUSTED, "test", "key", 2, MINUTE));
-        assert!(!limiter.check(UNTRUSTED, "test", "key", 2, MINUTE));
-
-        // Refunds stop at the limit.
-        for _ in 0..5 {
-            limiter.refund(UNTRUSTED, "test", "key", 2);
-        }
-        assert!(limiter.check(UNTRUSTED, "test", "key", 2, MINUTE));
-        assert!(limiter.check(UNTRUSTED, "test", "key", 2, MINUTE));
-        assert!(!limiter.check(UNTRUSTED, "test", "key", 2, MINUTE));
-
-        // A key the limiter doesn't hold is not created.
-        limiter.refund(UNTRUSTED, "test", "absent", 2);
-        assert!(!limiter.contains(UNTRUSTED, "test", "absent"));
     }
 
     #[test]

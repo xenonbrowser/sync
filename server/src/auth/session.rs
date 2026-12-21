@@ -2,7 +2,7 @@ use axum_extra::extract::cookie::{Cookie, SameSite};
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
-use crate::crypto::{generate_opaque_token, hash_token, random_urlsafe_token};
+use crate::crypto::{generate_web_session_token, hash_token, random_urlsafe_token};
 use crate::error::AppResult;
 use crate::state::AppState;
 
@@ -19,7 +19,7 @@ pub async fn create_session(
     ip_address: Option<String>,
     verified_password: Option<&str>,
 ) -> AppResult<(Cookie<'static>, Cookie<'static>)> {
-    let (session_token, session_hash) = generate_opaque_token();
+    let (session_token, session_hash) = generate_web_session_token(&state.config.jwt_signing_key);
 
     let expires_at = Utc::now() + Duration::seconds(state.config.web_session_ttl_secs);
 

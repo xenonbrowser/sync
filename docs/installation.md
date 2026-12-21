@@ -241,10 +241,11 @@ Check the settings before starting the stack.
   password is embedded in a connection URL, where characters such as `/` or
   `@` would break it. The server refuses to start while it still contains the
   placeholder text.
-- `JWT_SIGNING_KEY` signs device access tokens. The server refuses to start
-  while it still contains the placeholder text (`change-me` or `replace-me`).
-  Keep it stable: changing it invalidates every outstanding access token
-  (refresh tokens are unaffected).
+- `JWT_SIGNING_KEY` signs device access tokens and web session cookies. The
+  server refuses to start while it still contains the placeholder text
+  (`change-me` or `replace-me`). Keep it stable: changing it invalidates every
+  outstanding access token and signs every dashboard session out (refresh
+  tokens are unaffected).
 - Set `CORS_ALLOWED_ORIGINS` to your public dashboard origin, for example
   `https://sync.example.com`. Only requests from a different origin are
   checked against it; with the default single-origin setup it is not used.
@@ -554,7 +555,7 @@ you are most likely to touch:
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `POSTGRES_PASSWORD` | none, required | Database password |
-| `JWT_SIGNING_KEY` | none, required | Signs device access tokens; at least 32 characters, never a placeholder |
+| `JWT_SIGNING_KEY` | none, required | Signs device access tokens and web session cookies; at least 32 characters, never a placeholder |
 | `XENON_SYNC_VERSION` | none, required for `docker-compose.prod.yml` | Released image version to run |
 | `CORS_ALLOWED_ORIGINS` | empty | Origins allowed to call the API from a different origin |
 | `ALLOW_REGISTRATION` | `true` | Set to `false` to close sign-ups once your accounts exist |

@@ -61,8 +61,9 @@ session cookie; it always authenticates with a device-bound bearer token.
   carries its own parameters (memory/time/parallelism), so the cost can be
   raised for new hashes without invalidating existing ones.
 - Web session: HTTP-only, `Secure`, `SameSite=Lax` cookie carrying an opaque
-  session identifier; the session row is server-side state (`web_sessions`)
-  so it can be revoked (§ "Active sessions" UI).
+  session identifier and an HMAC tag over it (§5); the session row is
+  server-side state (`web_sessions`) so it can be revoked (§ "Active
+  sessions" UI).
 - A web session is that one cookie, valid for `WEB_SESSION_TTL_SECS`
   (14 days by default) from login. It has no refresh token and is never
   rotated or extended: when it expires, the user signs in again. Rotation
@@ -220,7 +221,7 @@ account deletion, password change, password recovery,
 recovery-code regeneration,
 login-with-device requests and polling, sync upload, sync download,
 restore point upload, download, listing and changes,
-sending a tab to a device, unknown session cookies,
+sending a tab to a device,
 rulesets (dashboard reads and writes, a device's own read),
 WebSocket connection attempts
 ```
@@ -240,13 +241,17 @@ Creating a login-with-device request is limited to 3 per 10 minutes per
 email, which also caps how many approval prompts anyone can push to an
 account's extensions.
 
-A session cookie with no cached answer costs a database lookup. Each IP gets
-60 lookups a minute that find no session; after that, an uncached cookie from
-it gets `429` without a lookup until the allowance refills. A cookie that
-resolves gives its lookup back, and an answer cached within the last 30
-seconds costs nothing, so valid sessions don't spend the allowance. A valid
-session whose cached answer has lapsed is refused while its IP's allowance is
-spent.
+Session cookies have no rate limit, so a valid session is never refused
+because others sent unknown cookies from its address. A session cookie is
+`<id>.<tag>`: a random id and the base64url HMAC-SHA256 of it under a subkey
+of `JWT_SIGNING_KEY` (label `xenonsync-web-session-mac-v1`). A cookie whose
+tag does not verify gets `401` before any database lookup or cache entry, so
+forged cookies cost no database work. A valid tag only proves this server
+minted the cookie; the session is still looked up. A cookie the server minted
+whose session has ended (logged out, revoked or expired) still costs a
+lookup, at most one every 30 seconds per cookie: the miss is cached as a
+tombstone for that long. Each such cookie takes a successful sign-in to mint,
+which the login limits above bound. See §10.
 
 The limiter keeps at most 25,000 keys in each of three tables: client IPs
 and presented tokens, per-account email keys, and signed-in users and
@@ -425,6 +430,11 @@ discover them:
   email, so it has no way to answer the same in both cases. Close
   registration once your accounts exist (`ALLOW_REGISTRATION=false`, §11);
   the endpoint then answers `403` for every email before looking one up.
+- **Ended sessions still cost a lookup.** A cookie this server minted keeps a
+  valid tag after its session is logged out, revoked or expired, so replaying
+  it costs a database lookup at most once every 30 seconds (the cached miss).
+  Nothing else limits these lookups; the sign-in rate limits bound how many
+  such cookies anyone can collect (§5). Forged cookies cost nothing.
 - **Per-IP rate limits depend on a correctly configured proxy chain.** With the
   default trusted-proxy CIDRs (all private ranges), a client that reaches `web`
   from a private address, such as through Docker's userland proxy, rootless
