@@ -1,5 +1,6 @@
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { beforeEach, expect, test, vi } from "vitest";
+import { internal } from "../convex/_generated/api";
 import * as authModule from "../convex/auth";
 import { backend, ok, origin, passkey, post, rp, signup, type Backend } from "./backend";
 
@@ -160,6 +161,65 @@ test("standalone social accounts use fresh proof for sensitive actions and refre
   await ok(post(t, "delete/begin", { accountId }, refreshed.token));
 });
 
+// The email/finish route opens its session through this mutation once the code checks out.
+const emailSession = (t: Backend, accountId: string) => t.mutation(internal.auth.openEmailSession, { accountId });
+
+// Eight email sessions, each expiring a second after the one before.
+async function fillWithEmail(t: Backend, accountId: string) {
+  const sessions: Array<{ token: string }> = [];
+  for (let i = 0; i < 8; i++) {
+    vi.setSystemTime(Date.now() + 1000);
+    const opened = await emailSession(t, accountId);
+    if (typeof opened === "string") throw Error(opened);
+    sessions.push(opened);
+  }
+  return sessions;
+}
+
+test("at the session limit a strong sign-in replaces the email session closest to expiry", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const t = backend();
+  const { accountId } = await ok(socialSignIn(t, "github", "4242"));
+  vi.setSystemTime(Date.now() + 900_001);
+  const emails = await fillWithEmail(t, accountId);
+  const live = (n: number) => post(t, "inventory", { accountId }, emails[n].token);
+  expect(await emailSession(t, accountId)).toBe("capacity");
+
+  const state = randomBytes(32).toString("base64url");
+  const code = await issueTicket(t, "github", state, "4242");
+  const reauth = await ok(
+    post(t, "oauth/finish", { provider: "github", code, state, mode: "reauth", accountId }, emails[7].token),
+  );
+  expect((await live(0)).status).toBe(401);
+  await ok(live(1));
+  // Seven email sessions and one strong one still refuse another email session.
+  expect(await emailSession(t, accountId)).toBe("capacity");
+
+  expect((await ok(socialSignIn(t, "github", "4242"))).method).toBe("github");
+  expect((await live(1)).status).toBe(401);
+  await ok(live(2));
+
+  const start = await ok(post(t, "passkeys/begin", { accountId }, reauth.token));
+  const respond = passkey();
+  await ok(post(t, "finish", respond(start.challenge)));
+  const login = await ok(post(t, "begin", { purpose: "login" }));
+  expect((await ok(post(t, "finish", respond(login.challenge, start.user.id)))).method).toBe("passkey");
+  expect((await live(2)).status).toBe(401);
+  await ok(live(3));
+});
+
+test("eight strong sessions refuse another sign-in of any kind", async () => {
+  const t = backend();
+  const { accountId, respond, userHandle } = await signup(t);
+  const login = async () =>
+    post(t, "finish", respond((await ok(post(t, "begin", { purpose: "login" }))).challenge, userHandle));
+  for (let i = 1; i < 8; i++) await ok(login());
+  const refused = await login();
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toEqual({ error: "capacity" });
+  expect(await emailSession(t, accountId)).toBe("capacity");
+});
+
 test("linking, conflict rejection, unlinking, and last-method protection across social and passkeys", async () => {
   const t = backend();
   const first = await ok(socialSignIn(t, "google", "g-1"));
@@ -226,6 +286,24 @@ test("linking, conflict rejection, unlinking, and last-method protection across 
     {},
   );
   expect((await ok(post(t, "inventory", { accountId: first.accountId }, first.token))).providers).toEqual([]);
+});
+
+test("disconnecting a provider ends every other session of the account and keeps the caller's", async () => {
+  const t = backend();
+  const owner = await ok(socialSignIn(t, "google", "g-1"));
+  const { accountId } = owner;
+  const state = randomBytes(32).toString("base64url");
+  const code = await issueTicket(t, "github", state, "777");
+  await ok(post(t, "oauth/finish", { provider: "github", code, state, mode: "link", accountId }, owner.token));
+  const viaGithub = await ok(socialSignIn(t, "github", "777"));
+  const email = await emailSession(t, accountId);
+  if (typeof email === "string") throw Error(email);
+
+  expect(await ok(post(t, "oauth/remove", { accountId, provider: "github" }, owner.token))).toEqual({});
+  expect((await post(t, "inventory", { accountId }, viaGithub.token)).status).toBe(401);
+  expect((await post(t, "delete/begin", { accountId }, viaGithub.token)).status).toBe(401);
+  expect((await post(t, "inventory", { accountId }, email.token)).status).toBe(401);
+  await ok(post(t, "delete/begin", { accountId }, owner.token));
 });
 
 test("deleting a social account removes its provider links from @convex-dev/auth components", async () => {

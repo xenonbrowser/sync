@@ -86,6 +86,34 @@ test("a fresh passkey session adds and removes passkeys that sign in to the same
   expect((await ok(post(t, "inventory", { accountId }, token))).passkeys).toHaveLength(1);
 });
 
+test("removing a passkey ends every other session of the account and keeps the caller's", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const t = backend();
+  const { accountId, token, userHandle } = await signup(t);
+  const second = passkey();
+  vi.setSystemTime(Date.now() + 1000);
+  await ok(post(t, "finish", second((await ok(post(t, "passkeys/begin", { accountId }, token))).challenge)));
+  const login = await ok(post(t, "begin", { purpose: "login" }));
+  const viaSecond = await ok(post(t, "finish", second(login.challenge, userHandle)));
+  const email = await t.mutation(internal.auth.openEmailSession, { accountId });
+  if (typeof email === "string") throw Error(email);
+  const { passkeys } = await ok(post(t, "inventory", { accountId }, token));
+
+  expect(await ok(post(t, "passkeys/remove", { accountId, passkeyId: passkeys[1].id }, token))).toEqual({});
+  expect((await post(t, "inventory", { accountId }, viaSecond.token)).status).toBe(401);
+  expect((await post(t, "delete/begin", { accountId }, viaSecond.token)).status).toBe(401);
+  expect((await post(t, "refresh", { refreshToken: viaSecond.refreshToken })).status).toBe(401);
+  expect((await post(t, "inventory", { accountId }, email.token)).status).toBe(401);
+  await ok(post(t, "delete/begin", { accountId }, token));
+
+  // Refusing to remove the last strong method ends no session.
+  const other = await t.mutation(internal.auth.openEmailSession, { accountId });
+  if (typeof other === "string") throw Error(other);
+  const last = await post(t, "passkeys/remove", { accountId, passkeyId: passkeys[0].id }, token);
+  expect(await last.json()).toEqual({ error: "last" });
+  await ok(post(t, "inventory", { accountId }, other.token));
+});
+
 test("adding or removing a passkey needs a fresh passkey session", async () => {
   const t = backend();
   const { accountId, token } = await signup(t);

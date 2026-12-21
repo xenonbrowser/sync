@@ -103,6 +103,20 @@
     },
     {
       "suite": "protocol",
+      "trace": "approval response lost at disconnect is reconciled once",
+      "step": 6,
+      "profiles": ["hosted"],
+      "reason": "Hosted vault:collect answers expired to any caller without the request's token, the same as for a missing request, so a request ID's existence stays hidden."
+    },
+    {
+      "suite": "protocol",
+      "trace": "approval response lost at disconnect is reconciled once",
+      "step": 7,
+      "profiles": ["hosted"],
+      "reason": "Hosted vault:collect answers expired to any caller without the request's token, the same as for a missing request, so a request ID's existence stays hidden."
+    },
+    {
+      "suite": "protocol",
       "trace": "revocation ends live delivery and rejects resubscription",
       "step": 6,
       "profiles": ["custom"],

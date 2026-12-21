@@ -432,8 +432,9 @@ export const collect = mutation({
     const account = await findAccount(db, accountId);
     if (!account || account.generation !== generation || !id.test(token)) return "denied" as const;
     const row = await request(db, requestId);
-    if (!row) return "expired" as const;
-    if (row.accountId !== accountId || row.verifier !== (await hash(token)) || row.denied) return "denied" as const;
+    // Without the request's token a caller cannot tell a live request from a missing one.
+    if (!row || row.accountId !== accountId || row.verifier !== (await hash(token))) return "expired" as const;
+    if (row.denied) return "denied" as const;
     const { approver, approverKey, grant } = row;
     const pending = !approver || !approverKey || !grant;
     // A changed generation, expiry or revoked approver voids the request.

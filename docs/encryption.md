@@ -920,8 +920,12 @@ provider payload with AES-256-GCM under a key derived from the unstored
 ticket code.
 
 Up to eight active management sessions per account expire independently
-after 15 minutes. `@convex-dev/auth` issues ES256 JWT access tokens signed
-by the deployment key (verified via `auth.config.ts`) and SHA-256-hashed
+after 15 minutes. At that limit a strong sign-in (a passkey or a social
+provider, re-authentication included) ends the email session closest to
+expiry and proceeds, so control of the mailbox alone cannot keep the owner
+out. With eight strong sessions it returns 409 `capacity`, and an email
+sign-in at the limit always does. `@convex-dev/auth` issues ES256 JWT
+access tokens signed by the deployment key (verified via `auth.config.ts`) and SHA-256-hashed
 rotating refresh tokens with fork detection, paired with `sessionProofs`
 for method and 5-minute freshness checks (`passkey`, `apple`, `google`,
 `github` qualify as fresh strong proof; `email` never does). Recheck access
@@ -998,7 +1002,8 @@ generation, request ID and device ID as AAD on the sealed root. A denial
 marks the request. The requester then sees `denied` until expiry. The
 service enrolls the requester, consumes the request and releases the grant
 in one transaction, and only to the holder of the request's device secret.
-Every other collector, the approver included, receives the same `denied`.
+Every other collector, the approver included, receives the same `expired`
+as for an unknown request, so the request ID's existence stays hidden.
 A changed generation, expiry or revoked approver voids the request. If the
 collection reply is lost, the requester checks whether its secret already
 authenticates. If it does but the grant is lost, it removes itself and

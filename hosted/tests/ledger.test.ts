@@ -54,10 +54,10 @@ test("an independent ledger rejects writes from the other environment and keeps 
   const target = receiver();
   const key = secret();
   const at = Date.now();
-  const post = (permit: string, time: number) =>
+  const post = (permit: string | null, time: number) =>
     target.fetch("/fences", {
       method: "POST",
-      headers: { Authorization: "Bearer " + permit, "Content-Type": "application/json" },
+      headers: { ...(permit !== null && { Authorization: "Bearer " + permit }), "Content-Type": "application/json" },
       body: JSON.stringify({
         rows: [{ kind: "device", id: "device", at: time, expiresAt: at + 60000 }],
         through: time,
@@ -65,7 +65,7 @@ test("an independent ledger rejects writes from the other environment and keeps 
     });
   expect((await post(key, at)).status).toBe(403);
   vi.stubEnv("XENON_LEDGER_KEY", key);
-  expect((await post(secret(), at)).status).toBe(403);
+  for (const wrong of [secret(), key.slice(1), key + "x", null]) expect((await post(wrong, at)).status).toBe(403);
   expect((await post(key, at)).status).toBe(204);
   expect((await post(key, at - 1)).status).toBe(204);
   expect(await target.query(archive.ledger.read, { since: at, cursor: null })).toMatchObject({

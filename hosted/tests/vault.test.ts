@@ -11,7 +11,7 @@ import {
 import { beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import { backend, ok, post, rp, signup, stored, trace, type Backend } from "./backend";
-import { pairingTraces, record } from "./conformance";
+import { declaredSteps, pairingTraces, record } from "./conformance";
 
 // Synthetic installed clients. Every key, phrase, code and wrap below exists
 // only in the test, standing in for client code the service never runs.
@@ -232,6 +232,25 @@ test("a denied request cannot be approved or collected", async () => {
   expect(await collect(pending)).toBe("denied");
 });
 
+test("collect hides whether a request exists from a caller without its token", async () => {
+  const { t, a, request, approve, collect } = await vault();
+  const foreign = await vault(t);
+  const pending = await request();
+  expect(await collect({ ...pending, requestId: randomUUID() })).toBe("expired");
+  expect(await collect(pending, foreign.a.token, foreign.accountId)).toBe("expired");
+  expect(await collect(pending, secret())).toBe("expired");
+  expect(await collect(pending)).toBe("pending");
+
+  expect(await t.mutation(api.vault.deny, { ...a.proof, requestId: pending.requestId })).toBe(true);
+  expect(await collect(pending, secret())).toBe("expired");
+  expect(await collect(pending)).toBe("denied");
+
+  const approved = await request();
+  expect(await approve(a, approved.requestId, approved.deviceId, approved.client.pairing.publicKey)).toBe("approved");
+  vi.stubEnv("XENON_MAX_DEVICES", "1");
+  expect(await collect(approved)).toBe("quota");
+});
+
 test.each(pairingTraces)("portable pairing: %s", async (name) => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const fixture = await vault();
@@ -241,6 +260,7 @@ test.each(pairingTraces)("portable pairing: %s", async (name) => {
   let pending!: Awaited<ReturnType<typeof request>>;
   let online = true;
   const outcome = record("protocol", name);
+  const declared = declaredSteps(name);
   try {
     for (const [i, step] of trace(name).steps.entries()) {
       let result: unknown;
@@ -289,7 +309,8 @@ test.each(pairingTraces)("portable pairing: %s", async (name) => {
         default:
           throw Error(step.action);
       }
-      expect(outcome.step(i, result), step.action).toEqual(step.expect);
+      const observed = outcome.step(i, result);
+      if (!declared.has(i)) expect(observed, step.action).toEqual(step.expect);
     }
   } finally {
     outcome.write();
