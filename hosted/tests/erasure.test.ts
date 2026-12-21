@@ -52,7 +52,7 @@ async function remove({ accountId, token }: Owner, t: Backend) {
 const signIn = async (t: Backend, { accountId, respond }: Owner) =>
   post(t, "finish", respond((await ok(post(t, "begin", { purpose: "login" }))).challenge, accountId));
 
-const bookmark = (deviceSequence: number) => ({
+const bookmark = (deviceSequence: number, bytes = 48) => ({
   operationId: randomUUID(),
   objectId: v7(),
   objectType: "bookmark",
@@ -65,7 +65,7 @@ const bookmark = (deviceSequence: number) => ({
     keyVersion: 1,
     alg: "xchacha20poly1305",
     nonce: randomBytes(24).toString("base64url"),
-    ciphertext: randomBytes(48).toString("base64url"),
+    ciphertext: randomBytes(bytes).toString("base64url"),
   },
 });
 
@@ -185,6 +185,43 @@ test("erasure removes records, files and orphaned bytes through failures and rep
   }));
   expect(left.rows.flat()).toEqual([]);
   expect(left.capacity).toMatchObject({ usedBytes: 100, reservedBytes: 0, receiptSlots: 0 });
+});
+
+test("erasure stays within one transaction's read limit when a raised quota holds many full snapshots", async () => {
+  vi.stubEnv("XENON_ACCOUNT_BYTES", String(64 * 1024 * 1024));
+  const t = backend();
+  const owner = await signup(t);
+  const a = await device(t, owner.accountId);
+  await t.mutation(api.sync.select, { ...a, collections: ["bookmarks"] });
+  // A create and 18 updates per object at the largest accepted ciphertext
+  // (24 KiB) leave 18 layers inline: about 450 KiB a snapshot, 21 MiB in all.
+  const operations = Array.from({ length: 48 }, v7).flatMap((objectId, object) =>
+    Array.from({ length: 19 }, (_, i) => ({
+      ...bookmark(object * 19 + i + 1, 18 * 1024),
+      objectId,
+      operationType: i ? "update" : "create",
+    })),
+  );
+  for (let i = 0; i < operations.length; i += 16) {
+    const batch = operations.slice(i, i + 16);
+    expect((await t.mutation(api.sync.append, { ...a, operations: batch }))?.accepted).toHaveLength(batch.length);
+  }
+  await t.mutation(api.sync.acknowledge, { ...a, cursor: operations.length });
+  while ((await t.mutation(api.sync.compact, a)) !== operations.length);
+  expect(
+    await t.run(async ({ db }) => ({
+      objects: (await db.query("objects").collect()).length,
+      layers: (await db.query("snapshots").first())?.layers.length,
+    })),
+  ).toEqual({ objects: 48, layers: 18 });
+  expect(await ok(remove(owner, t))).toEqual({});
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect(
+    await t.run(async ({ db }) => ({
+      account: await db.query("accounts").first(),
+      snapshot: await db.query("snapshots").first(),
+    })),
+  ).toEqual({ account: null, snapshot: null });
 });
 
 type Copy = { rows: Record<string, Array<Record<string, unknown>>>; blobs: Array<[string, ArrayBuffer]> };

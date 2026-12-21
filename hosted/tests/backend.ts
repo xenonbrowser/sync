@@ -13,7 +13,13 @@ import schema from "../convex/schema";
 import fixture from "./relying-party.json";
 
 export function backend() {
-  const t = convexTest(schema, import.meta.glob("../convex/**/*.ts", { exhaustive: true }));
+  // Enforce Convex's per-transaction limits (16 MiB read and written, and the
+  // rest), so a function that would fail in production fails here too.
+  const t = convexTest({
+    schema,
+    modules: import.meta.glob("../convex/**/*.ts", { exhaustive: true }),
+    transactionLimits: true,
+  });
   registerCore(t, "auth");
   registerPasskey(t, "authPasskey");
   registerAppleOauth(t, "authApple");
