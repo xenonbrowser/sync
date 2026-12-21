@@ -240,14 +240,21 @@ mod tests {
             })
         };
 
+        async fn wait_until(what: &str, done: impl Fn() -> bool) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !done() {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("timed out: {what}"));
+        }
+
         let first: Vec<_> = (0..LIMIT).map(|_| start(&semaphore)).collect();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while running.load(Ordering::SeqCst) < LIMIT {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
+        wait_until("the first jobs start", || {
+            running.load(Ordering::SeqCst) == LIMIT
         })
-        .await
-        .expect("the first jobs start");
+        .await;
         for handle in first {
             handle.abort();
             assert!(handle.await.unwrap_err().is_cancelled());
@@ -263,8 +270,13 @@ mod tests {
         for handle in second {
             handle.await.unwrap().unwrap();
         }
+        // The aborted first jobs are detached, so their permits come back
+        // whenever they finish, not before the second batch does.
+        wait_until("every permit returns", || {
+            semaphore.available_permits() == LIMIT
+        })
+        .await;
         assert!(max_running.load(Ordering::SeqCst) <= LIMIT);
-        assert_eq!(semaphore.available_permits(), LIMIT);
     }
 
     #[tokio::test]
