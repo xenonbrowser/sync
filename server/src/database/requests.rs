@@ -2,12 +2,41 @@ use super::devices::insert_device;
 use super::Database;
 use crate::auth::{
     model::{AuthenticatedDevice, LoginAccount, PasswordReset},
-    requests::{AuthRequestPublic, DeviceApproval, NewRequest, RequestStatus},
+    requests::{
+        AuthRequestPublic, DeviceApproval, NewRequest, RequestStatus, APPROVERS_NOT_INDEPENDENT,
+        RESET_APPROVER_MIN_AGE,
+    },
 };
 use crate::config::Config;
 use crate::devices::model::NewDevice;
 use crate::error::{AppError, AppResult};
 use uuid::Uuid;
+
+/// The condition under which devices `x` and `y` count as the two approvers
+/// of reset request `r`: both active, and either of different enrolment
+/// roots or both created at least [`RESET_APPROVER_MIN_AGE`] (bound as `$3`, in
+/// seconds) before the request.
+macro_rules! independent_approvers {
+    () => {
+        concat!(
+            "x.revoked_at IS NULL AND y.revoked_at IS NULL AND x.id <> y.id AND (
+                COALESCE(x.enrolled_root_device_id, x.id)
+                    <> COALESCE(y.enrolled_root_device_id, y.id)
+                OR (",
+            dialect!(
+                "extract(epoch FROM r.created_at - x.created_at) >= $3
+                 AND extract(epoch FROM r.created_at - y.created_at) >= $3",
+                "(julianday(r.created_at) - julianday(x.created_at)) * 86400 >= $3
+                 AND (julianday(r.created_at) - julianday(y.created_at)) * 86400 >= $3"
+            ),
+            "))"
+        )
+    };
+}
+
+fn reset_approver_min_age_secs() -> i64 {
+    RESET_APPROVER_MIN_AGE.as_secs() as i64
+}
 
 async fn consume(
     tx: &mut sqlx::Transaction<'_, super::Engine>,
@@ -139,15 +168,24 @@ impl Database {
         let Some(user_id) = consume(&mut tx, id).await? else {
             return Ok(None);
         };
-        let (name, encrypted, approver, account_key_version) =
-            sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>, i32)>(
-                "SELECT
-             r.device_name,r.encrypted_account_key,r.approver_public_key,u.account_key_version
+        let (name, encrypted, approver, account_key_version, enrolled_by) = sqlx::query_as::<
+            _,
+            (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                i32,
+                Option<Uuid>,
+            ),
+        >(
+            "SELECT
+             r.device_name,r.encrypted_account_key,r.approver_public_key,u.account_key_version,
+             r.responded_by_device_id
              FROM auth_requests r JOIN users u ON u.id=r.user_id WHERE r.id=$1",
-            )
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
         let (Some(device_name), Some(encrypted_account_key), Some(approver_public_key)) =
             (name, encrypted, approver)
         else {
@@ -155,7 +193,14 @@ impl Database {
                 "approved device request {id} is missing its key material"
             )));
         };
-        let issued = insert_device(config, &mut tx, user_id, new_device(device_name)).await?;
+        let issued = insert_device(
+            config,
+            &mut tx,
+            user_id,
+            new_device(device_name),
+            enrolled_by,
+        )
+        .await?;
         if issued.is_some() {
             tx.commit().await?;
         } else {
@@ -283,6 +328,26 @@ impl Database {
         if approvers.contains(&device.device_id) {
             return Err(AppError::Conflict("already_approved".into()));
         }
+        if !approvers.is_empty() {
+            let independent = sqlx::query_scalar::<_, bool>(concat!(
+                "SELECT EXISTS (
+                    SELECT 1 FROM auth_requests r
+                    JOIN auth_request_approvals a ON a.request_id = r.id
+                    JOIN devices x ON x.id = a.device_id
+                    JOIN devices y ON y.id = $2
+                    WHERE r.id = $1 AND ",
+                independent_approvers!(),
+                ")"
+            ))
+            .bind(id)
+            .bind(device.device_id)
+            .bind(reset_approver_min_age_secs())
+            .fetch_one(&mut *tx)
+            .await?;
+            if !independent {
+                return Err(AppError::Conflict(APPROVERS_NOT_INDEPENDENT.into()));
+            }
+        }
 
         let keys = material(approvers.is_empty())?;
         sqlx::query("INSERT INTO auth_request_approvals (request_id, device_id) VALUES ($1, $2)")
@@ -331,24 +396,26 @@ impl Database {
     ) -> AppResult<(Uuid, Vec<String>)> {
         let mut tx = self.pool.begin_with(super::BEGIN_WRITE).await?;
 
-        // The single claim: approved, unconsumed, unexpired and two distinct
-        // active approving devices, all checked in the statement that consumes it.
-        let user_id = sqlx::query_scalar::<_, Uuid>(
-            r#"
-        UPDATE auth_requests AS r SET consumed_at = CURRENT_TIMESTAMP
-        WHERE r.id = $1 AND r.kind = 'reset' AND r.status = 'approved'
-          AND r.consumed_at IS NULL AND r.expires_at > $2
-          AND (
-              SELECT count(DISTINCT a.device_id)
-              FROM auth_request_approvals a
-              JOIN devices d ON d.id = a.device_id AND d.revoked_at IS NULL
-              WHERE a.request_id = r.id
-          ) >= 2
-        RETURNING user_id
-        "#,
-        )
+        // The single claim: approved, unconsumed, unexpired and two approving
+        // devices that still count together, all checked in the statement
+        // that consumes it.
+        let user_id = sqlx::query_scalar::<_, Uuid>(concat!(
+            "UPDATE auth_requests AS r SET consumed_at = CURRENT_TIMESTAMP
+             WHERE r.id = $1 AND r.kind = 'reset' AND r.status = 'approved'
+               AND r.consumed_at IS NULL AND r.expires_at > $2
+               AND EXISTS (
+                   SELECT 1 FROM auth_request_approvals a
+                   JOIN auth_request_approvals b ON b.request_id = a.request_id
+                   JOIN devices x ON x.id = a.device_id
+                   JOIN devices y ON y.id = b.device_id
+                   WHERE a.request_id = r.id AND ",
+            independent_approvers!(),
+            ")
+             RETURNING user_id"
+        ))
         .bind(id)
         .bind(chrono::Utc::now())
+        .bind(reset_approver_min_age_secs())
         .fetch_optional(&mut *tx)
         .await?;
         let Some(user_id) = user_id else {

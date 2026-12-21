@@ -744,9 +744,24 @@ import, as far back as the browser itself still keeps them.
 
 ### 9.4 Two-device password reset
 
-A forgotten password can be reset when two different connected extensions
-approve; one alone (say, someone at an unlocked PC) cannot. Nothing new is
-stored on the server beyond the request and who approved it.
+A forgotten password can be reset when two independent connected
+extensions approve; one alone (say, someone at an unlocked PC, or someone
+holding one device's access token) cannot. The server stores the request,
+who approved it, and for each device its **enrolment root**:
+
+- A device connected with the password is its own root
+  (`devices.enrolled_root_device_id` is `NULL`).
+- A device added by approving a login-with-device request (§9.2) takes its
+  approver's root. With A approving B and B approving C, C's root is A.
+  Revoking or deleting A changes nothing: its descendants keep A as root.
+
+Two approvers count only when both are active and either their roots differ
+or both were created at least 7 days before the reset request
+(`RESET_APPROVER_MIN_AGE`). Otherwise one browser could enrol a second and
+approve with both. The 7 days are the time the owner has to notice an
+unknown browser in the device list; an account whose browsers were all
+added by approval long ago can still reset, and the recovery code (§9.1)
+remains the immediate path.
 
 ```text
 1. Dashboard: Forgot your password? -> Reset with two of my browsers. It
@@ -757,8 +772,11 @@ stored on the server beyond the request and who approved it.
    warning, the fingerprint phrase of §9.2 and "N of 2 approvals".
 3. First approval: recorded in auth_request_approvals; it carries no key and
    the request stays pending.
-4. Second approval, from a different device: carries encryptedAccountKey and
-   approverPublicKey, built as in §9.2. The request becomes approved.
+4. Second approval, from a different device that counts together with the
+   first (above): carries encryptedAccountKey and approverPublicKey, built
+   as in §9.2. The request becomes approved. A device that does not count is
+   refused with 409 approvers_not_independent and the request stays pending
+   for another browser.
 5. The dashboard polls, decrypts AK and shows the key check phrase
    (HKDF(AK, "xenonsync-key-check-v1")); the user confirms it matches the
    one the second approving extension shows.
@@ -767,19 +785,25 @@ stored on the server beyond the request and who approved it.
 7. POST /api/xenon/v1/auth/requests/{id}/reset { secret, newAuthKey, newKdfSalt,
    newKdfParams, newWrappedAk, newRecoveryAuthKey, newRecoveryWrappedAk }.
    In one transaction the server consumes the request, requires it approved,
-   unexpired and approved by two distinct devices that are still active,
-   swaps the fields as in §9.1, leaves the recovery code unconfirmed and
-   revokes every web session.
+   unexpired and approved by two devices that still count together (checked
+   again in the statement that consumes it), swaps the fields as in §9.1,
+   leaves the recovery code unconfirmed and revokes every web session.
 8. The new recovery code is shown with the type-back of §9.1.
 ```
 
-Audit events: `password_reset_first_approval`, `password_reset_by_devices`.
-A denial from any device denies the request; one device approving twice is a
-`409`; an account with fewer than two active devices can't complete one, and
-nothing tells the requester why. Device credentials keep working.
+Audit events: `password_reset_first_approval`,
+`password_reset_second_approval`, `password_reset_approval_refused`,
+`password_reset_by_devices`. A denial from any device denies the request;
+one device approving twice is a `409`; an account without two devices that
+count together can't complete one, and nothing tells the requester why.
+Device credentials keep working.
 
-Known limit: two Chromium profiles on the same PC, both connected, count as
-two devices; the server can't tell they are one machine.
+Known limit: two browsers on the same PC that were each connected with the
+password (say, two Chromium profiles) have different roots and count as
+independent; the server can't tell they are one machine. Two browsers of one
+root also count once both are 7 days older than the request, so someone who
+controls a browser enrolled more than 7 days earlier without the owner
+revoking it can reset with it and its approver.
 
 ### 9.5 Passkey-sealed recovery code
 
