@@ -1,7 +1,8 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::FromRequestParts;
+use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
 use axum_extra::extract::CookieJar;
 use uuid::Uuid;
@@ -10,7 +11,9 @@ pub use crate::auth::model::{AuthenticatedDevice, AuthenticatedUser};
 use crate::background::run_pass;
 use crate::crypto::hash_token;
 use crate::error::AppError;
+use crate::middleware::client_ip::{client_ip, rate_limit_ip_key};
 use crate::middleware::deleted_account::record_request_user;
+use crate::middleware::rate_limit::{enforce, SESSION_MISS_LIMIT};
 use crate::state::{AppState, DeviceRevocationCache, WebSessionCache};
 
 pub const SESSION_COOKIE_NAME: &str = "xenonsync_session";
@@ -135,6 +138,16 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
                     read_started_at,
                     None,
                 );
+                let ConnectInfo(addr) = *parts
+                    .extensions
+                    .get::<ConnectInfo<SocketAddr>>()
+                    .ok_or_else(|| anyhow::anyhow!("the server must provide ConnectInfo"))?;
+                let ip = client_ip(&parts.headers, addr, state.config.behind_proxy);
+                enforce(
+                    &state.rate_limiter,
+                    SESSION_MISS_LIMIT,
+                    &rate_limit_ip_key(ip),
+                )?;
                 return Err(AppError::Unauthorized);
             }
         };

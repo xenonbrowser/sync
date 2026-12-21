@@ -191,6 +191,41 @@ async fn logout_does_not_return_no_content_when_revoke_fails(pool: PgPool) {
     me_after.assert_status_ok();
 }
 
+/// Unknown session cookies cost a database lookup each, so one address gets
+/// 60 a minute before 429. Known sessions and cached misses cost nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn unknown_session_cookies_are_limited_per_address(pool: PgPool) {
+    let server = server_for(pool);
+    let me_with_cookie = |value: String| {
+        server
+            .get("/api/xenon/v1/auth/me")
+            .add_header("cookie", format!("{SESSION_COOKIE_NAME}={value}"))
+    };
+
+    for i in 0..60 {
+        me_with_cookie(format!("unknown-{i}"))
+            .await
+            .assert_status_unauthorized();
+    }
+    me_with_cookie("unknown-60".to_string())
+        .await
+        .assert_status(axum::http::StatusCode::TOO_MANY_REQUESTS);
+
+    // A miss already cached and a valid session are answered as before.
+    me_with_cookie("unknown-0".to_string())
+        .await
+        .assert_status_unauthorized();
+    server
+        .post("/api/xenon/v1/auth/register")
+        .json(&register_json(
+            "session-miss@example.com",
+            "correct horse battery staple",
+        ))
+        .await
+        .assert_status_ok();
+    server.get("/api/xenon/v1/auth/me").await.assert_status_ok();
+}
+
 /// Login attempts on one email from many IPs must still hit the
 /// per-account limit (429).
 #[sqlx::test(migrations = "./migrations")]

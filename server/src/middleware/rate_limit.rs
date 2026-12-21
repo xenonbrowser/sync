@@ -255,6 +255,14 @@ pub const ACCOUNT_DELETE_LIMIT: RateLimitConfig = RateLimitConfig {
     window: Duration::from_secs(60),
     partition: RateLimitPartition::Authenticated,
 };
+// Session cookies the database doesn't know, per IP. Each costs a lookup;
+// a session that resolves, and a miss already cached, cost nothing.
+pub const SESSION_MISS_LIMIT: RateLimitConfig = RateLimitConfig {
+    bucket: "session_miss",
+    limit: 60,
+    window: Duration::from_secs(60),
+    partition: RateLimitPartition::Untrusted,
+};
 pub const REGISTER_LIMIT: RateLimitConfig = RateLimitConfig {
     bucket: "register",
     limit: 5,

@@ -190,7 +190,7 @@ account deletion, password change, password recovery,
 recovery-code regeneration,
 login-with-device requests and polling, sync upload, sync download,
 restore point upload, download, listing and changes,
-sending a tab to a device,
+sending a tab to a device, unknown session cookies,
 rulesets (dashboard reads and writes, a device's own read),
 WebSocket connection attempts
 ```
@@ -205,6 +205,10 @@ failed deletes can't lock the owner out of signing in. Password recovery
 Creating a login-with-device request is limited to 3 per 10 minutes per
 email, which also caps how many approval prompts anyone can push to an
 account's extensions.
+
+A session cookie the server does not know costs a database lookup, so each IP
+gets 60 of those a minute before `429`. A valid session, and a repeat of a
+cookie already found unknown within 30 seconds, cost nothing.
 
 The limiter keeps at most 25,000 keys for unauthenticated clients and 25,000
 for signed-in ones. When it is full, a new key takes the slot of an idle key
