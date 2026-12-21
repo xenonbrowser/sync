@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { components } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
 import { available, accountBytes, deviceLimit, findAccount, maxDevices, signedIn } from "./access";
+import { endSession } from "./auth";
 import { findEmail, retireFingerprints } from "./email";
 import { count } from "./metrics";
 import { maxPoints, pointBytes } from "./points";
@@ -55,12 +56,7 @@ export const manage = internalMutation({
     const account = await signedIn(ctx, sessionId, undefined, accountId);
     if (!account) return null;
     if (logout) {
-      await ctx.runMutation(components.auth.public.revokeSessions, { sessionIds: [sessionId] });
-      const proof = await ctx.db
-        .query("sessionProofs")
-        .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
-        .unique();
-      if (proof) await ctx.db.delete(proof._id);
+      await endSession(ctx, sessionId);
       return {};
     }
     const enrolled = (

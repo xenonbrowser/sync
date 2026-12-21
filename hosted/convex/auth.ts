@@ -2,7 +2,7 @@ import { ConvexError, v, type GenericId, type Infer } from "convex/values";
 import { createFunctionHandle } from "convex/server";
 import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, type MutationCtx } from "./_generated/server";
 import { signedIn } from "./access";
 import { count } from "./metrics";
 import {
@@ -146,13 +146,14 @@ export const createAuthAccount = internalMutation({
   },
 });
 
-async function activeProofCount(ctx: Pick<QueryCtx, "db">, accountId: string, now: number) {
-  return (
-    await ctx.db
-      .query("sessionProofs")
-      .withIndex("by_account", (q) => q.eq("accountId", accountId).gt("expiresAt", now))
-      .take(sessionLimit)
-  ).length;
+// Ends one session: its @convex-dev/auth session and its proof row.
+export async function endSession(ctx: MutationCtx, sessionId: string) {
+  await ctx.runMutation(components.auth.public.revokeSessions, { sessionIds: [sessionId] });
+  const proof = await ctx.db
+    .query("sessionProofs")
+    .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
+    .unique();
+  if (proof) await ctx.db.delete(proof._id);
 }
 
 const sessionReply = v.object({
@@ -200,7 +201,17 @@ async function openExistingSession(
   componentPath: string,
 ) {
   const now = Date.now();
-  if ((await activeProofCount(ctx, account.accountId, now)) >= sessionLimit) return "capacity" as const;
+  // Ascending expiry, so the first email row is the email session closest to expiry.
+  const live = await ctx.db
+    .query("sessionProofs")
+    .withIndex("by_account", (q) => q.eq("accountId", account.accountId).gt("expiresAt", now))
+    .take(sessionLimit);
+  if (live.length >= sessionLimit) {
+    // A strong sign-in displaces an email session, so a mailbox alone cannot lock the owner out.
+    const displaced = method !== "email" && live.find((proof) => proof.method === "email");
+    if (!displaced) return "capacity" as const;
+    await endSession(ctx, displaced.sessionId);
+  }
   const tokens = await ctx.runMutation(components.auth.public._internal_dangerous_signIn, {
     claims: { method, profile: {} },
     componentPath,
@@ -641,8 +652,7 @@ export const refreshToken = internalMutation({
     const accountIdDoc = ctx.db.normalizeId("accounts", rotated.tokens.userId);
     const account = accountIdDoc ? await ctx.db.get(accountIdDoc) : null;
     if (!proof || !account || account.deleting || proof.expiresAt <= Date.now()) {
-      await ctx.runMutation(components.auth.public.revokeSessions, { sessionIds: [sessionId] });
-      if (proof) await ctx.db.delete(proof._id);
+      await endSession(ctx, sessionId);
       return null;
     }
     return {
