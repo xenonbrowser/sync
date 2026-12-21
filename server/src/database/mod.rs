@@ -167,7 +167,7 @@ impl Database {
         pub fn migrate() -> anyhow::Result<()>;
         pub fn close();
         pub(crate) fn ping() -> AppResult<()>;
-        pub(crate) fn request_approval(email: &str, req: NewRequest) -> AppResult<Option<(Uuid, Uuid)>>;
+        pub(crate) fn request_approval(email: &str, req: NewRequest) -> AppResult<Option<Uuid>>;
         pub(crate) fn request_status(id: Uuid) -> AppResult<Option<RequestStatus>>;
         pub(crate) fn claim_web_login(id: Uuid) -> AppResult<Option<LoginAccount>>;
         pub(crate) fn reset_approval(id: Uuid) -> AppResult<Option<(Option<String>, Option<String>)>>;
