@@ -1268,6 +1268,33 @@ async fn batch_upload_rejects_dense_payload(pool: PgPool) {
     assert_eq!(rejected[0]["reason"], "payload_too_dense");
 }
 
+/// XSYNC-66: PostgreSQL would store `1e999` written out, 1,000 digits for
+/// 5 charged bytes, so the upload refuses it.
+#[sqlx::test(migrations = "./migrations")]
+async fn batch_upload_rejects_payload_exponent_beyond_nine(pool: PgPool) {
+    let server = server_for(pool);
+    register_and_login(&server, "exponent@example.com").await;
+    let (_device_id, access_token) =
+        register_device(&server, "exponent@example.com", "Laptop").await;
+    let mut op = sample_bookmark_op(Uuid::now_v7(), Uuid::now_v7(), 1, 1);
+    op["payload"] = json!("PAYLOAD");
+    let body = json!({ "operations": [op] })
+        .to_string()
+        .replace(r#""PAYLOAD""#, r#"{"n":1e999}"#);
+
+    let res = server
+        .post("/api/xenon/v1/sync/operations")
+        .add_header("x-protocol-version", "1")
+        .authorization_bearer(&access_token)
+        .content_type("application/json")
+        .text(body)
+        .await;
+    res.assert_status_ok();
+    let body: serde_json::Value = res.json();
+    assert!(body["accepted"].as_array().unwrap().is_empty());
+    assert_eq!(body["rejected"][0]["reason"], "payload_exponent_too_large");
+}
+
 /// A normal encrypted envelope (mostly opaque string content) and a
 /// segmented bulk envelope must still be accepted at sizes past the density
 /// threshold — the check must not false-positive on legitimate payloads.

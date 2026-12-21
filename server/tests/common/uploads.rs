@@ -293,7 +293,7 @@ struct RawSnapshot {
     objects: Vec<RawOperation>,
 }
 
-/// JSON nested past `serde_json::Value`'s depth limit, and a number past
+/// JSON nested past `serde_json::Value`'s depth limit, and an integer past
 /// `f64`, both of which an upload accepts, read back from `/changes`,
 /// `/snapshot` and a compacted snapshot (XSYNC-66). Expects the only
 /// account of `state`.
@@ -301,7 +301,7 @@ pub async fn unparsable_payloads_read_back(state: &xenon_sync_server::state::App
     let server = crate::storage::server_for(state.clone(), false);
     let token = one_account(&server, "raw@example.com").await;
     let nested = format!("{}{}", "[".repeat(200), "]".repeat(200));
-    let huge = r#"{"n":1e999}"#.to_string();
+    let huge = format!(r#"{{"n":1{}}}"#, "0".repeat(399));
     let sent = [nested, huge].map(|payload| (Uuid::now_v7(), payload));
     let ops: Vec<String> = sent
         .iter()
@@ -337,14 +337,6 @@ pub async fn unparsable_payloads_read_back(state: &xenon_sync_server::state::App
         sent.len()
     );
 
-    // PostgreSQL reorders JSONB keys and prints a `numeric` without an
-    // exponent. These payloads hold no spaces in strings, so a `Value`
-    // compares them once the big number is quoted.
-    let written_out = format!("1{}", "0".repeat(999));
-    let comparable = |text: &str| {
-        let text = text.replace(' ', "").replace(&written_out, "1e999");
-        serde_json::from_str::<serde_json::Value>(&text.replace("1e999", r#""1e999""#)).ok()
-    };
     let assert_returned = |operations: &[RawOperation], source: &str| {
         assert_eq!(operations.len(), sent.len(), "{source}");
         for (object, payload) in &sent {
@@ -354,10 +346,10 @@ pub async fn unparsable_payloads_read_back(state: &xenon_sync_server::state::App
                 .unwrap_or_else(|| panic!("{source} lost {object}"))
                 .payload
                 .get();
-            // Too deep for a `Value`: compared as text.
+            // Neither fits a `Value`, so they compare as text, less the
+            // spaces PostgreSQL adds; they hold no strings.
             assert!(
-                got == payload
-                    || comparable(got).is_some_and(|got| Some(got) == comparable(payload)),
+                got.replace(' ', "") == *payload,
                 "{source} returned {} for {payload}",
                 got.chars().take(80).collect::<String>()
             );

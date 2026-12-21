@@ -922,7 +922,11 @@ the server, in order, per operation:
    (`MAX_VISIT_COUNT_PER_OP`; rejected as `bulk_import_missing_count` below
    1, `visit_count_too_large` above the ceiling); any non-bulk op carrying
    `visitCount` is rejected. One accepted bulk op advances the cursor by
-   one, like any other op.
+   one, like any other op. A payload number whose exponent is beyond ±9
+   (`1e10`, `1E-10`) is rejected `payload_exponent_too_large`: PostgreSQL
+   stores it written out, at a size quota and paging never charged. Clients
+   never send one, since envelopes hold strings and small integers. The
+   hosted backend checks envelope shape instead and never sees such a number.
 6. Protocol version compatibility (§13).
 7. Object authorization: the referenced `objectId` must belong to the
    authenticated user (via prior operations or a fresh `create`).
@@ -968,7 +972,8 @@ updates any `last_seen_at`.
 
 Snapshot creation is atomic (a consistent point-in-time view keyed to one
 `server_cursor`, `snapshotCursor`). Like `/changes`, it returns each payload
-as JSON equal to the one uploaded; the server parses one only to merge the
+as JSON equal to the one uploaded (on PostgreSQL, a repeated key keeps only
+its last value and `-0` reads back as `0`); the server parses one only to merge the
 plaintext bookmark fields of §8.2, and when a payload of that object does
 not parse (nested too deep, or a number outside a double's range), the
 latest operation's payload applies whole. The server can't merge ciphertext, so for
