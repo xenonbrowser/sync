@@ -56,8 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((u) => {
         if (!isCurrentSession(gen)) return;
         setUser(u);
-        const match = document.cookie.match(/xenonsync_csrf=([^;]+)/);
-        if (match) api.setCsrfToken(decodeURIComponent(match[1]));
+        api.setCsrfTokenFromCookies(document.cookie);
       })
       .catch(() => {
         if (isCurrentSession(gen)) setUser(null);
