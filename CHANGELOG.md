@@ -28,6 +28,7 @@ The desktop extension, dashboard and server now use the Xenon Sync name.
 - Hosted accounts can attach an optional verified email address to find and sign in to the same passkey account on another device. The service keeps only a keyed fingerprint of the address, sends six-digit codes through Resend and keeps email off until an operator configures lookup keys and a sender.
 - Send Tab and device presence now exclude closed and expired connections. Reconnecting discards tabs still buffered on the previous socket.
 - Concurrent uploads from different devices now share one account quota check at a time. A retry of a committed upload still succeeds as a duplicate when the account is full.
+- The server again runs at most four password hashes at once when clients disconnect during sign-in. A dropped request kept hashing but freed its slot, so repeated aborted sign-ins could start one hash per request.
 - Prebuilt deployments now use the `ghcr.io/xenonbrowser` image namespace. The installation guide covers building from source until both packages are public.
 - Xenon Sync is now licensed under GPL-3.0-only, matching the Xenon browser. The server image, dashboard and extension include `NOTICE.md` alongside `LICENSE`.
 - Devices and Restore points keep their action columns reachable on narrow screens and label them for screen readers. Ruleset verdicts and closed-registration notices use live status messages.
