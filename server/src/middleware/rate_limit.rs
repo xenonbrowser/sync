@@ -95,12 +95,14 @@ pub struct RateLimiter {
     /// Untrusted keys (IPs, presented tokens) are kept apart from verified
     /// user/device keys so they can't use up their capacity.
     untrusted: Partition,
+    account: Partition,
     authenticated: Partition,
 }
 
 /// Max entries per partition. Stops an attacker who sends a new key on
 /// every request from growing the map without limit.
 const MAX_UNTRUSTED_ENTRIES: usize = 25_000;
+const MAX_ACCOUNT_ENTRIES: usize = 25_000;
 const MAX_AUTHENTICATED_ENTRIES: usize = 25_000;
 /// A full partition makes room in a bucket that holds this many entries
 /// before taking from others, so one bucket (e.g. refresh token hashes)
@@ -112,6 +114,10 @@ pub const MAX_ENTRIES_PER_BUCKET: usize = 5_000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RateLimitPartition {
     Untrusted,
+    /// Per-account limits keyed by an unverified email. Kept apart so a flood
+    /// of IP or token keys can't evict a spent entry and reset the limit that
+    /// bounds guessing against one account.
+    Account,
     Authenticated,
 }
 
@@ -119,6 +125,7 @@ impl RateLimiter {
     pub fn new() -> Self {
         Self {
             untrusted: Partition::new(MAX_UNTRUSTED_ENTRIES),
+            account: Partition::new(MAX_ACCOUNT_ENTRIES),
             authenticated: Partition::new(MAX_AUTHENTICATED_ENTRIES),
         }
     }
@@ -126,6 +133,7 @@ impl RateLimiter {
     fn partition(&self, partition: RateLimitPartition) -> &Partition {
         match partition {
             RateLimitPartition::Untrusted => &self.untrusted,
+            RateLimitPartition::Account => &self.account,
             RateLimitPartition::Authenticated => &self.authenticated,
         }
     }
@@ -224,6 +232,7 @@ impl RateLimiter {
 
     fn sweep(&self) {
         self.untrusted.sweep();
+        self.account.sweep();
         self.authenticated.sweep();
     }
 }
@@ -313,12 +322,12 @@ pub const DEVICE_REGISTER_LIMIT: RateLimitConfig = RateLimitConfig {
     partition: RateLimitPartition::Untrusted,
 };
 // Per-account login limit, keyed by normalized email. Stops guesses spread
-// across many IPs. Untrusted, since the email isn't verified yet.
+// across many IPs.
 pub const LOGIN_EMAIL_LIMIT: RateLimitConfig = RateLimitConfig {
     bucket: "login_email",
     limit: 10,
     window: Duration::from_secs(60),
-    partition: RateLimitPartition::Untrusted,
+    partition: RateLimitPartition::Account,
 };
 // Same shape as LOGIN_LIMIT/LOGIN_EMAIL_LIMIT: prelogin is unauthenticated
 // and every login/device-register now calls it first, so it needs the same
@@ -333,13 +342,13 @@ pub const PRELOGIN_EMAIL_LIMIT: RateLimitConfig = RateLimitConfig {
     bucket: "prelogin_email",
     limit: 10,
     window: Duration::from_secs(60),
-    partition: RateLimitPartition::Untrusted,
+    partition: RateLimitPartition::Account,
 };
 pub const DEVICE_REGISTER_EMAIL_LIMIT: RateLimitConfig = RateLimitConfig {
     bucket: "device_register_email",
     limit: 10,
     window: Duration::from_secs(60),
-    partition: RateLimitPartition::Untrusted,
+    partition: RateLimitPartition::Account,
 };
 // Password recovery with the recovery code (`/auth/recover/*`). Same shape
 // as LOGIN_LIMIT/LOGIN_EMAIL_LIMIT; one recovery is two calls (prepare and
@@ -354,7 +363,7 @@ pub const RECOVER_EMAIL_LIMIT: RateLimitConfig = RateLimitConfig {
     bucket: "recover_email",
     limit: 10,
     window: Duration::from_secs(60),
-    partition: RateLimitPartition::Untrusted,
+    partition: RateLimitPartition::Account,
 };
 // Regenerating the recovery code re-verifies the password hash (Argon2).
 // Keyed by user id, like ACCOUNT_DELETE_LIMIT.
@@ -398,7 +407,7 @@ pub const AUTH_REQUEST_EMAIL_LIMIT: RateLimitConfig = RateLimitConfig {
     bucket: "auth_request_email",
     limit: 3,
     window: Duration::from_secs(10 * 60),
-    partition: RateLimitPartition::Untrusted,
+    partition: RateLimitPartition::Account,
 };
 // A waiting requester polls every few seconds for up to 15 minutes; several
 // can share one IP.
@@ -642,6 +651,37 @@ mod tests {
             .expect_err("bucket should be empty");
         assert!(err > Duration::from_secs(0));
         assert!(err <= window);
+    }
+
+    // Per-account limits must survive a flood of IP and token keys: the
+    // server has no other per-account guard against guessing.
+    #[test]
+    fn flooding_other_buckets_does_not_reset_a_spent_account_limit() {
+        let limiter = RateLimiter::new();
+        let victim = "victim@example.com";
+        for _ in 0..LOGIN_EMAIL_LIMIT.limit {
+            enforce(&limiter, LOGIN_EMAIL_LIMIT, victim).unwrap();
+        }
+        // The victim's entry is the least recently used of a large email bucket.
+        for i in 0..2_000 {
+            enforce(
+                &limiter,
+                LOGIN_EMAIL_LIMIT,
+                &format!("user-{i}@example.com"),
+            )
+            .unwrap();
+        }
+        // Fill the rest with smaller buckets, then push new keys in.
+        let buckets: [&'static str; 23] = [
+            "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "b13",
+            "b14", "b15", "b16", "b17", "b18", "b19", "b20", "b21", "b22",
+        ];
+        for bucket in buckets {
+            fill(&limiter, bucket, 1_000);
+        }
+        fill(&limiter, "small", 10);
+
+        assert!(enforce(&limiter, LOGIN_EMAIL_LIMIT, victim).is_err());
     }
 
     #[test]

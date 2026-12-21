@@ -214,11 +214,14 @@ seconds costs nothing, so valid sessions don't spend the allowance. A valid
 session whose cached answer has lapsed is refused while its IP's allowance is
 spent.
 
-The limiter keeps at most 25,000 keys for unauthenticated clients and 25,000
-for signed-in ones. When it is full, a new key takes the slot of an idle key
-or of the least recently used one, so a flood of new keys never locks anyone
-out. An evicted key only gets its full allowance back; a key that has spent
-its allowance and is still held stays limited.
+The limiter keeps at most 25,000 keys in each of three tables: client IPs
+and presented tokens, per-account email keys, and signed-in users and
+devices. When a table is full, a new key takes the slot of an idle key or of
+the least recently used one, so a flood of new keys never locks anyone out.
+An evicted key only gets its full allowance back; a key that has spent its
+allowance and is still held stays limited. The email keys have their own
+table so a flood of IP or token keys can't evict them and reset an account's
+limit.
 
 Sending a tab to another device (`docs/protocol.md` §12.5) is limited to 30 a
 minute per sending device, and the receiving extension opens at most 10 a
