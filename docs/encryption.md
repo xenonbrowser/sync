@@ -1002,7 +1002,8 @@ generation, request ID and device ID as AAD on the sealed root. A denial
 marks the request. The requester then sees `denied` until expiry. The
 service enrolls the requester, consumes the request and releases the grant
 in one transaction, and only to the holder of the request's device secret.
-Every other collector, the approver included, receives the same `denied`.
+Every other collector, the approver included, receives the same `expired`
+as for an unknown request, so the request ID's existence stays hidden.
 A changed generation, expiry or revoked approver voids the request. If the
 collection reply is lost, the requester checks whether its secret already
 authenticates. If it does but the grant is lost, it removes itself and

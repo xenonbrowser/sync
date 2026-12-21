@@ -1783,7 +1783,7 @@ false or `denied`.
 | `vault:pending` (query) | Proof | Undecided, unexpired requests at this generation: `requestId`, `deviceId`, `publicKey`, `expiresAt`. The approver's hint channel. |
 | `vault:approve` | Proof, `requestId`, the compared requester `publicKey`, `approverKey` and sealed `grant` | `approved`. `expired` for a decided, expired or voided request. `denied` for a different key. |
 | `vault:deny` | Proof and `requestId` | True if the request was undecided. |
-| `vault:collect` | `accountId`, `requestId`, `generation` and the requester's device `token`, no proof | `pending`, `denied`, `expired`, `quota`, or once `{deviceId, approverKey, grant, keyring?}`. A stale generation or any other collector returns `denied`. |
+| `vault:collect` | `accountId`, `requestId`, `generation` and the requester's device `token`, no proof | `pending`, `denied`, `expired`, `quota`, or once `{deviceId, approverKey, grant, keyring?}`. A stale generation returns `denied`. Another account or a wrong token returns `expired`, the same as an unknown `requestId`. Only the requester sees `denied` for a denied request. |
 | `vault:state` (query) | Proof | `kit` (`kitId`, `confirmed`) or null, `rotate`, sealed `profile`, and each device's `deviceId`, `active`, `publicKey` and sealed `label`. |
 | `vault:confirmKit` | Proof, `kitId` and `proof` | True when the proof matches the current kit. |
 | `vault:replaceKit` | Proof and a `kit` with a new `kitId` | True. The new kit starts unconfirmed. |
