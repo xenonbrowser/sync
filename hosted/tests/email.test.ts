@@ -128,15 +128,37 @@ test("known and unknown addresses get the same responses and only the owner rece
   expect(box.sent.map((m) => m.to)).toEqual([alice]);
 });
 
-test("five wrong codes consume the challenge", async () => {
+test("a spent code counts against its address until expiry, so an address gets at most fifteen wrong guesses", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
   const t = backend();
   const box = mailbox();
   await ok(attach(t, box, await signup(t)));
-  const { challenge } = await ok(begin(t, alice));
-  const code = last(box);
-  const wrong = String((Number(code) + 1) % 1_000_000).padStart(6, "0");
-  for (let i = 0; i < 5; i++) expect((await finish(t, challenge, wrong)).status).toBe(401);
-  expect((await finish(t, challenge, code)).status).toBe(401);
+  const challenges = () => t.run(({ db }) => db.query("emailChallenges").collect());
+  const guess = async (response: Response, count: number) => {
+    const { challenge, expiresAt } = await ok(Promise.resolve(response));
+    const code = last(box);
+    const wrong = String((Number(code) + 1) % 1_000_000).padStart(6, "0");
+    for (let i = 0; i < count; i++) expect((await finish(t, challenge, wrong)).status).toBe(401);
+    return { challenge, code, expiresAt: expiresAt as number };
+  };
+  let wrongGuesses = 0;
+  let expiresAt = 0;
+  for (let cycle = 0; cycle < 10; cycle++) {
+    const response = await begin(t, alice);
+    if (response.status === 429) break;
+    const spent = await guess(response, 5);
+    wrongGuesses += 5;
+    expiresAt = spent.expiresAt;
+    expect((await finish(t, spent.challenge, spent.code)).status).toBe(401);
+  }
+  expect(wrongGuesses).toBe(15);
+  expect(await challenges()).toHaveLength(3);
+  vi.setSystemTime(expiresAt);
+  await t.mutation(internal.accounts.sweep, {});
+  expect(await challenges()).toEqual([]);
+  const within = await guess(await begin(t, alice), 4);
+  expect((await ok(finish(t, within.challenge, within.code))).method).toBe("email");
+  expect(await challenges()).toEqual([]);
 });
 
 test("an address has at most three live codes whether or not it is known", async () => {
