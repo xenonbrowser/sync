@@ -95,7 +95,6 @@ test.each(["apple", "google", "github"] as const)(
     expect(first).toEqual({
       accountId: expect.any(String),
       token: expect.any(String),
-      refreshToken: expect.any(String),
       expiresAt: expect.any(Number),
       method: provider,
       scope: "manage",
@@ -317,22 +316,15 @@ test("deleting a social account removes its provider links from @convex-dev/auth
   expect(rows).toEqual([]);
 });
 
-test("refresh rotates the @convex-dev/auth token and revokes the session on spent-token replay", async () => {
+test("refresh is not an account route", async () => {
   const t = backend();
-  const initial = await signup(t);
-
-  const rotated = await ok(post(t, "refresh", { refreshToken: initial.refreshToken }));
-  expect(rotated.accountId).toBe(initial.accountId);
-  expect(rotated.refreshToken).not.toBe(initial.refreshToken);
-  await ok(post(t, "inventory", { accountId: initial.accountId }, rotated.token));
-
-  // Redeem the rotated token once so the initial token transitions from redeemed -> spent.
-  const second = await ok(post(t, "refresh", { refreshToken: rotated.refreshToken }));
-  await ok(post(t, "inventory", { accountId: initial.accountId }, second.token));
-
-  // Replaying the spent initial refresh token revokes the entire session.
-  expect((await post(t, "refresh", { refreshToken: initial.refreshToken })).status).toBe(401);
-  expect((await post(t, "inventory", { accountId: initial.accountId }, second.token)).status).toBe(401);
+  const refresh = await post(t, "refresh", { refreshToken: "r".repeat(43) });
+  const unknown = await post(t, "unknown", { refreshToken: "r".repeat(43) });
+  // The router echoes the path in its 404 body.
+  expect({ status: refresh.status, body: (await refresh.text()).replace("/refresh", "/unknown") }).toEqual({
+    status: unknown.status,
+    body: await unknown.text(),
+  });
 });
 
 test("auth module exports no public Convex functions", () => {
@@ -362,4 +354,24 @@ test("oauth/begin enforces origin, rejects disabled providers without writing ro
   const started = await ok(post(t, "oauth/begin", { provider: "github", redirectTo: `${origin}/sign-in` }));
   expect(started.redirect).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize\?/);
   expect(started.state).toEqual(expect.any(String));
+});
+
+test("oauth/begin requests only the scope that carries each provider's account ID", async () => {
+  for (const provider of ["APPLE", "GOOGLE", "GITHUB"])
+    for (const part of ["CLIENT_ID", "CLIENT_SECRET", "TEAM_ID", "KEY_ID", "PRIVATE_KEY"])
+      vi.stubEnv(`AUTH_${provider}_${part}`, "configured");
+  vi.stubEnv("CLIENT_ID", "client");
+  const t = backend();
+  const requested: Record<string, unknown> = {};
+  for (const provider of ["apple", "google", "github"] as const) {
+    const started = await ok(post(t, "oauth/begin", { provider, redirectTo: `${origin}/sign-in` }));
+    const query = new URL(started.redirect).searchParams;
+    requested[provider] = { scope: query.get("scope"), responseMode: query.get("response_mode") };
+  }
+  // Apple gets no scope parameter at all, and still posts its callback.
+  expect(requested).toEqual({
+    apple: { scope: null, responseMode: "form_post" },
+    google: { scope: "openid", responseMode: null },
+    github: { scope: "user:email", responseMode: null },
+  });
 });

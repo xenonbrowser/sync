@@ -18,7 +18,6 @@ export const isStrongMethod = (method: AuthMethod): boolean => method !== "email
 export type AccountPath =
   | "begin"
   | "finish"
-  | "refresh"
   | "inventory"
   | "logout"
   | "email/begin"
@@ -101,7 +100,6 @@ export function createAccountClient(origin: string | null = accountsOrigin(impor
 export const sessionSchema = z.object({
   accountId: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   token: z.string().min(1),
-  refreshToken: z.string().min(1).optional(),
   expiresAt: z.number(),
   method: z.enum(["passkey", "apple", "google", "github", "email"]).optional(),
   scope: z.literal("manage"),

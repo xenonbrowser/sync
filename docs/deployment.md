@@ -43,9 +43,9 @@ of the web build, tests and repository.
 | `XENON_BACKUP_RETENTION_DAYS` | 35. Set it to at least the provider's backup retention. Deletion fences are kept this long after the change, and an erased account's until its erasure has finished. |
 | `XENON_EMAIL_KEYS` | Unset disables optional email. Comma-separated `version:secret` pairs, newest first, each secret at least 32 random bytes in unpadded base64url. Treat as a credential. |
 | `XENON_RESEND_API_KEY`, `XENON_EMAIL_FROM` | Unset disables optional email. A sending-only Resend key and the verified sender, for example `Xenon Account <account@xenonbrowser.com>`. |
-| `AUTH_APPLE_CLIENT_ID`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID`, `AUTH_APPLE_PRIVATE_KEY` | Unset disables Sign in with Apple. Services ID, Team ID, Key ID and PKCS#8 private key for `https://<deployment>.convex.site/oauth/apple/callback`. |
-| `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` | Unset disables Google sign-in. OAuth 2.0 Web client credentials for `https://<deployment>.convex.site/oauth/google/callback`. |
-| `AUTH_GITHUB_CLIENT_ID`, `AUTH_GITHUB_CLIENT_SECRET` | Unset disables GitHub sign-in. OAuth App credentials for `https://<deployment>.convex.site/oauth/github/callback`. |
+| `AUTH_APPLE_CLIENT_ID`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID`, `AUTH_APPLE_PRIVATE_KEY` | All eight `AUTH_*` variables must be defined; set an unused provider's to an empty string. Empty disables Sign in with Apple. Services ID, Team ID, Key ID and PKCS#8 private key for `https://<deployment>.convex.site/oauth/apple/callback`. |
+| `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET` | All eight `AUTH_*` variables must be defined; set an unused provider's to an empty string. Empty disables Google sign-in. OAuth 2.0 Web client credentials for `https://<deployment>.convex.site/oauth/google/callback`. |
+| `AUTH_GITHUB_CLIENT_ID`, `AUTH_GITHUB_CLIENT_SECRET` | All eight `AUTH_*` variables must be defined; set an unused provider's to an empty string. Empty disables GitHub sign-in. OAuth App credentials for `https://<deployment>.convex.site/oauth/github/callback`. |
 | `XENON_POSTHOG_KEY`, `XENON_POSTHOG_HOST` | Unset disables aggregate reporting. The project API key and HTTPS ingestion origin of a PostHog Cloud project used only for this deployment. Daily totals are still counted and expire after 14 days. See [aggregate reporting](analytics.md). |
 
 #### Optional email
@@ -72,7 +72,7 @@ verifying the callback. New accounts from social sign-in follow
 `XENON_REGISTRATION` and the signup allowance; existing accounts keep signing
 in when registration is closed.
 
-Disabled providers (with missing `AUTH_<PROVIDER>_*` variables) return
+Disabled providers (with empty `AUTH_<PROVIDER>_*` variables) return
 `503 unavailable` before touching the OAuth component. For enabled providers,
 note that `@convex-dev/auth@2.1.0` does not sweep expired OAuth
 `authorizationRequests` (10-minute TTL) or `tickets` (2-minute TTL) rows inside

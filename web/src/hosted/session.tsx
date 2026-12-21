@@ -42,7 +42,6 @@ const FRESH_MS = 270_000;
 export interface Session {
   accountId: string;
   token: string;
-  refreshToken?: string;
   expiresAt: number;
   method: AuthMethod;
   issuedAt: number;
@@ -142,7 +141,6 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       const next: Session = {
         accountId: parsed.accountId,
         token: parsed.token,
-        refreshToken: parsed.refreshToken,
         expiresAt: parsed.expiresAt,
         method: parsed.method ?? fallbackMethod,
         issuedAt: Date.now(),

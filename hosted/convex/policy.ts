@@ -23,7 +23,6 @@ export const routes = [
   "finish",
   "inventory",
   "logout",
-  "refresh",
   "email/begin",
   "email/finish",
   "email/remove",

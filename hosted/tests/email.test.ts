@@ -83,7 +83,6 @@ test("an address verified at signup signs in to the same account on another devi
   expect(other).toEqual({
     accountId: owner.accountId,
     token: expect.any(String),
-    refreshToken: expect.any(String),
     expiresAt: expect.any(Number),
     method: "email",
     scope: "manage",

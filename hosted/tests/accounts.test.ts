@@ -37,7 +37,6 @@ test("registers a discoverable passkey and signs in again", async () => {
   expect(first).toEqual({
     accountId: expect.any(String),
     token: expect.any(String),
-    refreshToken: expect.any(String),
     expiresAt: expect.any(Number),
     method: "passkey",
     scope: "manage",
@@ -102,7 +101,6 @@ test("removing a passkey ends every other session of the account and keeps the c
   expect(await ok(post(t, "passkeys/remove", { accountId, passkeyId: passkeys[1].id }, token))).toEqual({});
   expect((await post(t, "inventory", { accountId }, viaSecond.token)).status).toBe(401);
   expect((await post(t, "delete/begin", { accountId }, viaSecond.token)).status).toBe(401);
-  expect((await post(t, "refresh", { refreshToken: viaSecond.refreshToken })).status).toBe(401);
   expect((await post(t, "inventory", { accountId }, email.token)).status).toBe(401);
   await ok(post(t, "delete/begin", { accountId }, token));
 

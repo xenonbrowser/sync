@@ -85,7 +85,8 @@ const providerConfig = {
     component: components.authApple,
     componentPath: "authApple",
     authorizationEndpoint: "https://appleid.apple.com/auth/authorize",
-    scopes: ["name", "email"] as const,
+    // Apple: no scope. Sign-in reads only the ID token's `sub`.
+    scopes: [] as const,
     callbackMethod: "POST" as const,
     requiredEnv: ["AUTH_APPLE_CLIENT_ID", "AUTH_APPLE_TEAM_ID", "AUTH_APPLE_KEY_ID", "AUTH_APPLE_PRIVATE_KEY"] as const,
     extractId: (payload: { claims?: { sub?: unknown } }) =>
@@ -95,7 +96,7 @@ const providerConfig = {
     component: components.authGoogle,
     componentPath: "authGoogle",
     authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
-    scopes: ["openid", "email", "profile"] as const,
+    scopes: ["openid"] as const,
     callbackMethod: "GET" as const,
     requiredEnv: ["AUTH_GOOGLE_CLIENT_ID", "AUTH_GOOGLE_CLIENT_SECRET"] as const,
     extractId: (payload: { claims?: { sub?: unknown } }) =>
@@ -105,7 +106,8 @@ const providerConfig = {
     component: components.authGithub,
     componentPath: "authGithub",
     authorizationEndpoint: "https://github.com/login/oauth/authorize",
-    scopes: ["read:user", "user:email"] as const,
+    // @convex-dev/auth fetches /user/emails, which needs user:email; /user is public.
+    scopes: ["user:email"] as const,
     callbackMethod: "GET" as const,
     requiredEnv: ["AUTH_GITHUB_CLIENT_ID", "AUTH_GITHUB_CLIENT_SECRET"] as const,
     extractId: (payload: { userInfoResponses?: { user?: { id?: unknown } } }) => {
@@ -159,18 +161,17 @@ export async function endSession(ctx: MutationCtx, sessionId: string) {
 const sessionReply = v.object({
   accountId: v.string(),
   token: v.string(),
-  refreshToken: v.string(),
   expiresAt: v.number(),
   method: authMethod,
   scope: v.literal("manage"),
 });
 type SessionReply = Infer<typeof sessionReply>;
-type TokenBundle = { accessToken: string; refreshToken: string; refreshTokenExpiresAt: number; userId: string };
+type TokenBundle = { accessToken: string; refreshTokenExpiresAt: number; userId: string };
 
 async function recordSessionProof(
   ctx: MutationCtx,
   account: Doc<"accounts">,
-  tokens: { accessToken: string; refreshToken: string; refreshTokenExpiresAt: number },
+  tokens: { accessToken: string; refreshTokenExpiresAt: number },
   method: "passkey" | OAuthProvider | "email",
 ) {
   const provedAt = Math.floor(Date.now() / 1000) * 1000;
@@ -187,7 +188,6 @@ async function recordSessionProof(
   return {
     accountId: account.accountId,
     token: tokens.accessToken,
-    refreshToken: tokens.refreshToken,
     expiresAt,
     method,
     scope: "manage" as const,
@@ -500,7 +500,7 @@ export const beginOauth = internalMutation({
     url.searchParams.set("state", state);
     url.searchParams.set("code_challenge", await sha256Base64Url(codeVerifier));
     url.searchParams.set("code_challenge_method", "S256");
-    url.searchParams.set("scope", cfg.scopes.join(" "));
+    if (cfg.scopes.length) url.searchParams.set("scope", cfg.scopes.join(" "));
     if (cfg.callbackMethod === "POST") url.searchParams.set("response_mode", "form_post");
     return { redirect: url.toString(), state };
   },
@@ -637,38 +637,7 @@ export const openEmailSession = internalMutation({
   },
 });
 
-// --- Session refresh, logout, deletion, and backup-restore revocation ---
-
-export const refreshToken = internalMutation({
-  args: { refreshToken: v.string() },
-  returns: v.union(v.null(), sessionReply),
-  handler: async (ctx, { refreshToken }) => {
-    const rotated = await ctx.runMutation(components.auth.public.refresh, {
-      refreshToken,
-      ...authTtl,
-    });
-    if (rotated.kind !== "rotated") return null;
-    const sessionId = decodeJwtSubject(rotated.tokens.accessToken);
-    const proof = await ctx.db
-      .query("sessionProofs")
-      .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
-      .unique();
-    const accountIdDoc = ctx.db.normalizeId("accounts", rotated.tokens.userId);
-    const account = accountIdDoc ? await ctx.db.get(accountIdDoc) : null;
-    if (!proof || !account || account.deleting || proof.expiresAt <= Date.now()) {
-      await endSession(ctx, sessionId);
-      return null;
-    }
-    return {
-      accountId: account.accountId,
-      token: rotated.tokens.accessToken,
-      refreshToken: rotated.tokens.refreshToken,
-      expiresAt: proof.expiresAt,
-      method: proof.method,
-      scope: "manage" as const,
-    };
-  },
-});
+// --- Logout, deletion, and backup-restore revocation ---
 
 // Ends every session of the account except `keep`, the caller's own when it changes a sign-in method.
 export async function revokeAccountSessions(ctx: MutationCtx, account: Doc<"accounts">, keep?: string) {

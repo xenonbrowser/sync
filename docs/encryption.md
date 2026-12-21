@@ -912,7 +912,12 @@ challenge expires after two minutes.
 
 Standalone social sign-in (Sign in with Apple, Google, and GitHub) uses
 PKCE and server-side code exchange in `@convex-dev/auth`'s isolated
-provider components (`/oauth/{apple,google,github}/callback`). Each
+provider components (`/oauth/{apple,google,github}/callback`). The
+authorization request asks for the account ID only: Google gets the scope
+`openid`, and Apple gets no `scope` parameter (its callback still arrives
+by `response_mode=form_post`). GitHub gets `user:email`, the least the
+component needs to read `/user/emails`, so a GitHub sign-in still returns
+the public profile and email addresses to the service. Each
 provider component persists only `{ providerAccountId, userId }`,
 discarding names, emails, avatars, and OAuth tokens, and never auto-links
 accounts by email. Short-lived callback tickets encrypt their transient
@@ -925,14 +930,28 @@ provider, re-authentication included) ends the email session closest to
 expiry and proceeds, so control of the mailbox alone cannot keep the owner
 out. With eight strong sessions it returns 409 `capacity`, and an email
 sign-in at the limit always does. `@convex-dev/auth` issues ES256 JWT
-access tokens signed by the deployment key (verified via `auth.config.ts`) and SHA-256-hashed
-rotating refresh tokens with fork detection, paired with `sessionProofs`
-for method and 5-minute freshness checks (`passkey`, `apple`, `google`,
-`github` qualify as fresh strong proof; `email` never does). Recheck access
-live against `components.auth.public.getSession` on every use. A bounded
+access tokens signed by the deployment key (verified via `auth.config.ts`),
+paired with `sessionProofs` for method and 5-minute freshness checks
+(`passkey`, `apple`, `google`, `github` qualify as fresh strong proof;
+`email` never does). Only a passkey proof includes user verification. A
+social re-authentication proves that this browser completed a new sign-in
+round trip with the linked provider account in the last five minutes. It
+does not prove that the person entered a credential again, because the
+provider can answer from its existing browser session. The service sends
+Google `prompt=login` as a request the provider may ignore; GitHub and
+Apple document no parameter that forces a new login, and the service does
+not check when the person authenticated at the provider. The session core
+stores a SHA-256-hashed refresh token for each session internally, and no
+client receives one: the account API has no refresh route, so a session
+ends at its 15-minute expiry. Recheck access live against
+`components.auth.public.getSession` on every use. A bounded
 sweep removes expired proofs, ceremonies, and the service-wide minute
-counter. Account deletion revokes all sessions and calls `deleteUser` across
-every mounted auth component. The service retains the aggregate number
+counter. Account deletion revokes all sessions and calls `deleteUser` on the
+passkey component and the three provider components. The session core
+(`auth`) has no user-deletion function in `@convex-dev/auth` 2.1.0, so its
+`createdUserIds` table keeps one row holding the deleted account's internal
+document ID. That ID is random, is not the public account ID, and refers to
+a row that no longer exists. The service retains the aggregate number
 of public enrollments to enforce the deployment allowance. No source address or per-person request
 history is needed. Account access creates a device grant only by claiming
 an empty vault. Every later reader needs a trusted device's approval or a

@@ -123,7 +123,7 @@ named as in [`hosted/convex/schema.ts`](hosted/convex/schema.ts):
 
 | Record | What it holds | Readable by the service | Kept until |
 | --- | --- | --- | --- |
-| `accounts` | A random account ID, usage counters, linked social sign-in provider names (never OAuth profile data or tokens), the encrypted account profile and recovery kit wrap, earlier keys sealed under the current one | Counters, IDs and provider names only | You delete the account |
+| `accounts` | A random account ID, usage counters, linked social sign-in provider names (never OAuth profile data or tokens), the encrypted account profile and recovery kit wrap, earlier keys sealed under the current one | Counters, IDs and provider names only | You delete the account. The sign-in component's `createdUserIds` keeps the account's internal record ID, which is random and not your account ID, and never removes it; after deletion it points to nothing |
 | `sessionProofs` | Session freshness metadata (sign-in method and proof timestamp) paired with `@convex-dev/auth` sessions | Yes | 15 minutes, or sign-out |
 | `passkeyCeremonies` | A hash of a one-time passkey challenge bound to the relying party | Yes | 2 minutes |
 | `emails` | A keyed fingerprint of your verified email address, never the address | Only whether an address matches | You remove email or delete the account |
@@ -147,9 +147,11 @@ contents or device names. It processes an email address when you enter one.
 
 **Optional social sign-in.** If you choose to sign in with Apple, Google or
 GitHub, that provider learns that you signed in to Xenon Account at that
-time. Xenon receives your provider account ID through `@convex-dev/auth`'s
-isolated OAuth components, stores only that ID linked to your random account
-ID, and discards your name, email address, avatar and OAuth tokens. At
+time. Xenon asks Apple and Google for your account ID only. GitHub has no
+narrower permission, so a GitHub sign-in also returns your public profile and
+email addresses. Xenon receives this through `@convex-dev/auth`'s isolated
+OAuth components, stores only the provider account ID linked to your random
+account ID, and discards everything else, including OAuth tokens. At
 `@convex-dev/auth@2.1.0`, expired OAuth authorization-request hashes and
 encrypted one-time ticket rows in those components are not yet swept
 automatically. Social sign-in never receives or unlocks your encrypted data.
@@ -161,7 +163,10 @@ no links. Open and click tracking are off. Removing the address clears the
 account lookup. Resend keeps its own records as described below.
 
 **Deleting your account.** Deletion ends sign-in and device access immediately.
-Background jobs remove account records and encrypted files. Daily production
+Background jobs remove account records and encrypted files. One row is not
+removed: the sign-in component's `createdUserIds` keeps the deleted account's
+internal record ID, which is random, is not your account ID and points to a
+record that no longer exists, so it identifies nothing. Daily production
 backups include File Storage and expire after 7 days. A copy made before
 deletion can contain the encrypted data and readable metadata listed above
 until it expires. Restricted records of deletions and revocations contain

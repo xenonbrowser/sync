@@ -29,7 +29,6 @@ interface Call {
 const session = (token = TOKEN, method?: "passkey" | "apple" | "google" | "github" | "email") => ({
   accountId: ACCOUNT,
   token,
-  refreshToken: "r".repeat(43),
   expiresAt: Date.now() + 15 * 60_000,
   ...(method && { method }),
   scope: "manage",

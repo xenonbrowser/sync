@@ -298,12 +298,6 @@ async function route(ctx: ActionCtx, request: Request, path: string, rp: Relying
   const body = await readBody(request);
   if (!body) return denied();
   if (path === "finish") return finishPasskey(ctx, body, rp);
-  if (path === "refresh") {
-    const { refreshToken, ...rest } = body;
-    if (typeof refreshToken !== "string" || !refreshToken.length || Object.keys(rest).length) return denied();
-    const rotated = await ctx.runMutation(internal.auth.refreshToken, { refreshToken });
-    return rotated ? Response.json(rotated) : denied();
-  }
   // Convex verifies Authorization: Bearer <accessToken> against auth.config.ts
   // (convexAuthProvider()) and populates ctx.auth.getUserIdentity().
   const identity = await ctx.auth.getUserIdentity();
