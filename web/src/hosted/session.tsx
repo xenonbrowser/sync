@@ -11,21 +11,40 @@ import {
   confirmationSchema,
   createAccountClient,
   inventorySchema,
+  isStrongMethod,
+  oauthBeginSchema,
   sessionSchema,
   type AccountClient,
   type AccountPath,
+  type AuthMethod,
+  type Inventory,
+  type OAuthProvider,
 } from "./api";
+import {
+  awaitPopupCode,
+  deliverPopupCallback,
+  oauthBrowser,
+  oauthErrorKey,
+  popupRedirectTo,
+  randomFlowNonce,
+  savePendingSignIn,
+  signInRedirectTo,
+  takeCallbackParams,
+  takePendingSignIn,
+} from "./oauth";
 import { createPasskey, getPasskey } from "./passkey";
 
-// The service treats a passkey session as fresh for five minutes; ask again a
-// little early so a slow request does not straddle the boundary.
+// The service treats a strong session (passkey or social login) as fresh for
+// five minutes; ask again a little early so a slow request does not straddle
+// the boundary.
 const FRESH_MS = 270_000;
 
 export interface Session {
   accountId: string;
   token: string;
+  refreshToken?: string;
   expiresAt: number;
-  method: "passkey" | "email";
+  method: AuthMethod;
   issuedAt: number;
 }
 
@@ -36,6 +55,11 @@ interface HostedSessionState {
   client: AccountClient;
   session: Session | null;
   ended: Ended | null;
+  /** True while redeeming a returning OAuth callback ticket. */
+  oauthBusy: boolean;
+  /** Error from an OAuth redirect return, cleared on the next action. */
+  oauthError: unknown;
+  clearOAuthError: () => void;
   /** Creates an account with a new passkey and signs in. With `withEmail`,
    * the portal asks for the address next. */
   register: (withEmail: boolean) => Promise<void>;
@@ -43,13 +67,19 @@ interface HostedSessionState {
   emailPending: boolean;
   skipEmail: () => void;
   signInWithPasskey: () => Promise<void>;
+  /** Starts a top-level redirect for Apple, Google or GitHub sign-in or sign-up. */
+  signInWithProvider: (provider: OAuthProvider) => Promise<void>;
   /** Sends a sign-in code. Resolves the same way for known and unknown addresses. */
   requestEmailCode: (email: string) => Promise<string>;
   signInWithEmailCode: (challenge: string, code: string) => Promise<void>;
-  /** Runs `path` with a passkey session from the last five minutes, asking for the passkey again if needed. */
+  /** Runs `path` with a strong session from the last five minutes, re-authenticating if needed. */
   sensitive: <T = unknown>(path: AccountPath, body?: Record<string, unknown>) => Promise<T>;
   /** Adds another passkey to this account. */
   addPasskey: () => Promise<void>;
+  /** Connects Apple, Google or GitHub to the signed-in account in a popup. */
+  linkProvider: (provider: OAuthProvider) => Promise<void>;
+  /** Disconnects a linked social provider (refused if it is the sole strong method). */
+  unlinkProvider: (provider: OAuthProvider) => Promise<void>;
   /** Attaching or changing an email: send a code to the address, then prove it. */
   requestAttachCode: (email: string) => Promise<string>;
   attachEmail: (challenge: string, code: string) => Promise<void>;
@@ -65,10 +95,32 @@ export const inventoryKey = (accountId: string | undefined) => ["hosted", "inven
 export function HostedSessionProvider({ children }: { children: ReactNode }) {
   const [client] = useState(createAccountClient);
   const queryClient = useQueryClient();
+  const [initialOAuth] = useState(() => {
+    const callback = takeCallbackParams();
+    if (!callback) return { error: null as unknown, redeem: null, popup: null };
+    if (callback.flow) return { error: null as unknown, redeem: null, popup: callback };
+    const pending = takePendingSignIn();
+    if (callback.error) {
+      return { error: new LocalizedError(oauthErrorKey(callback.error)) as unknown, redeem: null, popup: null };
+    }
+    if (!callback.code || !pending) {
+      return { error: new AccountError("denied", 401) as unknown, redeem: null, popup: null };
+    }
+    return {
+      error: null as unknown,
+      redeem: { provider: pending.provider, code: callback.code, state: pending.state },
+      popup: null,
+    };
+  });
   const [session, setSession] = useState<Session | null>(null);
   const [ended, setEnded] = useState<Ended | null>(null);
   const [emailPending, setEmailPending] = useState(false);
+  const [oauthBusy, setOauthBusy] = useState(() => initialOAuth.redeem !== null);
+  const [oauthError, setOauthError] = useState<unknown>(() => initialOAuth.error);
   const current = useRef<Session | null>(null);
+  const callbackHandled = useRef(false);
+
+  const clearOAuthError = useCallback(() => setOauthError(null), []);
 
   const replace = useCallback(
     (next: Session | null, why: Ended | null = null) => {
@@ -84,10 +136,18 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
   );
 
   const open = useCallback(
-    (reply: unknown, method: Session["method"]) => {
+    (reply: unknown, fallbackMethod: AuthMethod) => {
       const parsed = sessionSchema.parse(reply);
       const previous = current.current;
-      const next = { ...parsed, method, issuedAt: Date.now() };
+      const next: Session = {
+        accountId: parsed.accountId,
+        token: parsed.token,
+        refreshToken: parsed.refreshToken,
+        expiresAt: parsed.expiresAt,
+        method: parsed.method ?? fallbackMethod,
+        issuedAt: Date.now(),
+      };
+      setOauthError(null);
       replace(next);
       // A replacement session for the same account retires the old handle.
       if (previous && previous.token !== next.token)
@@ -96,6 +156,29 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     },
     [client, replace],
   );
+
+  // Complete an in-flight OAuth redirect or popup delivery once on mount.
+  useEffect(() => {
+    if (callbackHandled.current) return;
+    callbackHandled.current = true;
+    if (initialOAuth.popup) {
+      deliverPopupCallback(initialOAuth.popup.flow!, initialOAuth.popup.code, initialOAuth.popup.error);
+      return;
+    }
+    const redeem = initialOAuth.redeem;
+    if (!redeem) return;
+    void client
+      .post("oauth/finish", { provider: redeem.provider, code: redeem.code, state: redeem.state })
+      .then((reply) => {
+        open(reply, redeem.provider);
+      })
+      .catch((err: unknown) => {
+        setOauthError(err);
+      })
+      .finally(() => {
+        setOauthBusy(false);
+      });
+  }, [client, initialOAuth, open]);
 
   // A session ends on the server at expiresAt; end it here at the same moment.
   useEffect(() => {
@@ -109,8 +192,39 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     return client.post("finish", await getPasskey(options));
   }, [client]);
 
+  const runOAuthPopup = useCallback(
+    async (provider: OAuthProvider, reauth: boolean, existingPopup?: Window | null) => {
+      const popup = existingPopup ?? oauthBrowser.openPopup();
+      if (!popup) throw new LocalizedError("hosted.errors.popupBlocked");
+      const flow = randomFlowNonce();
+      let started: { redirect: string; state: string };
+      try {
+        started = oauthBeginSchema.parse(
+          await client.post("oauth/begin", {
+            provider,
+            redirectTo: popupRedirectTo(flow),
+            ...(reauth && { reauth: true }),
+          }),
+        );
+      } catch (err) {
+        try {
+          popup.close();
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+      const codePromise = awaitPopupCode(popup, flow);
+      popup.location.href = started.redirect;
+      const code = await codePromise;
+      return { code, state: started.state };
+    },
+    [client],
+  );
+
   const register = useCallback(
     async (withEmail: boolean) => {
+      setOauthError(null);
       const options = await client.post<Record<string, unknown>>("begin", { purpose: "register" });
       open(await client.post("finish", await createPasskey(options)), "passkey");
       setEmailPending(withEmail);
@@ -121,16 +235,33 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
   const skipEmail = useCallback(() => setEmailPending(false), []);
 
   const signInWithPasskey = useCallback(async () => {
+    setOauthError(null);
     open(await passkeySession(), "passkey");
   }, [open, passkeySession]);
 
+  const signInWithProvider = useCallback(
+    async (provider: OAuthProvider) => {
+      setOauthError(null);
+      const started = oauthBeginSchema.parse(
+        await client.post("oauth/begin", { provider, redirectTo: signInRedirectTo() }),
+      );
+      savePendingSignIn(provider, started.state);
+      oauthBrowser.navigate(started.redirect);
+    },
+    [client],
+  );
+
   const requestEmailCode = useCallback(
-    async (email: string) => challengeSchema.parse(await client.post("email/begin", { email })).challenge,
+    async (email: string) => {
+      setOauthError(null);
+      return challengeSchema.parse(await client.post("email/begin", { email })).challenge;
+    },
     [client],
   );
 
   const signInWithEmailCode = useCallback(
     async (challenge: string, code: string) => {
+      setOauthError(null);
       open(await client.post("email/finish", { challenge, code }), "email");
     },
     [client, open],
@@ -139,7 +270,22 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
   const fresh = useCallback(async () => {
     const now = current.current;
     if (!now) throw new AccountError("denied", 401);
-    if (now.method === "passkey" && Date.now() - now.issuedAt < FRESH_MS) return now;
+    if (isStrongMethod(now.method) && Date.now() - now.issuedAt < FRESH_MS) return now;
+
+    // Standalone social accounts (no passkeys yet) re-authenticate through
+    // their linked provider in a popup so the in-memory session stays intact.
+    const cached = queryClient.getQueryData<Inventory>(inventoryKey(now.accountId));
+    if (cached && cached.passkeys.length === 0 && cached.providers.length > 0) {
+      const provider = cached.providers[0];
+      const { code, state } = await runOAuthPopup(provider, true);
+      const reply = await client.post(
+        "oauth/finish",
+        { provider, code, state, mode: "reauth", accountId: now.accountId },
+        now.token,
+      );
+      return open(reply, provider);
+    }
+
     const reply = sessionSchema.parse(await passkeySession());
     if (reply.accountId !== now.accountId) {
       // A passkey of another account answered: keep the current session.
@@ -147,7 +293,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       throw new LocalizedError("hosted.errors.otherAccount");
     }
     return open(reply, "passkey");
-  }, [client, open, passkeySession]);
+  }, [client, open, passkeySession, queryClient, runOAuthPopup]);
 
   const refresh = useCallback(
     (accountId: string) => queryClient.invalidateQueries({ queryKey: inventoryKey(accountId) }),
@@ -176,6 +322,42 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     await client.post("finish", await createPasskey(options));
     void refresh(proof.accountId);
   }, [client, fresh, refresh]);
+
+  const linkProvider = useCallback(
+    async (provider: OAuthProvider) => {
+      const now = current.current;
+      const alreadyFresh = !!now && isStrongMethod(now.method) && Date.now() - now.issuedAt < FRESH_MS;
+      // Open the popup synchronously within the click gesture when the session
+      // is already fresh so Safari and Chrome popup blockers allow it.
+      const popup = alreadyFresh ? oauthBrowser.openPopup() : null;
+      if (alreadyFresh && !popup) throw new LocalizedError("hosted.errors.popupBlocked");
+      try {
+        const proof = await fresh();
+        const { code, state } = await runOAuthPopup(provider, false, popup);
+        await client.post(
+          "oauth/finish",
+          { provider, code, state, mode: "link", accountId: proof.accountId },
+          proof.token,
+        );
+        void refresh(proof.accountId);
+      } catch (err) {
+        try {
+          popup?.close();
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+    },
+    [client, fresh, refresh, runOAuthPopup],
+  );
+
+  const unlinkProvider = useCallback(
+    async (provider: OAuthProvider) => {
+      await sensitive("oauth/remove", { provider });
+    },
+    [sensitive],
+  );
 
   const requestAttachCode = useCallback(
     async (email: string) => challengeSchema.parse(await sensitive("email/begin", { email })).challenge,
@@ -210,14 +392,20 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       client,
       session,
       ended,
+      oauthBusy,
+      oauthError,
+      clearOAuthError,
       register,
       emailPending,
       skipEmail,
       signInWithPasskey,
+      signInWithProvider,
       requestEmailCode,
       signInWithEmailCode,
       sensitive,
       addPasskey,
+      linkProvider,
+      unlinkProvider,
       requestAttachCode,
       attachEmail,
       erase,
@@ -227,14 +415,20 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       client,
       session,
       ended,
+      oauthBusy,
+      oauthError,
+      clearOAuthError,
       register,
       emailPending,
       skipEmail,
       signInWithPasskey,
+      signInWithProvider,
       requestEmailCode,
       signInWithEmailCode,
       sensitive,
       addPasskey,
+      linkProvider,
+      unlinkProvider,
       requestAttachCode,
       attachEmail,
       erase,

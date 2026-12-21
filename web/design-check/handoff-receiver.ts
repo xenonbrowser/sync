@@ -1,19 +1,59 @@
-// A synthetic installed client for the hosted portal handoff, version 1
-// (docs/protocol.md, "Hosted portal handoff"). UI tests call it directly and
-// the design checks pass it to Playwright's addInitScript, so it must stay
-// self-contained: no imports and no references outside its body.
+// A synthetic installed client for the hosted portal handoff and Vault bridge,
+// version 1 (docs/protocol.md, "Hosted portal handoff"). UI tests call it
+// directly and the design checks pass it to Playwright's addInitScript, so it
+// must stay self-contained: no imports and no references outside its body.
+
+export interface SyntheticVaultState {
+  bookmarks: Array<{ id: string; title: string; url: string; parent: string | null; position: string }>;
+  folders: Array<{ id: string; title: string; parent: string | null; position: string }>;
+  tabs: Array<{
+    id: string;
+    deviceId: string;
+    windowId: string;
+    groupId: string | null;
+    url: string;
+    title: string;
+    pinned: boolean;
+    index: number;
+    active: boolean;
+  }>;
+  windows: Array<{ id: string; deviceId: string; focused: boolean; incognito: boolean }>;
+  tabGroups: Array<{ id: string; deviceId: string; title: string; color: string; collapsed: boolean }>;
+  devices: Array<{ id: string; name: string }>;
+}
 
 export interface ReceiverOptions {
   /** Actions the client offers in its `ready` reply. */
   actions: string[];
   /** How the client answers an `open` request. */
   answer: "opened" | "declined";
+  /** Optional extension-backed Vault bridge simulation. */
+  vault?: {
+    unlock?: "approved" | "declined" | "unconfigured";
+    capabilities?: string[];
+    state?: SyntheticVaultState;
+  };
 }
 
-/** Answers the portal's handoff messages in this window. Returns every
- * message it received, for checking what the portal sent, and `stop`. */
-export function installHandoffReceiver({ actions, answer }: ReceiverOptions) {
+/** Answers the portal's handoff and Vault bridge messages in this window.
+ * Returns every message it received, for checking what the portal sent, and `stop`. */
+export function installHandoffReceiver({ actions, answer, vault }: ReceiverOptions) {
   const received: Record<string, unknown>[] = [];
+  let activeSessionId: string | null = null;
+  let seq = 1;
+  const state: SyntheticVaultState = vault?.state
+    ? JSON.parse(JSON.stringify(vault.state))
+    : {
+        bookmarks: [],
+        folders: [],
+        tabs: [],
+        windows: [],
+        tabGroups: [],
+        devices: [],
+      };
+
+  const snapshot = () => ({ ...JSON.parse(JSON.stringify(state)), loadedAt: Date.now() });
+
   const listen = (event: MessageEvent) => {
     const message = event.data as Record<string, unknown> | null;
     if (
@@ -23,15 +63,108 @@ export function installHandoffReceiver({ actions, answer }: ReceiverOptions) {
       message.v !== 1
     )
       return;
-    if (message.type !== "hello" && message.type !== "open") return;
+    const type = String(message.type ?? "");
+    if (
+      type !== "hello" &&
+      type !== "open" &&
+      type !== "vault.unlock" &&
+      type !== "vault.read" &&
+      type !== "vault.mutate" &&
+      type !== "vault.lock"
+    )
+      return;
     received.push(message);
     const reply = (body: Record<string, unknown>) =>
       window.postMessage(
         { channel: "xenon-account-handoff", v: 1, nonce: message.nonce, ...body },
         window.location.origin,
       );
-    if (message.type === "hello") reply({ type: "ready", actions });
-    else reply({ type: answer, action: message.action });
+
+    if (type === "hello") {
+      reply({ type: "ready", actions });
+      return;
+    }
+    if (type === "open") {
+      reply({ type: answer, action: message.action });
+      return;
+    }
+    if (type === "vault.unlock") {
+      const outcome = vault?.unlock ?? "approved";
+      if (outcome !== "approved") {
+        reply({ type: "vault.denied", reason: outcome });
+        return;
+      }
+      activeSessionId = `synthetic-vault-${seq++}`;
+      reply({
+        type: "vault.unlocked",
+        sessionId: activeSessionId,
+        capabilities: vault?.capabilities ?? ["bookmarks", "tabs", "devices", "edit"],
+        expiresAt: Date.now() + 15 * 60_000,
+      });
+      return;
+    }
+    if (type === "vault.lock") {
+      if (message.sessionId === activeSessionId) activeSessionId = null;
+      reply({ type: "vault.locked" });
+      return;
+    }
+    if (!activeSessionId || message.sessionId !== activeSessionId) {
+      reply({ type: "vault.error", code: "locked" });
+      return;
+    }
+    if (type === "vault.read") {
+      reply({ type: "vault.snapshot", snapshot: snapshot() });
+      return;
+    }
+    if (type === "vault.mutate") {
+      const m = (message.mutation ?? {}) as Record<string, unknown>;
+      if (m.op === "bookmark.create") {
+        state.bookmarks.push({
+          id: `bm-${seq++}`,
+          title: String(m.title ?? ""),
+          url: String(m.url ?? ""),
+          parent: typeof m.parentId === "string" ? m.parentId : null,
+          position: String(state.bookmarks.length).padStart(6, "0"),
+        });
+      } else if (m.op === "bookmark.update") {
+        const bm = state.bookmarks.find((item) => item.id === m.id);
+        if (bm) {
+          bm.title = String(m.title ?? bm.title);
+          bm.url = String(m.url ?? bm.url);
+        }
+      } else if (m.op === "bookmark.delete") {
+        state.bookmarks = state.bookmarks.filter((item) => item.id !== m.id);
+      } else if (m.op === "folder.create") {
+        state.folders.push({
+          id: `folder-${seq++}`,
+          title: String(m.title ?? ""),
+          parent: typeof m.parentId === "string" ? m.parentId : null,
+          position: String(state.folders.length).padStart(6, "0"),
+        });
+      } else if (m.op === "folder.rename") {
+        const folder = state.folders.find((item) => item.id === m.id);
+        if (folder) folder.title = String(m.title ?? folder.title);
+      } else if (m.op === "folder.delete") {
+        const removed = new Set<string>([String(m.id)]);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const f of state.folders) {
+            if (f.parent && removed.has(f.parent) && !removed.has(f.id)) {
+              removed.add(f.id);
+              grew = true;
+            }
+          }
+        }
+        state.folders = state.folders.filter((item) => !removed.has(item.id));
+        state.bookmarks = state.bookmarks.filter((item) => !item.parent || !removed.has(item.parent));
+      } else if (m.op === "device.rename") {
+        const existing = state.devices.find((d) => d.id === m.deviceId);
+        if (existing) existing.name = String(m.name ?? existing.name);
+        else state.devices.push({ id: String(m.deviceId), name: String(m.name ?? "") });
+      }
+      reply({ type: "vault.mutated", snapshot: snapshot() });
+    }
   };
   window.addEventListener("message", listen);
   return { received, stop: () => window.removeEventListener("message", listen) };

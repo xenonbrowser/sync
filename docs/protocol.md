@@ -1626,22 +1626,27 @@ client data. Values use unpadded base64url and expiry uses Unix milliseconds.
 
 | Path | Request | Success (200) |
 | --- | --- | --- |
-| `begin` | Only `purpose`, either `register` or `login` | WebAuthn creation or request options. Registration uses a random user handle. Login has no account hint. |
-| `passkeys/begin` | Only `accountId`, with a passkey session from the last five minutes | WebAuthn creation options for another passkey on this account, with the account ID as user handle. 409 `passkey_limit` at 10 passkeys. |
-| `passkeys/remove` | `accountId` and `passkeyId`, with a passkey session from the last five minutes | Empty object. 409 `last` for the account's only passkey. Another account's passkey is refused with 401. |
-| `finish` | The WebAuthn public-key credential JSON, including client data, and the user handle on login | `accountId`, opaque `token`, `expiresAt`, `scope: "manage"`. Store the token securely. Finishing a `passkeys/begin` ceremony opens no session: it stores the passkey only while the session that began it is still fresh, and returns an empty object. |
-| `inventory` | Only `accountId` and an HTTP `Authorization: Bearer <token>` header | `accountId`, enrolled `devices` count, `enrolled` device IDs in enrollment order, `vault` (`empty`, `ready`, `rotate` after a removal or `erasing` after a reset), `kit` (`none`, `unconfirmed` or `confirmed`), `deviceLimit`, `remainingBytes` under the account limit, `restorePoints` (how many are stored), `remainingPointBytes` under the restore point budget, `email` (whether a verified address is attached), and `passkeys`, each `id` and `createdAt` in creation order. No grant, key, label or credential data. Show each device under a generic alias. This is the web half of a user export. |
+| `begin` | Only `purpose`, either `register` or `login` | WebAuthn creation or request options via `@convex-dev/auth`'s passkey component. Registration uses a random 64-byte user handle. Login has no account hint. |
+| `passkeys/begin` | Only `accountId`, with a fresh strong session (passkey or social login from the last five minutes) | WebAuthn creation options for another passkey on this account. 409 `passkey_limit` at 10 passkeys. |
+| `passkeys/remove` | `accountId` and `passkeyId`, with a fresh strong session | Empty object. 409 `last` if removing it would leave zero strong sign-in methods (passkeys + social providers). Another account's passkey is refused with 401. |
+| `finish` | The WebAuthn public-key credential JSON, including client data | `accountId`, ES256 JWT `token`, rotating `refreshToken`, `expiresAt`, `method`, `scope: "manage"`. Store tokens in memory only. Finishing a `passkeys/begin` ceremony opens no session and returns an empty object. |
+| `oauth/begin` | `provider` (`apple`, `google`, or `github`), `redirectTo` (must match the configured RP origin), and optional `reauth` | `redirect` URL and ephemeral `state` for PKCE authorization against `/oauth/<provider>/callback`. 503 `unavailable` when that provider is not configured. |
+| `oauth/finish` | `provider`, one-time `code` (returned as `convexAuthCode` on `redirectTo`; errors arrive as `convexAuthError`), `state`, optional `mode` (`signIn`, `link`, or `reauth`), and `accountId` with a live session for `link` (fresh) or `reauth` | Sign-in or re-auth returns the `finish` session fields (`method` set to the provider). Linking returns an empty object. 403 `closed` on new signup when registration is off; 409 `conflict` if already linked to another account. |
+| `oauth/remove` | `accountId` and `provider`, with a fresh strong session | Empty object. 409 `last` if removing it would leave zero strong sign-in methods. |
+| `refresh` | Only `refreshToken` | Rotated session fields from `@convex-dev/auth`. Replaying a spent refresh token revokes the session and returns 401. |
+| `inventory` | Only `accountId` and an HTTP `Authorization: Bearer <token>` header | `accountId`, enrolled `devices` count, `enrolled` device IDs in enrollment order, `vault` (`empty`, `ready`, `rotate` after a removal or `erasing` after a reset), `kit` (`none`, `unconfirmed` or `confirmed`), `deviceLimit`, `remainingBytes` under the account limit, `restorePoints` (how many are stored), `remainingPointBytes` under the restore point budget, `email` (whether a verified address is attached), `passkeys` (`id` and `createdAt` in creation order), and `providers` (linked social provider names). No grant, key, label, OAuth profile or credential data. Show each device under a generic alias. This is the web half of a user export. |
 | `logout` | Same as inventory | Empty object. This session is invalid immediately. |
-| `email/begin` | `email` alone to sign in, or `accountId` and `email` with a fresh passkey session to attach or change the address | `challenge` and `expiresAt`. The same reply for known and unknown addresses. Only a known address, or the one being attached, receives a six-digit code. |
-| `email/finish` | `challenge` and `code`, plus `accountId` with the same session when attaching | Sign-in returns the `finish` session fields. Attaching returns an empty object and replaces any previous address. |
-| `email/remove` | Only `accountId` with a fresh passkey session | Empty object. Passkey sign-in is unaffected. |
+| `email/begin` | `email` alone to sign in, or `accountId` and `email` with a fresh strong session to attach or change the address | `challenge` and `expiresAt`. The same reply for known and unknown addresses. Only a known address, or the one being attached, receives a six-digit code. |
+| `email/finish` | `challenge` and `code`, plus `accountId` with the same session when attaching | Sign-in returns the `finish` session fields (`method: "email"`). Attaching returns an empty object and replaces any previous address. |
+| `email/remove` | Only `accountId` with a fresh strong session | Empty object. Other sign-in methods are unaffected. |
 
 An invalid proof, origin, session or request returns 401. Closed signup
 returns 403 at `begin`. The descriptor reports registration disabled when
 the account cap or public allowance is full. Both `begin` and `finish`
 check capacity and return 409 if full. Issued options reserve no slot.
 
-Email is optional and never replaces the passkey. A code expires after 10
+Email is optional and never replaces a strong sign-in method (a passkey or a
+linked social provider). A code expires after 10
 minutes, works once and is consumed after five wrong entries. An address has
 at most three live codes; a fourth request returns 429 whether or not the
 address is known. An account attaching addresses also has at most three
@@ -1649,10 +1654,10 @@ live codes. A wrong, expired, used or unknown code returns the same 401.
 Attaching an address that already belongs to another account returns 409
 after the code is proven. A session opened by an email code can read the
 inventory and sign out but cannot attach, change or remove an address.
-Those need a passkey session issued within the last five minutes. If no code
+Those need a strong session issued within the last five minutes. If no code
 arrives, request another; a delivered code stays valid until it expires.
 Email paths return 503 `unavailable` when the deployment has no lookup keys
-or mail transport. Passkey sign-in is unaffected.
+or mail transport. Passkey and social sign-in are unaffected.
 
 An explicit 429 from `finish` means the request window was exhausted
 **before** challenge consumption. Wait for the next window and retry the
@@ -1676,29 +1681,60 @@ the ledger internally. There is no HTTP read or delete route.
 
 #### Hosted portal handoff
 
-The account portal (`web/src/hosted/`) manages the account but never
-creates keys, pairs a device, recovers or restores content: an installed
-client does that work. The portal asks a client on the same device to open
-the screen for it through `window.postMessage` messages in the portal's own
-window, version 1. Both sides post with the portal's origin as target and
-accept only messages whose origin is the portal's. Each message is an object
-with `channel: "xenon-account-handoff"`, `v: 1`, `type` and `nonce`; a reply
+The account portal (`web/src/hosted/`) manages the account and never
+creates, receives, or holds encryption keys or a recovery kit: an installed
+client does all cryptographic work. The portal communicates with an installed
+client on the same device through `window.postMessage` messages in the
+portal's own window, version 1. Both sides post with the portal's origin as
+target and accept only messages whose origin is the portal's. An installed
+extension pins its content script and background origin check strictly to
+`https://account.xenonbrowser.com`. Each message is an object with
+`channel: "xenon-account-handoff"`, `v: 1`, `type` and `nonce`; a reply
 repeats the request's `nonce`.
 
-| `type`     | From   | Fields                                                                      | Meaning                                |
-| ---------- | ------ | --------------------------------------------------------------------------- | -------------------------------------- |
-| `hello`    | Portal | None                                                                        | Is a client listening?                 |
-| `ready`    | Client | `actions`, the subset of `setup`, `pair`, `recover` and `restore` it offers | A client listens.                      |
-| `open`     | Portal | `action`                                                                    | Open the client's screen for `action`. |
-| `opened`   | Client | `action`                                                                    | The client shows that screen.          |
-| `declined` | Client | `action`                                                                    | The client will not open it.           |
+| `type`           | From   | Fields                                                                             | Meaning                                                                             |
+| ---------------- | ------ | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `hello`          | Portal | None                                                                               | Is a client listening?                                                              |
+| `ready`          | Client | `actions`, the subset of `setup`, `pair`, `recover`, `restore`, and `vault`        | A client listens and advertises supported actions.                                  |
+| `open`           | Portal | `action`                                                                           | Open the client's screen for `action`.                                              |
+| `opened`         | Client | `action`                                                                           | The client shows that screen.                                                       |
+| `declined`       | Client | `action`                                                                           | The client will not open it.                                                        |
+| `vault.unlock`   | Portal | None                                                                               | Request an explicit extension-approved Vault bridge session for this tab.           |
+| `vault.unlocked` | Client | `sessionId`, `capabilities` (`bookmarks`, `tabs`, `devices`, `edit`), `expiresAt`  | User approved in the client's own UI; ephemeral session opened in client memory.    |
+| `vault.denied`   | Client | `reason` (`declined`, `unconfigured`, or `timeout`)                                | Unlock was declined, timed out, or the client has no connected Vault.               |
+| `vault.read`     | Portal | `sessionId`                                                                        | Read current decrypted bookmarks, folders, tabs, windows, groups, and device names. |
+| `vault.snapshot` | Client | `snapshot` (`bookmarks`, `folders`, `tabs`, `windows`, `tabGroups`, `devices`, `loadedAt`) | Decrypted view assembled inside the client (no keys, tokens, history, or incognito).|
+| `vault.mutate`   | Portal | `sessionId`, `mutation`                                                            | Apply one validated edit (`bookmark.*`, `folder.*`, or `device.rename`) in client.  |
+| `vault.mutated`  | Client | `snapshot`                                                                         | Mutation applied and queued for encrypted sync; returns the updated snapshot.       |
+| `vault.lock`     | Portal | `sessionId`                                                                        | Close the ephemeral bridge session immediately.                                     |
+| `vault.locked`   | Client | None                                                                               | Bridge session closed.                                                              |
+| `vault.error`    | Client | `code` (`locked`, `invalid`, `unsupported`, `declined`, or `failed`)               | Session expired/locked, invalid URL/input, unsupported op, declined, or failed.     |
 
-No message carries an account ID, session, key, kit or device data. A client
-signs in with its own passkey ceremony. The portal waits 800 ms for `ready`
-and five seconds for `opened` or `declined`; without a reply, or without the
-action in `ready`, it tells the user that no compatible app answered.
-`opened` means only that the client's screen is showing: the portal shows a
-result only once `inventory` reports it.
+No message carries an account ID, auth token, account key, wrap, or recovery
+kit. A client signs in with its own credentials and performs all encryption
+and decryption inside its own process. For `open`, the portal waits 800 ms for
+`ready` and five seconds for `opened` or `declined`; without a reply, or
+without the action in `ready`, it tells the user that no compatible app
+answered. `opened` means only that the client's screen is showing: the portal
+shows a result only once `inventory` reports it.
+
+For `vault`, only clients enrolled with the hosted service answer `hello` or
+serve the bridge; self-hosted and unconfigured clients stay silent. The portal
+never auto-unlocks on page load. `vault.unlock` MUST open an approval prompt in
+the installed client's own trusted UI (never in the page) and wait for explicit
+user approval bound to that approval window. Approved sessions live only in
+client memory, are bound to the requesting tab and exact portal origin, expire
+after 15 minutes of inactivity or 60 minutes total, and are revoked immediately
+on `vault.lock`, tab close, off-origin navigation, or portal sign-out.
+`vault.read` and `vault.mutate` enforce the device's sync switches
+(`syncBookmarks`, `syncTabs`, `syncTabGroups`) and effective rulesets
+(`excludeFolder`, `includeFolder`, `blockDomain`, `blockPattern`, `blockLocal`):
+disabled collections and excluded or blocked items are omitted and rejected.
+`vault.mutate` accepts only `http:` and `https:` URLs for bookmarks, accepts
+only IDs and parents present in the session's last returned snapshot, and opens
+a dedicated confirmation prompt in the client's own UI before deleting any
+folder that has children. Hosted clients never expose browsing history or
+incognito tabs over the bridge.
 
 #### Hosted vault API
 

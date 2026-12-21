@@ -1,5 +1,5 @@
 import { v, type Infer } from "convex/values";
-import { internal } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { fence, findAccount } from "./access";
 import { revokeDevice, startOver } from "./vault";
@@ -24,7 +24,7 @@ export const ledger = internalQuery({
   },
 });
 
-const sessionTables = ["sessions", "challenges", "emailChallenges", "pairings", "listeners"] as const;
+const sessionTables = ["sessionProofs", "passkeyCeremonies", "emailChallenges", "pairings", "listeners"] as const;
 const page = 256;
 
 // Run on an isolated deployment restored from a backup, with the complete
@@ -61,6 +61,12 @@ export const reconcile = internalMutation({
       await fence(db, "kit", accountId);
     }
     let done = true;
+    const proofs = await db.query("sessionProofs").take(page);
+    if (proofs.length > 0) {
+      await ctx.runMutation(components.auth.public.revokeSessions, {
+        sessionIds: proofs.map((row) => row.sessionId),
+      });
+    }
     for (const table of sessionTables) {
       const rows = await db.query(table).take(page);
       for (const row of rows) await db.delete(row._id);

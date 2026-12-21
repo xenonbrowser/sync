@@ -123,10 +123,9 @@ named as in [`hosted/convex/schema.ts`](hosted/convex/schema.ts):
 
 | Record | What it holds | Readable by the service | Kept until |
 | --- | --- | --- | --- |
-| `accounts` | A random account ID, usage counters, the encrypted account profile and recovery kit wrap, earlier keys sealed under the current one | Counters and IDs only | You delete the account |
-| `passkeys` | Each passkey's credential ID hash, public key and signature counter | Yes, none of it secret | You remove the passkey or delete the account |
-| `challenges` | A hash of a one-time passkey challenge | Yes | 2 minutes |
-| `sessions` | A hash of a sign-in session handle and how it was opened | Yes | 15 minutes, or sign-out |
+| `accounts` | A random account ID, usage counters, linked social sign-in provider names (never OAuth profile data or tokens), the encrypted account profile and recovery kit wrap, earlier keys sealed under the current one | Counters, IDs and provider names only | You delete the account |
+| `sessionProofs` | Session freshness metadata (sign-in method and proof timestamp) paired with `@convex-dev/auth` sessions | Yes | 15 minutes, or sign-out |
+| `passkeyCeremonies` | A hash of a one-time passkey challenge bound to the relying party | Yes | 2 minutes |
 | `emails` | A keyed fingerprint of your verified email address, never the address | Only whether an address matches | You remove email or delete the account |
 | `emailChallenges` | A hash of a one-time email code and the address's fingerprint | Yes | 10 minutes |
 | `devices` | Random device IDs, public keys, key verifiers, the collections each syncs, an encrypted device name | Everything but the name | You remove the device or delete the account. Its access ends 400 days after it joined |
@@ -145,6 +144,15 @@ can see when each of your devices connects and writes, how many changes and
 bytes it sends, which device approved another, and the size and dates of
 restore points. It cannot read bookmark titles, web addresses, history, tab
 contents or device names. It processes an email address when you enter one.
+
+**Optional social sign-in.** If you choose to sign in with Apple, Google or
+GitHub, that provider learns that you signed in to Xenon Account at that
+time. Xenon receives your provider account ID through `@convex-dev/auth`'s
+isolated OAuth components, stores only that ID linked to your random account
+ID, and discards your name, email address, avatar and OAuth tokens. At
+`@convex-dev/auth@2.1.0`, expired OAuth authorization-request hashes and
+encrypted one-time ticket rows in those components are not yet swept
+automatically. Social sign-in never receives or unlocks your encrypted data.
 
 **Optional email.** When you request a code, the service uses the address
 you enter and keeps a keyed fingerprint to recognize it on later requests.

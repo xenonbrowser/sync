@@ -241,7 +241,7 @@ function opKey(lamportTimestamp: number, deviceId: string, operationId: string, 
 /** The folder rules as the browser's tree sees them: the rules' objectIds
  * resolved to this browser's node ids. A folder that isn't here (not
  * materialized yet) can't be matched, and nothing under it exists to match. */
-interface LocalRules {
+export interface LocalRules {
   rules: EffectiveRules;
   active: boolean;
   /** Any `includeFolder` rule exists. */
@@ -258,9 +258,9 @@ const INACTIVE_LOCAL_RULES: LocalRules = {
   included: new Set(),
 };
 
-async function localRules(): Promise<LocalRules> {
-  const rules = await getEffectiveRules();
-  if (!hasFolderRules(rules)) return INACTIVE_LOCAL_RULES;
+export async function localRules(preloadedRules?: EffectiveRules): Promise<LocalRules> {
+  const rules = preloadedRules ?? (await getEffectiveRules());
+  if (!hasFolderRules(rules)) return rules === NO_RULES ? INACTIVE_LOCAL_RULES : { ...INACTIVE_LOCAL_RULES, rules };
   const resolved = await chromiumIdsFor([...rules.excludedFolders, ...rules.includedFolders]);
   const pick = (ids: ReadonlySet<string>) =>
     new Set([...ids].map((id) => resolved.get(id)).filter((id): id is string => !!id));
@@ -275,7 +275,7 @@ async function localRules(): Promise<LocalRules> {
 
 /** Whether a node is left out, given the browser ids from the node itself up
  * to the root. Exclude wins over include. */
-function chainExcluded(lr: LocalRules, chain: readonly string[]): boolean {
+export function chainExcluded(lr: LocalRules, chain: readonly string[]): boolean {
   if (!lr.active) return false;
   if (chain.some((id) => lr.excluded.has(id))) return true;
   return lr.includeMode && !chain.some((id) => lr.included.has(id));
@@ -283,9 +283,9 @@ function chainExcluded(lr: LocalRules, chain: readonly string[]): boolean {
 
 /** Browser ids from `id` up to the root, cached for one flush. A node that
  * can't be read (already removed) ends the chain at itself. */
-type ChainReader = (id: string) => Promise<readonly string[]>;
+export type ChainReader = (id: string) => Promise<readonly string[]>;
 
-function createChainReader(nodeCache?: ReadonlyMap<string, chrome.bookmarks.BookmarkTreeNode>): ChainReader {
+export function createChainReader(nodeCache?: ReadonlyMap<string, chrome.bookmarks.BookmarkTreeNode>): ChainReader {
   const cache = new Map<string, readonly string[]>();
   return async (id: string) => {
     const pending: string[] = [];

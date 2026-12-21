@@ -2,13 +2,16 @@ import { fenceTable } from "../fences";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-// "add" enrolls another passkey on an existing account from a fresh passkey session.
+// "add" enrolls another passkey on an existing account from a fresh strong session.
 export const purpose = v.union(v.literal("register"), v.literal("login"), v.literal("add"));
-export const credential = {
-  credentialHash: v.string(),
-  publicKey: v.bytes(),
-  counter: v.number(),
-};
+export const oauthProvider = v.union(v.literal("apple"), v.literal("google"), v.literal("github"));
+export const authMethod = v.union(
+  v.literal("passkey"),
+  v.literal("apple"),
+  v.literal("google"),
+  v.literal("github"),
+  v.literal("email"),
+);
 const expiry = { expiresAt: v.number() };
 const account = { accountId: v.string() };
 export const lookup = { keyVersion: v.number(), fingerprint: v.string() };
@@ -130,6 +133,8 @@ export default defineSchema({
     // Earlier roots, sealed under the current one by the rotating client.
     keyring: v.optional(v.string()),
     profile: v.optional(labelled),
+    // Connected social sign-in providers (provider names only, never PII or tokens).
+    providers: v.optional(v.array(oauthProvider)),
     // A revocation blocks new writes until a fresh root replaces the one the removed device held.
     rotate: v.optional(v.boolean()),
     reset: v.optional(v.object({ digest: v.string(), ...expiry, purpose: v.optional(v.literal("delete")) })),
@@ -158,31 +163,30 @@ export default defineSchema({
     .index("by_request", ["requestId"])
     .index("by_account", ["accountId", "expiresAt"])
     .index("by_expiry", ["expiresAt"]),
-  passkeys: defineTable({ ...account, ...credential })
-    .index("by_hash", ["credentialHash"])
-    .index("by_account", ["accountId"]),
-  challenges: defineTable({
+  // Per-session authentication method and freshness metadata for @convex-dev/auth sessions.
+  // A session opened by an email code carries method "email" and never counts as fresh proof.
+  sessionProofs: defineTable({
+    ...account,
+    sessionId: v.string(),
+    method: authMethod,
+    provedAt: v.number(),
+    ...expiry,
+  })
+    .index("by_session", ["sessionId"])
+    .index("by_account", ["accountId", "expiresAt"])
+    .index("by_expiry", ["expiresAt"]),
+  // Binds passkey registration / add ceremonies to rpId, 2-minute expiry, and (for add) the requesting session.
+  passkeyCeremonies: defineTable({
     digest: v.string(),
     purpose,
     rpId: v.string(),
     accountId: v.optional(v.string()),
-    // The digest of the fresh session that asked to add a passkey.
-    session: v.optional(v.string()),
+    sessionId: v.optional(v.string()),
     ...expiry,
   })
     .index("by_digest", ["digest"])
+    .index("by_account", ["accountId"])
     .index("by_expiry", ["expiresAt"]),
-  // A session opened by an email code carries method "email" and never counts as fresh proof.
-  sessions: defineTable({
-    ...account,
-    digest: v.string(),
-    scope: v.literal("manage"),
-    method: v.optional(v.literal("email")),
-    ...expiry,
-  })
-    .index("by_digest", ["digest"])
-    .index("by_expiry", ["expiresAt"])
-    .index("by_account_expiry", ["accountId", "expiresAt"]),
   // Only keyed fingerprints of verified addresses, one per configured key version.
   // A row exists only after proof of the address.
   emails: defineTable({ ...account, ...lookup })

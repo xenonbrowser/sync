@@ -557,16 +557,26 @@ points and wrapped keys remain opaque during storage, backup and restore.
 
 ---
 
-## 8. Limit: the Web Dashboard
+## 8. Limit: the Web Dashboard and Hosted Portal Bridge
 
-The dashboard's code is served by your server. If that server is hacked,
+The self-hosted dashboard's code is served by your server. If that server is hacked,
 the attacker can change the login page to steal the password you type, and
-with it decrypt your data. The Vault page also holds the account key and your
+with it decrypt your data. Its Vault page also holds the account key and your
 decrypted bookmarks, history and tabs in the page's memory while it is
 unlocked, so the same attacker could read them without the password. The extension doesn't have this problem: its
 code comes from the extension install, not the server.
 
-Only use the dashboard on a server you trust.
+Only use the self-hosted dashboard on a server you trust.
+
+The hosted account portal (`account.xenonbrowser.com`) bundles no key or
+decryption code. When a user explicitly unlocks the portal's Vault through an
+installed Xenon client (`xenon-account-handoff` `vault.*`), the account key
+and recovery kit remain strictly inside the installed client: the client prompts
+for consent in its own UI, decrypts and re-encrypts locally, and shares only
+the current tab's approved snapshot and validated edits over an ephemeral
+tab-bound bridge session. A compromised portal page therefore cannot extract
+the account key or recovery kit, and users who do not approve an unlock session
+expose zero decrypted data to the page.
 
 ---
 
@@ -861,22 +871,40 @@ mail processor receives an unwrapped content key.
 
 #### Hosted account implementation
 
-The service uses 32 independent random bytes for each account handle,
-challenge and management token. It requests a discoverable ES256 passkey,
-user verification and no attestation. The account website and the associated
+Account authentication is built on `@convex-dev/auth` v2 components
+(`auth`, `authPasskey`, `authApple`, `authGoogle`, `authGithub`) mounted in
+`hosted/convex/convex.config.ts`. E2E content keys (`AK`), device grants,
+pairing, recovery kits, and encrypted records remain completely outside
+`@convex-dev/auth` and never touch any auth component or social provider.
+
+The service uses 32 independent random bytes for each account handle and
+challenge. Passkey registration requests a discoverable ES256 passkey, user
+verification, and `"none"` attestation, verified by `authPasskey` plus an
+explicit P-256 curve point check. The account website and the associated
 Apple app share one relying party and its exact HTTPS origin. The
-[account API](protocol.md#hosted-account-api) consumes the challenge once
-in a transaction before verification and rechecks expiry at commit. A
-challenge expires after two minutes. The service stores SHA-256 digests
-of the encoded challenge and credential ID, the validated public key and
-signature counter. It checks the signed assertion, handle, origin, relying
-party, user presence, verification and counter on repeat login.
+[account API](protocol.md#hosted-account-api) consumes passkey ceremonies
+once in a transaction before verification and rechecks expiry at commit. A
+challenge expires after two minutes.
+
+Standalone social sign-in (Sign in with Apple, Google, and GitHub) uses
+PKCE and server-side code exchange in `@convex-dev/auth`'s isolated
+provider components (`/oauth/{apple,google,github}/callback`). Each
+provider component persists only `{ providerAccountId, userId }`,
+discarding names, emails, avatars, and OAuth tokens, and never auto-links
+accounts by email. Short-lived callback tickets encrypt their transient
+provider payload with AES-256-GCM under a key derived from the unstored
+ticket code.
 
 Up to eight active management sessions per account expire independently
-after 15 minutes. Store only SHA-256 of the UTF-8 string
-`accountId:token` with scope, account binding and expiry. Recheck access
-on every use. A bounded sweep removes expired sessions, challenges and
-the service-wide minute counter. The service retains the aggregate number
+after 15 minutes. `@convex-dev/auth` issues ES256 JWT access tokens signed
+by the deployment key (verified via `auth.config.ts`) and SHA-256-hashed
+rotating refresh tokens with fork detection, paired with `sessionProofs`
+for method and 5-minute freshness checks (`passkey`, `apple`, `google`,
+`github` qualify as fresh strong proof; `email` never does). Recheck access
+live against `components.auth.public.getSession` on every use. A bounded
+sweep removes expired proofs, ceremonies, and the service-wide minute
+counter. Account deletion revokes all sessions and calls `deleteUser` across
+every mounted auth component. The service retains the aggregate number
 of public enrollments to enforce the deployment allowance. No source address or per-person request
 history is needed. Account access creates a device grant only by claiming
 an empty vault. Every later reader needs a trusted device's approval or a

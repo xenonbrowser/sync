@@ -1,31 +1,29 @@
 import { httpRouter } from "convex/server";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
-  generateAuthenticationOptions,
-  generateRegistrationOptions,
-  verifyAuthenticationResponse,
-  verifyRegistrationResponse,
-  type AuthenticationResponseJSON,
-  type RegistrationResponseJSON,
-} from "@simplewebauthn/server";
-import {
+  convertCOSEtoPKCS,
   decodeAttestationObject,
   decodeClientDataJSON,
   isoBase64URL,
   isoCBOR,
-  convertCOSEtoPKCS,
+  parseAuthenticatorData,
 } from "@simplewebauthn/server/helpers";
 import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
-import { challengeMs, digest, random, relyingParty, routes, sessionDigest, vaultPaths } from "./policy";
 import { emailRoute } from "./email";
 import { requestNames, tallyFrom } from "./metrics";
+import { challengeMs, isOAuthProvider, relyingParty, routes, vaultPaths } from "./policy";
 import { vaultRoute } from "./vault";
 
 const http = httpRouter();
-const algorithms = [-7]; // ES256
 const base = "/api/xenon/v1/accounts/";
 const id = /^[a-zA-Z0-9_-]{43}$/;
 const denied = () => Response.json({ error: "denied" }, { status: 401 });
+
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 async function readBody(request: Request) {
   const reader = request.body?.getReader();
@@ -47,46 +45,18 @@ async function readBody(request: Request) {
   return body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
 }
 
-// An added passkey reuses the account ID as its user handle, so discoverable
-// sign-in with either passkey reaches the same account.
-async function begin(
-  ctx: ActionCtx,
-  purpose: "register" | "login" | "add",
-  rpID: string,
-  add?: { accountId: string; session: string },
-) {
-  const accountId = purpose === "register" ? random() : add?.accountId;
-  const challenge = random();
-  const result = await ctx.runMutation(internal.accounts.begin, {
-    purpose,
-    digest: await digest(challenge),
-    accountId,
-    rpId: rpID,
-    session: add?.session,
-  });
-  if (result === "denied") return denied();
-  if (result !== "issued") return Response.json({ error: result }, { status: result === "closed" ? 403 : 409 });
-  const options = { rpID, timeout: challengeMs, challenge: isoBase64URL.toBuffer(challenge) };
-  return Response.json(
-    accountId
-      ? await generateRegistrationOptions({
-          ...options,
-          rpName: "Xenon Sync",
-          userID: isoBase64URL.toBuffer(accountId),
-          userName: accountId,
-          userDisplayName: "Xenon Account",
-          attestationType: "none",
-          supportedAlgorithmIDs: algorithms,
-          authenticatorSelection: { residentKey: "required", userVerification: "required" },
-        })
-      : await generateAuthenticationOptions({ ...options, userVerification: "required" }),
-  );
-}
+type RelyingParty = NonNullable<ReturnType<typeof relyingParty>>;
 
-// With "none" attestation no signature covers the new key. Validate the
-// ES256 point now and retain only the five public COSE parameters.
-async function enrollmentKey(bytes: Uint8Array<ArrayBuffer>) {
-  const key = isoCBOR.decodeFirst<Map<number, number | Uint8Array<ArrayBuffer>>>(bytes);
+// Strict ES256 P-256 point check with "none" attestation before calling the component.
+async function validateRegistrationKey(registration: RegistrationResponseJSON): Promise<boolean> {
+  if (registration.clientExtensionResults?.credProps?.rk === false) return false;
+  const attestation = decodeAttestationObject(isoBase64URL.toBuffer(registration.response.attestationObject));
+  if (attestation.get("fmt") !== "none") return false;
+  const authData = parseAuthenticatorData(attestation.get("authData"));
+  if (!authData.credentialPublicKey) return false;
+  const key = isoCBOR.decodeFirst<Map<number, number | Uint8Array<ArrayBuffer>>>(
+    Uint8Array.from(authData.credentialPublicKey),
+  );
   const x = key.get(-2),
     y = key.get(-3);
   if (
@@ -99,24 +69,56 @@ async function enrollmentKey(bytes: Uint8Array<ArrayBuffer>) {
     !(y instanceof Uint8Array) ||
     y.length !== 32
   ) {
-    throw new Error("Invalid public key");
+    return false;
   }
   const encoded = isoCBOR.encode(key);
   await crypto.subtle.importKey("raw", convertCOSEtoPKCS(encoded), { name: "ECDSA", namedCurve: "P-256" }, false, [
     "verify",
   ]);
-  return Uint8Array.from(encoded).buffer;
+  return true;
 }
 
-type RelyingParty = NonNullable<ReturnType<typeof relyingParty>>;
-
-// Only digests and verified credential fields cross the HTTP action boundary.
-async function finish(
+async function beginPasskey(
   ctx: ActionCtx,
-  response: RegistrationResponseJSON | AuthenticationResponseJSON,
+  purpose: "register" | "login" | "add",
   rp: RelyingParty,
+  add?: { accountId: string; sessionId: string },
 ) {
-  const { id: rawId } = response;
+  const result = await ctx.runMutation(internal.auth.beginPasskey, {
+    purpose,
+    rpId: rp.id,
+    ...(add && { accountId: add.accountId, sessionId: add.sessionId }),
+  });
+  if (result === "denied") return denied();
+  if (typeof result === "string") return Response.json({ error: result }, { status: result === "closed" ? 403 : 409 });
+  if (purpose === "login") {
+    return Response.json({
+      challenge: result.challenge,
+      timeout: challengeMs,
+      rpId: rp.id,
+      allowCredentials: [],
+      userVerification: "required",
+    });
+  }
+  return Response.json({
+    challenge: result.challenge,
+    rp: { name: "Xenon Sync", id: rp.id },
+    user: { id: result.userHandle!, name: "Xenon Account", displayName: "Xenon Account" },
+    pubKeyCredParams: [{ alg: -7, type: "public-key" }],
+    timeout: challengeMs,
+    attestation: "none",
+    excludeCredentials: (result.excludeCredentials ?? []).map((cred) => ({
+      id: cred.id,
+      type: "public-key",
+      ...(cred.transports && { transports: cred.transports }),
+    })),
+    authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+    extensions: { credProps: true },
+  });
+}
+
+async function finishPasskey(ctx: ActionCtx, body: Record<string, unknown>, rp: RelyingParty) {
+  const rawId = body.id;
   if (
     typeof rawId !== "string" ||
     !rawId.length ||
@@ -124,67 +126,161 @@ async function finish(
     isoBase64URL.fromBuffer(isoBase64URL.toBuffer(rawId)) !== rawId
   )
     return denied();
-  const { challenge } = decodeClientDataJSON(response.response.clientDataJSON);
-  if (typeof challenge !== "string" || !id.test(challenge)) return denied();
-  const credentialHash = await digest(rawId);
-  const pending = await ctx.runMutation(internal.accounts.consume, {
-    digest: await digest(challenge),
-    credentialHash,
-    rpId: rp.id,
-  });
-  if (!pending) return denied();
-  const { accountId, purpose, expiresAt, key, session } = pending;
-  const expected = {
-    expectedChallenge: challenge,
-    expectedOrigin: rp.origin,
-    expectedRPID: rp.id,
-    requireUserVerification: true,
-  };
-  let publicKey: ArrayBuffer;
-  let counter: number;
-  if (purpose !== "login") {
-    const registration = response as RegistrationResponseJSON;
-    if (registration.clientExtensionResults?.credProps?.rk === false) return denied();
-    const attestation = decodeAttestationObject(isoBase64URL.toBuffer(registration.response.attestationObject));
-    if (attestation.get("fmt") !== "none") return denied();
-    const result = await verifyRegistrationResponse({
-      ...expected,
-      response: registration,
-      supportedAlgorithmIDs: algorithms,
+  const responseObj = body.response as Record<string, unknown> | undefined;
+  if (!responseObj || typeof responseObj.clientDataJSON !== "string") return denied();
+  const { challenge, type } = decodeClientDataJSON(responseObj.clientDataJSON);
+  if (typeof challenge !== "string" || !challenge.length) return denied();
+  const challengeDigest = await sha256Hex(challenge);
+
+  if (type === "webauthn.create") {
+    const registration = body as unknown as RegistrationResponseJSON;
+    if (!(await validateRegistrationKey(registration).catch(() => false))) return denied();
+    const result = await ctx.runMutation(internal.auth.finishPasskeyCreate, {
+      challengeDigest,
+      rpId: rp.id,
+      expectedOrigin: rp.origin,
+      response: {
+        id: registration.id,
+        rawId: typeof registration.rawId === "string" ? registration.rawId : registration.id,
+        type: "public-key",
+        clientExtensionResults: {},
+        response: {
+          attestationObject: registration.response.attestationObject,
+          clientDataJSON: registration.response.clientDataJSON,
+          ...(Array.isArray(registration.response.transports) && { transports: registration.response.transports }),
+        },
+      },
     });
-    if (!result.verified || result.registrationInfo.credential.id !== rawId) return denied();
-    const verified = result.registrationInfo.credential;
-    publicKey = await enrollmentKey(verified.publicKey);
-    counter = verified.counter;
-  } else {
-    const assertion = response as AuthenticationResponseJSON;
-    if (!key || assertion.response.userHandle !== accountId) return denied();
-    publicKey = key.publicKey;
-    const result = await verifyAuthenticationResponse({
-      ...expected,
-      response: assertion,
-      credential: { id: rawId, publicKey: new Uint8Array(publicKey), counter: key.counter },
-    });
-    if (!result.verified) return denied();
-    counter = result.authenticationInfo.newCounter;
+    if (result === "denied") return denied();
+    if (result === "capacity" || result === "passkey_limit") return Response.json({ error: result }, { status: 409 });
+    if (result === "added") return Response.json({});
+    return Response.json(result);
   }
-  const token = random();
-  const expiry = await ctx.runMutation(internal.accounts.complete, {
-    purpose,
-    accountId,
-    expiresAt,
-    rpId: rp.id,
-    credentialHash,
-    publicKey,
-    counter,
-    digest: await sessionDigest(accountId, token),
-    session,
-  });
-  if (expiry === "capacity" || expiry === "passkey_limit") return Response.json({ error: expiry }, { status: 409 });
-  if (expiry === "denied") return denied();
-  // Adding a passkey opens no session: the one that asked stays in use.
-  if (expiry === "added") return Response.json({});
-  return Response.json({ accountId, token, scope: "manage", expiresAt: expiry });
+
+  if (type === "webauthn.get") {
+    const assertion = body as unknown as AuthenticationResponseJSON;
+    const result = await ctx.runMutation(internal.auth.finishPasskeyLogin, {
+      challengeDigest,
+      rpId: rp.id,
+      expectedOrigin: rp.origin,
+      response: {
+        id: assertion.id,
+        rawId: typeof assertion.rawId === "string" ? assertion.rawId : assertion.id,
+        type: "public-key",
+        clientExtensionResults: {},
+        response: {
+          authenticatorData: assertion.response.authenticatorData,
+          clientDataJSON: assertion.response.clientDataJSON,
+          signature: assertion.response.signature,
+          ...(typeof assertion.response.userHandle === "string" && { userHandle: assertion.response.userHandle }),
+        },
+      },
+    });
+    if (result === "denied") return denied();
+    if (result === "capacity") return Response.json({ error: result }, { status: 409 });
+    return Response.json(result);
+  }
+
+  return denied();
+}
+
+async function oauthRoute(
+  ctx: ActionCtx,
+  path: string,
+  body: Record<string, unknown>,
+  rp: RelyingParty,
+  sessionId?: string,
+) {
+  const { provider, redirectTo, reauth, code, state, mode, accountId, ...rest } = body;
+  if (Object.keys(rest).length || !isOAuthProvider(provider)) return null;
+
+  if (path === "oauth/begin") {
+    if (
+      typeof redirectTo !== "string" ||
+      (reauth !== undefined && typeof reauth !== "boolean") ||
+      code !== undefined ||
+      state !== undefined ||
+      mode !== undefined ||
+      accountId !== undefined
+    )
+      return null;
+    const result = await ctx.runMutation(internal.auth.beginOauth, {
+      provider,
+      redirectTo,
+      rpOrigin: rp.origin,
+      ...(reauth && { reauth: true }),
+    });
+    if (result === "denied") return null;
+    if (result === "unavailable") return Response.json({ error: "unavailable" }, { status: 503 });
+    return Response.json(result);
+  }
+
+  if (path === "oauth/finish") {
+    if (
+      typeof code !== "string" ||
+      typeof state !== "string" ||
+      !code.length ||
+      !state.length ||
+      redirectTo !== undefined ||
+      reauth !== undefined ||
+      (mode !== undefined && mode !== "signIn" && mode !== "link" && mode !== "reauth")
+    )
+      return null;
+    if (mode === "link" || mode === "reauth") {
+      if (!sessionId || typeof accountId !== "string" || !id.test(accountId)) return null;
+    } else if (accountId !== undefined) {
+      return null;
+    }
+    const result = await ctx.runMutation(internal.auth.finishOauth, {
+      provider,
+      code,
+      state,
+      ...(mode && { mode }),
+      ...(sessionId && { sessionId }),
+      ...(typeof accountId === "string" && { accountId }),
+    });
+    if (result === "denied") return null;
+    if (result === "closed") return Response.json({ error: "closed" }, { status: 403 });
+    if (result === "capacity" || result === "conflict") return Response.json({ error: result }, { status: 409 });
+    if (result === "linked") return Response.json({});
+    return Response.json(result);
+  }
+
+  if (path === "oauth/remove") {
+    if (
+      !sessionId ||
+      typeof accountId !== "string" ||
+      !id.test(accountId) ||
+      redirectTo !== undefined ||
+      reauth !== undefined ||
+      code !== undefined ||
+      state !== undefined ||
+      mode !== undefined
+    )
+      return null;
+    const result = await ctx.runMutation(internal.auth.removeOauth, { sessionId, accountId, provider });
+    if (result === "last") return Response.json({ error: "last" }, { status: 409 });
+    return result === "removed" ? Response.json({}) : null;
+  }
+
+  return null;
+}
+
+async function passkeyRoute(
+  ctx: ActionCtx,
+  path: string,
+  body: Record<string, unknown>,
+  sessionId: string | undefined,
+  rp: RelyingParty,
+) {
+  const { accountId, passkeyId, ...rest } = body;
+  if (!sessionId || typeof accountId !== "string" || !id.test(accountId) || Object.keys(rest).length) return null;
+  if (path === "passkeys/begin")
+    return passkeyId === undefined ? beginPasskey(ctx, "add", rp, { accountId, sessionId }) : null;
+  if (typeof passkeyId !== "string" || passkeyId.length > 64) return null;
+  const result = await ctx.runMutation(internal.auth.removePasskey, { sessionId, accountId, passkeyId });
+  if (result === "last") return Response.json({ error: "last" }, { status: 409 });
+  return result === "removed" ? Response.json({}) : null;
 }
 
 // Admission counts each window it fills itself. Every admitted request
@@ -201,40 +297,31 @@ async function handle(ctx: ActionCtx, request: Request, path: string, rp: Relyin
 async function route(ctx: ActionCtx, request: Request, path: string, rp: RelyingParty) {
   const body = await readBody(request);
   if (!body) return denied();
-  if (path === "finish")
-    return finish(ctx, body as unknown as RegistrationResponseJSON | AuthenticationResponseJSON, rp);
-  const token = request.headers.get("Authorization")?.match(/^Bearer +([a-zA-Z0-9_-]{43})$/i)?.[1];
-  if (path.startsWith("email/")) return (await emailRoute(ctx, path, body, token)) ?? denied();
-  if (vaultPaths.includes(path)) return (await vaultRoute(ctx, path, body, token)) ?? denied();
-  if (path.startsWith("passkeys/")) return (await passkeyRoute(ctx, path, body, token, rp)) ?? denied();
+  if (path === "finish") return finishPasskey(ctx, body, rp);
+  if (path === "refresh") {
+    const { refreshToken, ...rest } = body;
+    if (typeof refreshToken !== "string" || !refreshToken.length || Object.keys(rest).length) return denied();
+    const rotated = await ctx.runMutation(internal.auth.refreshToken, { refreshToken });
+    return rotated ? Response.json(rotated) : denied();
+  }
+  // Convex verifies Authorization: Bearer <accessToken> against auth.config.ts
+  // (convexAuthProvider()) and populates ctx.auth.getUserIdentity().
+  const identity = await ctx.auth.getUserIdentity();
+  const sessionId = identity?.subject;
+  if (path.startsWith("email/")) return (await emailRoute(ctx, path, body, sessionId)) ?? denied();
+  if (path.startsWith("oauth/")) return (await oauthRoute(ctx, path, body, rp, sessionId)) ?? denied();
+  if (vaultPaths.includes(path)) return (await vaultRoute(ctx, path, body, sessionId)) ?? denied();
+  if (path.startsWith("passkeys/")) return (await passkeyRoute(ctx, path, body, sessionId, rp)) ?? denied();
   if (Object.keys(body).length !== 1) return denied();
   if (path === "begin")
-    return body.purpose === "register" || body.purpose === "login" ? begin(ctx, body.purpose, rp.id) : denied();
-  if (!token || typeof body.accountId !== "string" || !id.test(body.accountId)) return denied();
+    return body.purpose === "register" || body.purpose === "login" ? beginPasskey(ctx, body.purpose, rp) : denied();
+  if (!sessionId || typeof body.accountId !== "string" || !id.test(body.accountId)) return denied();
   const result = await ctx.runMutation(internal.accounts.manage, {
-    digest: await sessionDigest(body.accountId, token),
+    sessionId,
+    accountId: body.accountId,
     logout: path === "logout",
   });
   return result ? Response.json(result) : denied();
-}
-
-// Passkey management for a fresh passkey session. Returns null for a refused request.
-async function passkeyRoute(
-  ctx: ActionCtx,
-  path: string,
-  body: Record<string, unknown>,
-  token: string | undefined,
-  rp: RelyingParty,
-) {
-  const { accountId, passkeyId, ...rest } = body;
-  if (!token || typeof accountId !== "string" || !id.test(accountId) || Object.keys(rest).length) return null;
-  const session = await sessionDigest(accountId, token);
-  if (path === "passkeys/begin")
-    return passkeyId === undefined ? begin(ctx, "add", rp.id, { accountId, session }) : null;
-  if (typeof passkeyId !== "string" || passkeyId.length > 64) return null;
-  const result = await ctx.runMutation(internal.accounts.removePasskey, { session, passkeyId });
-  if (result === "last") return Response.json({ error: "last" }, { status: 409 });
-  return result === "removed" ? Response.json({}) : null;
 }
 
 for (const path of routes) {

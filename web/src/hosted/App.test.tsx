@@ -5,6 +5,7 @@ import "@/i18n";
 import { installHandoffReceiver } from "../../design-check/handoff-receiver";
 import type { Inventory } from "./api";
 import HostedApp from "./App";
+import { oauthBrowser } from "./oauth";
 
 // The portal runs against a fake account service at the HTTP boundary: every
 // request goes through the real client, so URLs, headers and bodies are what a
@@ -25,10 +26,12 @@ interface Call {
   authorization: string | null;
 }
 
-const session = (token = TOKEN) => ({
+const session = (token = TOKEN, method?: "passkey" | "apple" | "google" | "github" | "email") => ({
   accountId: ACCOUNT,
   token,
+  refreshToken: "r".repeat(43),
   expiresAt: Date.now() + 15 * 60_000,
+  ...(method && { method }),
   scope: "manage",
 });
 const inventory = (over: Partial<Inventory> = {}): Inventory => ({
@@ -43,6 +46,7 @@ const inventory = (over: Partial<Inventory> = {}): Inventory => ({
   remainingPointBytes: 50_000_000,
   email: false,
   passkeys: [{ id: "passkey-1", createdAt: Date.UTC(2026, 0, 1) }],
+  providers: [],
   ...over,
 });
 
@@ -93,8 +97,10 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
   window.history.replaceState(null, "", "/");
 });
 
@@ -124,6 +130,7 @@ describe("Xenon Account portal", () => {
     const user = userEvent.setup();
     renderPortal();
 
+    await user.click(await screen.findByRole("button", { name: "Create an account" }));
     await user.click(await screen.findByRole("button", { name: "Create an account without email" }));
 
     await screen.findByRole("heading", { name: "Overview" });
@@ -144,6 +151,7 @@ describe("Xenon Account portal", () => {
     const user = userEvent.setup();
     renderPortal();
 
+    await user.click(await screen.findByRole("button", { name: "Create an account" }));
     await user.click(await screen.findByRole("button", { name: "Create an account with email" }));
     await screen.findByRole("heading", { name: "Add your email" });
     await user.type(screen.getByLabelText("Email address"), "alex@example.test");
@@ -434,5 +442,206 @@ describe("Xenon Account portal", () => {
     expect(calls.every((call) => !JSON.stringify(call.body).includes(TOKEN))).toBe(true);
     expect(callsTo("inventory").length).toBeGreaterThan(0);
     for (const spy of logged) expect(JSON.stringify(spy.mock.calls)).not.toContain(TOKEN);
+  });
+
+  it("starts and completes a GitHub OAuth sign-in without leaking tickets or JWT tokens", async () => {
+    const jwtToken = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJzZXNzLTEifQ.sig-value";
+    const navigated: string[] = [];
+    vi.spyOn(oauthBrowser, "navigate").mockImplementation((url) => navigated.push(url));
+    routes["oauth/begin"] = () => ({
+      body: { redirect: "https://github.com/login/oauth/authorize?s=1", state: "st-1" },
+    });
+    routes["oauth/finish"] = () => ({ body: session(jwtToken, "github") });
+
+    const user = userEvent.setup();
+    const first = renderPortal();
+    await user.click(await screen.findByRole("button", { name: "Continue with GitHub" }));
+
+    expect(callsTo("oauth/begin")[0].body).toEqual({
+      provider: "github",
+      redirectTo: `${window.location.origin}/sign-in`,
+    });
+    expect(navigated).toEqual(["https://github.com/login/oauth/authorize?s=1"]);
+    first.unmount();
+
+    // Returning from Convex Auth callback with a one-time ticket
+    renderPortal("/sign-in?convexAuthCode=ticket-123");
+    await screen.findByRole("heading", { name: "Overview" });
+
+    expect(callsTo("oauth/finish")[0].body).toEqual({
+      provider: "github",
+      code: "ticket-123",
+      state: "st-1",
+    });
+    expect(window.location.search).toBe("");
+    const stored = [localStorage, sessionStorage].flatMap((store) =>
+      Array.from({ length: store.length }, (_, i) => store.getItem(store.key(i)!)),
+    );
+    expect(stored.join("\n")).not.toContain(jwtToken);
+    expect(stored.join("\n")).not.toContain("ticket-123");
+    expect(stored.join("\n")).not.toContain("st-1");
+  });
+
+  it("manages a standalone social account on Security, enforces the last-method guard, and links/disconnects a provider", async () => {
+    let providers: Array<"apple" | "google" | "github"> = ["apple"];
+    routes.inventory = () => ({ body: inventory({ passkeys: [], providers }) });
+    routes["oauth/finish"] = (body) => {
+      if (body.mode === "link") {
+        providers = ["apple", "github"];
+        return { body: {} };
+      }
+      return { body: session(TOKEN, "apple") };
+    };
+    let pendingFlow: string | null = null;
+    routes["oauth/begin"] = (body) => {
+      pendingFlow = new URL(String(body.redirectTo)).searchParams.get("flow");
+      return { body: { redirect: "https://github.com/login/oauth/authorize?link=1", state: "link-state" } };
+    };
+    routes["oauth/remove"] = () => {
+      providers = ["apple"];
+      return { body: {} };
+    };
+    const fakePopup = {
+      closed: false,
+      close: vi.fn(),
+      location: {
+        set href(_url: string) {
+          const flow = pendingFlow;
+          queueMicrotask(() => {
+            window.dispatchEvent(
+              new MessageEvent("message", {
+                origin: window.location.origin,
+                data: { channel: "xenon-oauth", flow, code: "link-ticket", error: null },
+              }),
+            );
+          });
+        },
+      },
+    } as unknown as Window;
+    vi.spyOn(oauthBrowser, "openPopup").mockReturnValue(fakePopup);
+
+    sessionStorage.setItem("xenon.oauth.pending", JSON.stringify({ provider: "apple", state: "apple-state" }));
+    renderPortal("/sign-in?convexAuthCode=apple-ticket");
+    await screen.findByRole("heading", { name: "Overview" });
+
+    const user = userEvent.setup();
+    await openPage(user, "Security");
+
+    expect(await screen.findByText("No passkeys")).toBeInTheDocument();
+    expect(screen.getByText("Signed in with Apple")).toBeInTheDocument();
+    expect(screen.getByText("Only sign-in method")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Disconnect Apple" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Connect GitHub" }));
+    expect(await screen.findByText("GitHub connected.")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Disconnect Apple" })).toBeInTheDocument();
+    expect(callsTo("oauth/finish")[1]).toMatchObject({
+      body: { provider: "github", code: "link-ticket", state: "link-state", mode: "link", accountId: ACCOUNT },
+      authorization: `Bearer ${TOKEN}`,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Disconnect GitHub" }));
+    await confirm(user, "Remove");
+    expect(await screen.findByText("GitHub disconnected.")).toBeInTheDocument();
+    expect(callsTo("oauth/remove")[0]).toMatchObject({
+      body: { accountId: ACCOUNT, provider: "github" },
+      authorization: `Bearer ${TOKEN}`,
+    });
+  });
+
+  it("reports a cancelled OAuth callback without redeeming a ticket", async () => {
+    sessionStorage.setItem("xenon.oauth.pending", JSON.stringify({ provider: "google", state: "g-state" }));
+    renderPortal("/sign-in?convexAuthError=access_denied");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign-in was cancelled.");
+    expect(window.location.search).toBe("");
+    expect(callsTo("oauth/finish")).toEqual([]);
+  });
+
+  it("unlocks Vault through an installed extension, edits bookmarks and device names, and locks cleanly", async () => {
+    const receiver = installHandoffReceiver({
+      actions: ["setup", "pair", "recover", "restore", "vault"],
+      answer: "opened",
+      vault: {
+        unlock: "approved",
+        state: {
+          folders: [{ id: "f-1", title: "Work", parent: null, position: "000000" }],
+          bookmarks: [
+            { id: "bm-1", title: "Xenon", url: "https://xenonbrowser.com", parent: "f-1", position: "000000" },
+          ],
+          tabs: [
+            {
+              id: "t-1",
+              deviceId: "device-1",
+              windowId: "w-1",
+              groupId: null,
+              url: "https://xenonbrowser.com/sync",
+              title: "Xenon Sync",
+              pinned: false,
+              index: 0,
+              active: true,
+            },
+          ],
+          windows: [{ id: "w-1", deviceId: "device-1", focused: true, incognito: false }],
+          tabGroups: [],
+          devices: [{ id: "device-1", name: "MacBook Pro" }],
+        },
+      },
+    });
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      await openPage(user, "Vault");
+
+      // Never auto-unlocks: bookmark stays hidden until user explicitly unlocks.
+      expect(screen.queryByText("Xenon")).not.toBeInTheDocument();
+      await user.click(await screen.findByRole("button", { name: "Unlock with Xenon" }));
+
+      expect(await screen.findByRole("link", { name: "Xenon" })).toHaveAttribute("href", "https://xenonbrowser.com/");
+
+      // Add a bookmark through the extension bridge.
+      await user.click(screen.getByRole("button", { name: "Add bookmark" }));
+      await user.type(screen.getByLabelText("Name"), "Docs");
+      await user.type(screen.getByLabelText("URL"), "https://docs.xenonbrowser.com");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByRole("link", { name: "Docs" })).toBeInTheDocument();
+
+      // Devices page reflects decrypted device name and supports rename.
+      await openPage(user, "Devices");
+      expect(await screen.findByText("MacBook Pro")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Rename MacBook Pro" }));
+      const nameInput = screen.getByLabelText("Name");
+      await user.clear(nameInput);
+      await user.type(nameInput, "Work Laptop");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(await screen.findByText("Work Laptop")).toBeInTheDocument();
+
+      // Locking clears decrypted data and sends vault.lock to the extension.
+      await openPage(user, "Vault");
+      await user.click(screen.getByRole("button", { name: "Lock" }));
+      expect(await screen.findByRole("button", { name: "Unlock with Xenon" })).toBeInTheDocument();
+      expect(receiver.received.some((msg) => msg.type === "vault.lock")).toBe(true);
+    } finally {
+      receiver.stop();
+    }
+  });
+
+  it("keeps Vault locked when the extension declines approval", async () => {
+    const receiver = installHandoffReceiver({
+      actions: ["vault"],
+      answer: "declined",
+      vault: { unlock: "declined" },
+    });
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      await openPage(user, "Vault");
+      await user.click(await screen.findByRole("button", { name: "Unlock with Xenon" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Vault unlock was cancelled.");
+      expect(receiver.received.some((msg) => msg.type === "vault.read")).toBe(false);
+    } finally {
+      receiver.stop();
+    }
   });
 });

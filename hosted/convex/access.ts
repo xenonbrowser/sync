@@ -1,8 +1,9 @@
 import { type Infer, type ObjectType, v } from "convex/values";
-import { internalMutation, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
+import { components } from "./_generated/api";
+import { internalMutation, type DatabaseReader, type DatabaseWriter, type QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { count } from "./metrics";
-import { freshMs, limit, sessionMs } from "./policy";
+import { freshMs, limit } from "./policy";
 import { fence as fenceKind, grant, proof } from "./schema";
 
 export const maxDevices = 100;
@@ -68,21 +69,33 @@ export const storeGrant = internalMutation({
 });
 
 // A management session proves account access only. It never reads content or grants a reader.
-// "passkey" excludes sessions opened by an email code; "fresh" also needs one issued within freshMs.
-export async function signedIn(db: DatabaseReader, digest: string, need?: "passkey" | "fresh") {
-  const session = await db
-    .query("sessions")
-    .withIndex("by_digest", (q) => q.eq("digest", digest))
+// Verified live against @convex-dev/auth's session store + our sessionProofs freshness record.
+// "strong" excludes sessions opened by an email code; "fresh" also needs strong proof within freshMs.
+export async function signedIn(
+  ctx: Pick<QueryCtx, "db" | "runQuery">,
+  sessionId: string,
+  need?: "strong" | "fresh",
+  expectedAccountId?: string,
+) {
+  if (!sessionId) return null;
+  const live = await ctx.runQuery(components.auth.public.getSession, { sessionId });
+  if (!live) return null;
+  const sessionProof = await ctx.db
+    .query("sessionProofs")
+    .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
     .unique();
   const now = Date.now();
   if (
-    !session ||
-    session.expiresAt <= now ||
-    (need && session.method) ||
-    (need === "fresh" && session.expiresAt - sessionMs + freshMs <= now)
+    !sessionProof ||
+    sessionProof.expiresAt <= now ||
+    (expectedAccountId !== undefined && sessionProof.accountId !== expectedAccountId) ||
+    (need && sessionProof.method === "email") ||
+    (need === "fresh" && sessionProof.provedAt + freshMs <= now)
   )
     return null;
-  return findAccount(db, session.accountId);
+  const account = await findAccount(ctx.db, sessionProof.accountId);
+  if (!account || account.deleting || account._id !== live.userId) return null;
+  return account;
 }
 
 export function activeGrant(device: Doc<"devices"> | null, generation: number): device is Doc<"devices"> {

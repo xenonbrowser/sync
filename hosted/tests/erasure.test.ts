@@ -130,7 +130,7 @@ test("deleting an account ends its sessions, devices and sign-in at once and pur
   expect(await t.query(api.vault.state, first)).toBeNull();
   const left = await t.run(async ({ db }) => ({
     account: await db.query("accounts").unique(),
-    rows: await Promise.all((["passkeys", "sessions", "devices"] as const).map((table) => db.query(table).collect())),
+    rows: await Promise.all((["sessionProofs", "devices"] as const).map((table) => db.query(table).collect())),
   }));
   expect(left.rows.flat()).toEqual([]);
   expect(left.account).toMatchObject({ deleting: true, erasing: true });
@@ -263,4 +263,24 @@ test("a restored backup cannot bring back an erased account, a removed device or
   await sweep(restored);
   expect(await blobCount(restored)).toBe(1);
   expect(await restored.run(({ db }) => db.query("accounts").collect())).toMatchObject([{ accountId: kept.accountId }]);
+});
+
+test("reconcile converges past 256 accounts and revokes active sessions", async () => {
+  const t = backend();
+  const active = await signup(t);
+  await t.run(async ({ db }) => {
+    for (let i = 0; i < 259; i++) {
+      await db.insert("accounts", { accountId: secret(), generation: 1, usedBytes: 0 });
+    }
+  });
+  const empty = { erasedAccounts: [], revokedDevices: [], retiredKits: [], resetAccounts: [] };
+  let passes = 0;
+  let done = false;
+  while (!done && passes < 5) {
+    done = await t.mutation(internal.recovery.reconcile, empty);
+    passes++;
+  }
+  expect(done).toBe(true);
+  expect(passes).toBeLessThanOrEqual(2);
+  expect((await post(t, "inventory", { accountId: active.accountId }, active.token)).status).toBe(401);
 });

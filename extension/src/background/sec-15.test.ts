@@ -15,6 +15,8 @@ const flushMicrotasks = async () => {
 
 (globalThis as unknown as { chrome: unknown }).chrome = {
   runtime: {
+    id: "test-ext",
+    getURL: (p: string) => `chrome-extension://test-ext/${p}`,
     onInstalled: { addListener: vi.fn() },
     onStartup: { addListener: vi.fn() },
     onSuspend: { addListener: vi.fn() },
@@ -34,6 +36,15 @@ vi.mock("../bookmarks", () => ({
   backfillExisting: vi.fn(async () => {
     await new Promise((r) => setTimeout(r, 1000));
   }),
+  chainExcluded: vi.fn(() => false),
+  createChainReader: vi.fn(() => async (id: string) => [id]),
+  localRules: vi.fn(async () => ({
+    rules: { rulesets: [] },
+    active: false,
+    includeMode: false,
+    excluded: new Set(),
+    included: new Set(),
+  })),
   materializeWaitingLazyRoots: vi.fn(async () => {}),
   registerCapture: vi.fn(),
   setBookmarkCaptureEnabled: vi.fn(),
@@ -71,13 +82,16 @@ vi.mock("../rulesets/fetch", () => ({
 }));
 
 vi.mock("../rulesets", () => ({
+  getEffectiveRules: vi.fn(async () => ({ rulesets: [] })),
   getLoadedRulesets: vi.fn(async () => ({ effective: { rulesets: [] }, unreadable: 0 })),
   invalidateRulesetsMemory: vi.fn(),
+  isUrlBlocked: vi.fn(() => false),
 }));
 
 vi.mock("../tabs", () => ({
   captureOpenTabs: vi.fn(),
   flushPendingTitleDebounces: vi.fn(),
+  readCaptureToggles: vi.fn(async () => ({ bookmarksOn: true, tabsOn: true, groupsOn: true })),
   registerCapture: vi.fn(),
   restoreTab: vi.fn(),
   restoreTabs: vi.fn(),

@@ -1,24 +1,51 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { KeyRound, LogIn, Mail, MailCheck, UserPlus } from "lucide-react";
+import { ArrowLeft, KeyRound, Mail } from "lucide-react";
 import Layout from "@/components/Layout";
 import { Alert } from "@/components/ui/alert";
-import { IconActionButton } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { errorText } from "@/i18n/errors";
+import { OAUTH_PROVIDERS, type OAuthProvider } from "../api";
+import { ProviderIcon } from "../ProviderIcon";
 import { useHostedSession } from "../session";
-import { EmailCodeForm, Row, Rows, Section } from "../ui";
+import { EmailCodeForm } from "../ui";
 
-/** Sign-in and sign-up. Email and email-free accounts get equal weight; both
- * start with a passkey, and an address is attached right after. */
+function Divider({ label }: { label: string }) {
+  return (
+    <div className="my-1 flex items-center gap-3 text-xs text-xn-text-muted" aria-hidden="true">
+      <span className="h-px flex-1 bg-xn-border-subtle" />
+      <span>{label}</span>
+      <span className="h-px flex-1 bg-xn-border-subtle" />
+    </div>
+  );
+}
+
+/** Sign-in and account creation. Supports passkeys, Apple, Google, GitHub, and
+ * optional fingerprint-only email codes. */
 export default function SignIn() {
   const { t } = useTranslation();
-  const { ended, register, signInWithPasskey, requestEmailCode, signInWithEmailCode } = useHostedSession();
+  const {
+    ended,
+    oauthBusy,
+    oauthError,
+    clearOAuthError,
+    register,
+    signInWithPasskey,
+    signInWithProvider,
+    requestEmailCode,
+    signInWithEmailCode,
+  } = useHostedSession();
+  const [mode, setMode] = useState<"signIn" | "register">("signIn");
+  const [emailSignIn, setEmailSignIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [emailSignIn, setEmailSignIn] = useState(false);
+
+  const disabled = busy || oauthBusy;
+  const shownError = error ?? (oauthError ? errorText(oauthError) : null);
 
   async function run(work: () => Promise<void>) {
     setError(null);
+    clearOAuthError();
     setBusy(true);
     try {
       await work();
@@ -29,79 +56,134 @@ export default function SignIn() {
     }
   }
 
-  const action = (label: string, icon: React.ReactNode, work: () => Promise<void>) => (
-    <IconActionButton label={label} tooltipAlign="end" disabled={busy} onClick={() => void run(work)}>
-      {icon}
-    </IconActionButton>
-  );
+  function switchMode(next: "signIn" | "register") {
+    setError(null);
+    clearOAuthError();
+    setEmailSignIn(false);
+    setMode(next);
+  }
+
+  function socialButtons() {
+    return OAUTH_PROVIDERS.map((provider: OAuthProvider) => (
+      <Button
+        key={provider}
+        variant="secondary"
+        disabled={disabled}
+        aria-busy={disabled || undefined}
+        className="w-full"
+        onClick={() => void run(() => signInWithProvider(provider))}
+      >
+        <ProviderIcon provider={provider} />
+        <span>{t(`hosted.signIn.continueWith.${provider}`)}</span>
+      </Button>
+    ));
+  }
+
+  const title = mode === "signIn" ? t("hosted.signIn.signInHeading") : t("hosted.signIn.createHeading");
 
   return (
-    <Layout variant="auth" title={t("hosted.signIn.title")}>
-      <p className="mb-6 text-sm text-xn-text-secondary">{t("hosted.signIn.intro")}</p>
+    <Layout variant="auth" title={title}>
       {ended && (
-        <Alert as="output" tone="info" className="mb-6">
+        <Alert as="output" tone="info" className="mb-4">
           {t(`hosted.signIn.ended.${ended}`)}
         </Alert>
       )}
-      {error && (
-        <Alert role="alert" tone="error" className="mb-6">
-          {error}
+      {shownError && (
+        <Alert role="alert" tone="error" className="mb-4">
+          {shownError}
         </Alert>
       )}
-      <Section title={t("hosted.signIn.createHeading")}>
-        <Rows label={t("hosted.signIn.createHeading")}>
-          <Row
-            icon={Mail}
-            title={t("hosted.signIn.withEmail")}
-            meta={t("hosted.signIn.withEmailMeta")}
-            actions={action(t("hosted.signIn.createWithEmail"), <UserPlus aria-hidden="true" />, () => register(true))}
-          />
-          <Row
-            icon={KeyRound}
-            title={t("hosted.signIn.withoutEmail")}
-            meta={t("hosted.signIn.withoutEmailMeta")}
-            actions={action(t("hosted.signIn.createWithoutEmail"), <UserPlus aria-hidden="true" />, () =>
-              register(false),
-            )}
-          />
-        </Rows>
-      </Section>
-      <Section title={t("hosted.signIn.signInHeading")}>
-        <Rows label={t("hosted.signIn.signInHeading")}>
-          <Row
-            icon={KeyRound}
-            title={t("hosted.signIn.passkey")}
-            meta={t("hosted.signIn.passkeyMeta")}
-            actions={action(t("hosted.signIn.signInWithPasskey"), <LogIn aria-hidden="true" />, signInWithPasskey)}
-          />
-          <Row
-            icon={MailCheck}
-            title={t("hosted.signIn.emailCode")}
-            meta={t("hosted.signIn.emailCodeMeta")}
-            actions={
-              <IconActionButton
-                label={t("hosted.signIn.signInWithEmail")}
-                tooltipAlign="end"
-                aria-expanded={emailSignIn}
-                onClick={() => setEmailSignIn((open) => !open)}
-              >
-                <Mail aria-hidden="true" />
-              </IconActionButton>
-            }
-          />
-        </Rows>
-        {emailSignIn && (
-          <EmailCodeForm
-            idPrefix="sign-in"
-            requestLabel={t("hosted.email.send")}
-            request={requestEmailCode}
-            verify={signInWithEmailCode}
-          />
-        )}
-      </Section>
-      <Section title={t("hosted.recovery.emailHeading")}>
-        <p className="m-0 text-sm text-xn-text-secondary">{t("hosted.recovery.emailExplained")}</p>
-      </Section>
+
+      {mode === "signIn" ? (
+        emailSignIn ? (
+          <div className="flex flex-col gap-2.5">
+            <EmailCodeForm
+              idPrefix="sign-in"
+              className="w-full"
+              fullWidth
+              requestLabel={t("hosted.email.send")}
+              request={requestEmailCode}
+              verify={signInWithEmailCode}
+            />
+            <Button
+              variant="secondary"
+              disabled={disabled}
+              className="w-full"
+              onClick={() => {
+                setError(null);
+                clearOAuthError();
+                setEmailSignIn(false);
+              }}
+            >
+              <ArrowLeft className="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
+              <span>{t("hosted.signIn.otherOptions")}</span>
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            <Button
+              variant="primary"
+              disabled={disabled}
+              aria-busy={disabled || undefined}
+              className="w-full"
+              onClick={() => void run(signInWithPasskey)}
+            >
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+              <span>{t("hosted.signIn.signInWithPasskey")}</span>
+            </Button>
+            <Divider label={t("hosted.signIn.or")} />
+            {socialButtons()}
+            <Button
+              variant="secondary"
+              disabled={disabled}
+              className="w-full"
+              onClick={() => {
+                setError(null);
+                clearOAuthError();
+                setEmailSignIn(true);
+              }}
+            >
+              <Mail className="h-4 w-4" aria-hidden="true" />
+              <span>{t("hosted.signIn.signInWithEmail")}</span>
+            </Button>
+          </div>
+        )
+      ) : (
+        <div className="flex flex-col gap-2.5">
+          {socialButtons()}
+          <Divider label={t("hosted.signIn.or")} />
+          <Button
+            variant="secondary"
+            disabled={disabled}
+            aria-busy={disabled || undefined}
+            className="w-full"
+            onClick={() => void run(() => register(true))}
+          >
+            <Mail className="h-4 w-4" aria-hidden="true" />
+            <span>{t("hosted.signIn.createWithEmail")}</span>
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={disabled}
+            aria-busy={disabled || undefined}
+            className="w-full"
+            onClick={() => void run(() => register(false))}
+          >
+            <KeyRound className="h-4 w-4" aria-hidden="true" />
+            <span>{t("hosted.signIn.createWithoutEmail")}</span>
+          </Button>
+        </div>
+      )}
+
+      <div className="mt-5 flex justify-center border-t border-xn-border-subtle pt-4">
+        <Button
+          variant="link"
+          className="px-2 py-1 text-sm"
+          onClick={() => switchMode(mode === "signIn" ? "register" : "signIn")}
+        >
+          {mode === "signIn" ? t("hosted.signIn.createHeading") : t("hosted.signIn.signInHeading")}
+        </Button>
+      </div>
     </Layout>
   );
 }

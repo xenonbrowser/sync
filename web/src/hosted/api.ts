@@ -9,9 +9,16 @@ import { accountsOrigin } from "./origin";
 
 const BASE = "/api/xenon/v1/accounts/";
 
+export const OAUTH_PROVIDERS = ["apple", "google", "github"] as const;
+export type OAuthProvider = (typeof OAUTH_PROVIDERS)[number];
+export type AuthMethod = "passkey" | OAuthProvider | "email";
+
+export const isStrongMethod = (method: AuthMethod): boolean => method !== "email";
+
 export type AccountPath =
   | "begin"
   | "finish"
+  | "refresh"
   | "inventory"
   | "logout"
   | "email/begin"
@@ -19,6 +26,9 @@ export type AccountPath =
   | "email/remove"
   | "passkeys/begin"
   | "passkeys/remove"
+  | "oauth/begin"
+  | "oauth/finish"
+  | "oauth/remove"
   | "devices/revoke"
   | "reset/begin"
   | "reset/finish"
@@ -90,8 +100,10 @@ export function createAccountClient(origin: string | null = accountsOrigin(impor
 
 export const sessionSchema = z.object({
   accountId: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  token: z.string().min(1),
+  refreshToken: z.string().min(1).optional(),
   expiresAt: z.number(),
+  method: z.enum(["passkey", "apple", "google", "github", "email"]).optional(),
   scope: z.literal("manage"),
 });
 
@@ -108,8 +120,10 @@ export const inventorySchema = z.object({
   remainingPointBytes: z.number(),
   email: z.boolean(),
   passkeys: z.array(z.object({ id: z.string(), createdAt: z.number() })),
+  providers: z.array(z.enum(OAUTH_PROVIDERS)).default([]),
 });
 export type Inventory = z.infer<typeof inventorySchema>;
 
+export const oauthBeginSchema = z.object({ redirect: z.string().url(), state: z.string().min(1) });
 export const challengeSchema = z.object({ challenge: z.string(), expiresAt: z.number() });
 export const confirmationSchema = z.object({ confirmation: z.string(), expiresAt: z.number() });

@@ -399,9 +399,25 @@ const HOSTED_ORIGIN = "https://accounts.design-check.test";
 const HOSTED_ACCOUNT = "A".repeat(43);
 
 const HOSTED_STATES = {
-  setup: { vault: "empty", kit: "none", enrolled: [], restorePoints: 0, email: true, passkeys: 1 },
-  ready: { vault: "ready", kit: "confirmed", enrolled: ["d1", "d2"], restorePoints: 4, email: true, passkeys: 2 },
-  lost: { vault: "ready", kit: "unconfirmed", enrolled: [], restorePoints: 4, email: false, passkeys: 1 },
+  setup: { vault: "empty", kit: "none", enrolled: [], restorePoints: 0, email: true, passkeys: 1, providers: [] },
+  ready: {
+    vault: "ready",
+    kit: "confirmed",
+    enrolled: ["d1", "d2"],
+    restorePoints: 4,
+    email: true,
+    passkeys: 2,
+    providers: ["github"],
+  },
+  lost: {
+    vault: "ready",
+    kit: "unconfirmed",
+    enrolled: [],
+    restorePoints: 4,
+    email: false,
+    passkeys: 1,
+    providers: [],
+  },
 };
 
 function hostedInventory(state) {
@@ -1100,6 +1116,52 @@ async function run() {
             });
             await portal("security-desktop-light", { page: "/security" });
             await portal("security-desktop-dark", { page: "/security", colorScheme: "dark" });
+            await portal("vault-desktop-dark", {
+              page: "/vault",
+              colorScheme: "dark",
+              initScript: [
+                installHandoffReceiver,
+                {
+                  actions: ["setup", "pair", "recover", "restore", "vault"],
+                  answer: "opened",
+                  vault: {
+                    unlock: "approved",
+                    state: {
+                      folders: [{ id: "f-1", title: "Reading", parent: null, position: "000000" }],
+                      bookmarks: [
+                        {
+                          id: "bm-1",
+                          title: "Xenon Browser",
+                          url: "https://xenonbrowser.com",
+                          parent: "f-1",
+                          position: "000000",
+                        },
+                      ],
+                      tabs: [
+                        {
+                          id: "t-1",
+                          deviceId: "d1",
+                          windowId: "w-1",
+                          groupId: null,
+                          url: "https://xenonbrowser.com",
+                          title: "Xenon Browser",
+                          pinned: true,
+                          index: 0,
+                          active: true,
+                        },
+                      ],
+                      windows: [{ id: "w-1", deviceId: "d1", focused: true, incognito: false }],
+                      tabGroups: [],
+                      devices: [{ id: "d1", name: "MacBook Pro" }],
+                    },
+                  },
+                },
+              ],
+              afterSignIn: async (p) => {
+                await p.getByRole("button", { name: t("hosted.vaultBridge.unlock") }).click();
+                await p.getByRole("link", { name: "Xenon Browser" }).waitFor({ timeout: 10_000 });
+              },
+            });
             await portal("backups-desktop-light", { page: "/backups" });
             await portal("privacy-desktop-light", { page: "/privacy" });
             await portal("privacy-desktop-dark", { page: "/privacy", colorScheme: "dark" });

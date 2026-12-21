@@ -24,10 +24,11 @@ import {
   maxDevices,
   signedIn,
 } from "./access";
+import { eraseAccountAuth } from "./auth";
 import { forgetEmail } from "./email";
 import { count } from "./metrics";
 import { retire } from "./points";
-import { digest, random, sessionDigest } from "./policy";
+import { digest, random } from "./policy";
 import { kit, labelled, proof } from "./schema";
 
 // Encryption §10.1–10.2. Clients hold every key, phrase and recovery code.
@@ -123,16 +124,16 @@ export async function revokeDevice(db: DatabaseWriter, account: Doc<"accounts">,
 
 // Claim the empty vault by conditional creation. A concurrent loser joins instead.
 export const initialize = internalMutation({
-  args: { session: v.string(), deviceId: v.string(), device, kit: kitArgs },
+  args: { session: v.string(), accountId: v.string(), deviceId: v.string(), device, kit: kitArgs },
   returns: v.union(v.literal("denied"), v.literal("exists"), v.literal("erasing"), v.literal("quota"), v.number()),
-  handler: async ({ db }, args) => {
-    const account = await signedIn(db, args.session);
+  handler: async (ctx, args) => {
+    const account = await signedIn(ctx, args.session, undefined, args.accountId);
     if (!account || !validDevice(args.device) || !validKit(args.kit)) return "denied" as const;
     if (account.erasing) return "erasing" as const;
-    if (account.kit || (await deviceCount(db, account.accountId))) return "exists" as const;
-    const result = await enroll(db, account, { deviceId: args.deviceId, ...args.device });
+    if (account.kit || (await deviceCount(ctx.db, account.accountId))) return "exists" as const;
+    const result = await enroll(ctx.db, account, { deviceId: args.deviceId, ...args.device });
     if (result !== "accepted") return result;
-    await db.patch(account._id, { kit: { ...args.kit, confirmed: false } });
+    await ctx.db.patch(account._id, { kit: { ...args.kit, confirmed: false } });
     return account.generation;
   },
 });
@@ -142,6 +143,7 @@ export const initialize = internalMutation({
 export const recover = internalMutation({
   args: {
     session: v.string(),
+    accountId: v.string(),
     kitId: v.string(),
     generation: v.number(),
     verifier: v.string(),
@@ -153,8 +155,9 @@ export const recover = internalMutation({
     v.number(),
     v.object({ wrap: v.string(), keyring: v.optional(v.string()) }),
   ),
-  handler: async ({ db }, { session, kitId, generation, verifier: proven, replace }) => {
-    const account = await signedIn(db, session);
+  handler: async (ctx, { session, accountId, kitId, generation, verifier: proven, replace }) => {
+    const { db } = ctx;
+    const account = await signedIn(ctx, session, undefined, accountId);
     const current = account?.kit;
     if (!current || current.kitId !== kitId || account.generation !== generation || current.verifier !== proven) {
       if (current) await count(db, "recovery.refused");
@@ -176,14 +179,25 @@ export const recover = internalMutation({
 
 // A session may only ask. A trusted device approves and the requester collects.
 export const pair = internalMutation({
-  args: { session: v.string(), requestId: v.string(), deviceId: v.string(), publicKey: v.string(), device },
+  args: {
+    session: v.string(),
+    accountId: v.string(),
+    requestId: v.string(),
+    deviceId: v.string(),
+    publicKey: v.string(),
+    device,
+  },
   returns: v.union(
     v.literal("denied"),
     v.literal("limited"),
     v.object({ generation: v.number(), expiresAt: v.number() }),
   ),
-  handler: async ({ db }, { session, device: { publicKey: deviceKey, verifier }, ...args }) => {
-    const account = await signedIn(db, session);
+  handler: async (
+    ctx,
+    { session, accountId: expectedAccount, device: { publicKey: deviceKey, verifier }, ...args },
+  ) => {
+    const { db } = ctx;
+    const account = await signedIn(ctx, session, undefined, expectedAccount);
     if (
       !account?.kit ||
       account.erasing ||
@@ -209,37 +223,26 @@ export const pair = internalMutation({
 });
 
 export const dismiss = internalMutation({
-  args: { session: v.string(), deviceId: v.string() },
+  args: { session: v.string(), accountId: v.string(), deviceId: v.string() },
   returns: v.boolean(),
-  handler: async ({ db }, { session, deviceId }) => {
-    const account = await signedIn(db, session, "passkey");
-    return !!account && revokeDevice(db, account, deviceId);
+  handler: async (ctx, { session, accountId, deviceId }) => {
+    const account = await signedIn(ctx, session, "strong", accountId);
+    return !!account && revokeDevice(ctx.db, account, deviceId);
   },
 });
 
 // Retire the namespace: every grant, listener, pairing, kit, keyring and
 // profile ends here, and erasure of its records and files follows. Deletion
-// also ends every session and removes passkeys and email lookup at once.
-export async function startOver({ db, scheduler }: MutationCtx, account: Doc<"accounts">, deleting = false) {
+// also ends every @convex-dev/auth session and removes passkeys, OAuth links
+// and email lookup at once.
+export async function startOver(ctx: MutationCtx, account: Doc<"accounts">, deleting = false) {
+  const { db, scheduler } = ctx;
   const { accountId } = account;
   const rows = accountRows(db, accountId);
   for (const table of [rows.devices, rows.listeners]) await remove(db, table());
   await voidPairings(db, rows);
   if (deleting) {
-    await remove(
-      db,
-      db
-        .query("sessions")
-        .withIndex("by_account_expiry", (q) => q.eq("accountId", accountId))
-        .take(100),
-    );
-    await remove(
-      db,
-      db
-        .query("passkeys")
-        .withIndex("by_account", (q) => q.eq("accountId", accountId))
-        .take(100),
-    );
+    await eraseAccountAuth(ctx, account);
     await forgetEmail(db, accountId);
   }
   await fence(db, deleting ? "account" : "reset", accountId);
@@ -250,6 +253,7 @@ export async function startOver({ db, scheduler }: MutationCtx, account: Doc<"ac
     kit: undefined,
     keyring: undefined,
     profile: undefined,
+    ...(deleting && { providers: undefined }),
     rotate: undefined,
     reset: undefined,
     erasing: true,
@@ -258,15 +262,15 @@ export async function startOver({ db, scheduler }: MutationCtx, account: Doc<"ac
   await scheduler.runAfter(0, internal.vault.erase, { accountId, generation });
 }
 
-// Starting over or deleting the account takes fresh passkey proof twice: once
+// Starting over or deleting the account takes fresh strong proof twice: once
 // to issue a short-lived confirmation for that purpose and again to spend it.
 // Old grants end in the same transaction; their encrypted data is erased
 // before the empty vault can be claimed.
 export const reset = internalMutation({
-  args: { session: v.string(), digest: v.string(), confirm: v.boolean(), deleting: v.boolean() },
+  args: { session: v.string(), accountId: v.string(), digest: v.string(), confirm: v.boolean(), deleting: v.boolean() },
   returns: v.union(v.null(), v.number()),
-  handler: async (ctx, { session, digest: confirmation, confirm, deleting }) => {
-    const account = await signedIn(ctx.db, session, "fresh");
+  handler: async (ctx, { session, accountId, digest: confirmation, confirm, deleting }) => {
+    const account = await signedIn(ctx, session, "fresh", accountId);
     if (!account || account.deleting) return null;
     const now = Date.now();
     if (!confirm) {
@@ -619,15 +623,14 @@ function reply<T>(result: T, ok: (value: Exclude<T, Refusal>) => object) {
 // the router answers it with 401. Convex validates each argument shape. Raw
 // proofs and confirmations are hashed here and never reach a mutation
 // argument, row or log.
-export async function vaultRoute(ctx: ActionCtx, path: string, body: Body, token?: string) {
+export async function vaultRoute(ctx: ActionCtx, path: string, body: Body, session?: string) {
   const { accountId, ...rest } = body;
-  if (!token || typeof accountId !== "string" || !id.test(accountId)) return null;
-  const session = await sessionDigest(accountId, token);
+  if (!session || typeof accountId !== "string" || !id.test(accountId)) return null;
   const deviceId = crypto.randomUUID();
   switch (path) {
     case "vault/initialize": {
       const args = rest as { device: Infer<typeof device>; kit: Kit };
-      const result = await ctx.runMutation(internal.vault.initialize, { ...args, session, deviceId });
+      const result = await ctx.runMutation(internal.vault.initialize, { ...args, session, accountId, deviceId });
       return reply(result, (generation) => ({ deviceId, generation }));
     }
     case "recovery/begin":
@@ -642,6 +645,7 @@ export async function vaultRoute(ctx: ActionCtx, path: string, body: Body, token
       if (typeof entered !== "string" || !id.test(entered) || (!finish && Object.keys(replacement).length)) return null;
       const result = await ctx.runMutation(internal.vault.recover, {
         session,
+        accountId,
         kitId,
         generation,
         verifier: await hash(entered),
@@ -652,11 +656,15 @@ export async function vaultRoute(ctx: ActionCtx, path: string, body: Body, token
     case "pairing/begin": {
       const requestId = random();
       const args = rest as { publicKey: string; device: Infer<typeof device> };
-      const result = await ctx.runMutation(internal.vault.pair, { ...args, session, requestId, deviceId });
+      const result = await ctx.runMutation(internal.vault.pair, { ...args, session, accountId, requestId, deviceId });
       return reply(result, (value) => ({ requestId, deviceId, ...value }));
     }
     case "devices/revoke": {
-      const result = await ctx.runMutation(internal.vault.dismiss, { ...(rest as { deviceId: string }), session });
+      const result = await ctx.runMutation(internal.vault.dismiss, {
+        ...(rest as { deviceId: string }),
+        session,
+        accountId,
+      });
       return result ? Response.json({}) : null;
     }
     case "reset/begin":
@@ -673,6 +681,7 @@ export async function vaultRoute(ctx: ActionCtx, path: string, body: Body, token
       const issued = confirm ? (confirmation as string) : random();
       const result = await ctx.runMutation(internal.vault.reset, {
         session,
+        accountId,
         digest: await digest(issued),
         confirm,
         deleting: path.startsWith("delete/"),

@@ -3,9 +3,8 @@ import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import { internal } from "./_generated/api";
 import { internalMutation, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { findAccount, signedIn } from "./access";
-import { openSession } from "./accounts";
 import { count } from "./metrics";
-import { digest, random, sessionDigest } from "./policy";
+import { digest, random } from "./policy";
 import { lookup } from "./schema";
 
 // Encryption §10.1 and §10.4: the address exists only in the HTTP action that
@@ -157,7 +156,8 @@ export const request = internalMutation({
   args: {
     digest: v.string(),
     verifier: v.string(),
-    session: v.optional(v.string()),
+    sessionId: v.optional(v.string()),
+    accountId: v.optional(v.string()),
     lookup: v.array(v.object(lookup)),
   },
   returns: v.union(
@@ -165,11 +165,12 @@ export const request = internalMutation({
     v.literal("limited"),
     v.object({ expiresAt: v.number(), deliver: v.boolean() }),
   ),
-  handler: async ({ db }, { digest, verifier, session, lookup: [current, ...older] }) => {
+  handler: async (ctx, { digest, verifier, sessionId, accountId: expectedAccountId, lookup: [current, ...older] }) => {
+    const { db } = ctx;
     const now = Date.now();
     let accountId: string | undefined;
-    if (session !== undefined) {
-      const fresh = await signedIn(db, session, "fresh");
+    if (sessionId !== undefined) {
+      const fresh = await signedIn(ctx, sessionId, "fresh", expectedAccountId);
       if (!fresh) return "denied" as const;
       accountId = fresh.accountId;
     }
@@ -202,9 +203,15 @@ export const request = internalMutation({
 });
 
 export const verify = internalMutation({
-  args: { digest: v.string(), verifier: v.string(), session: v.optional(v.string()) },
+  args: {
+    digest: v.string(),
+    verifier: v.string(),
+    sessionId: v.optional(v.string()),
+    accountId: v.optional(v.string()),
+  },
   returns: v.union(v.literal("denied"), v.literal("conflict"), v.object({ accountId: v.string() })),
-  handler: async ({ db }, { digest, verifier, session }) => {
+  handler: async (ctx, { digest, verifier, sessionId, accountId }) => {
+    const { db } = ctx;
     const row = await db
       .query("emailChallenges")
       .withIndex("by_digest", (q) => q.eq("digest", digest))
@@ -214,7 +221,7 @@ export const verify = internalMutation({
       await db.delete(row._id);
       return "denied" as const;
     }
-    if (row.verifier !== verifier || (session === undefined) !== (row.purpose === "login")) {
+    if (row.verifier !== verifier || (sessionId === undefined) !== (row.purpose === "login")) {
       if (row.attempts + 1 >= maxAttempts) await db.delete(row._id);
       else await db.patch(row._id, { attempts: row.attempts + 1 });
       return "denied" as const;
@@ -232,7 +239,7 @@ export const verify = internalMutation({
       await link(db, found.accountId, candidates);
       return { accountId: found.accountId };
     }
-    const fresh = await signedIn(db, session!, "fresh");
+    const fresh = await signedIn(ctx, sessionId!, "fresh", accountId);
     if (!fresh || fresh.accountId !== row.accountId) return "denied" as const;
     if (found && found.accountId !== row.accountId) return "conflict" as const;
     await forgetEmail(db, row.accountId);
@@ -242,21 +249,14 @@ export const verify = internalMutation({
   },
 });
 
-export const open = internalMutation({
-  args: { accountId: v.string(), digest: v.string() },
-  returns: v.union(v.literal("denied"), v.literal("capacity"), v.number()),
-  handler: async ({ db }, { accountId, digest }) =>
-    (await findAccount(db, accountId)) ? openSession(db, accountId, digest, "email") : ("denied" as const),
-});
-
 export const remove = internalMutation({
-  args: { session: v.string() },
+  args: { sessionId: v.string(), accountId: v.string() },
   returns: v.boolean(),
-  handler: async ({ db }, { session }) => {
-    const fresh = await signedIn(db, session, "fresh");
+  handler: async (ctx, { sessionId, accountId }) => {
+    const fresh = await signedIn(ctx, sessionId, "fresh", accountId);
     if (!fresh) return false;
-    if (await findEmail(db, fresh.accountId)) await count(db, "email.removed");
-    await forgetEmail(db, fresh.accountId);
+    if (await findEmail(ctx.db, fresh.accountId)) await count(ctx.db, "email.removed");
+    await forgetEmail(ctx.db, fresh.accountId);
     return true;
   },
 });
@@ -264,20 +264,25 @@ export const remove = internalMutation({
 const status = (error: string, code: number) => Response.json({ error }, { status: code });
 
 // Returns null for a malformed request; the router answers it with 401.
-export async function emailRoute(ctx: ActionCtx, path: string, body: Record<string, unknown>, token?: string) {
+export async function emailRoute(ctx: ActionCtx, path: string, body: Record<string, unknown>, sessionId?: string) {
   const keys = lookupKeys();
   const mail = sender();
   if (!keys || !mail) return status("unavailable", 503);
   const { accountId, email, challenge, code: entered, ...rest } = body;
   if (Object.keys(rest).length) return null;
-  let session: string | undefined;
+  let scopedSession: string | undefined;
+  let scopedAccount: string | undefined;
   if (accountId !== undefined) {
-    if (!token || typeof accountId !== "string" || !id.test(accountId)) return null;
-    session = await sessionDigest(accountId, token);
+    if (!sessionId || typeof accountId !== "string" || !id.test(accountId)) return null;
+    scopedSession = sessionId;
+    scopedAccount = accountId;
   }
   if (path === "email/remove") {
-    if (!session || email !== undefined || challenge !== undefined || entered !== undefined) return null;
-    return (await ctx.runMutation(internal.email.remove, { session })) ? Response.json({}) : null;
+    if (!scopedSession || !scopedAccount || email !== undefined || challenge !== undefined || entered !== undefined)
+      return null;
+    return (await ctx.runMutation(internal.email.remove, { sessionId: scopedSession, accountId: scopedAccount }))
+      ? Response.json({})
+      : null;
   }
   if (path === "email/begin") {
     const address = normalize(email);
@@ -288,7 +293,8 @@ export async function emailRoute(ctx: ActionCtx, path: string, body: Record<stri
     const result = await ctx.runMutation(internal.email.request, {
       digest: digested,
       verifier: await digest(handle + ":" + secret),
-      session,
+      sessionId: scopedSession,
+      accountId: scopedAccount,
       lookup: await fingerprints(keys, address.lookup),
     });
     if (result === "denied") return null;
@@ -303,17 +309,14 @@ export async function emailRoute(ctx: ActionCtx, path: string, body: Record<stri
   const result = await ctx.runMutation(internal.email.verify, {
     digest: await digest(challenge),
     verifier: await digest(challenge + ":" + entered),
-    session,
+    sessionId: scopedSession,
+    accountId: scopedAccount,
   });
   if (result === "conflict") return status("conflict", 409);
   if (result === "denied") return null;
-  if (session) return Response.json({});
-  const issued = random();
-  const expiresAt = await ctx.runMutation(internal.email.open, {
-    accountId: result.accountId,
-    digest: await sessionDigest(result.accountId, issued),
-  });
-  if (expiresAt === "capacity") return status("capacity", 409);
-  if (expiresAt === "denied") return null;
-  return Response.json({ accountId: result.accountId, token: issued, scope: "manage", expiresAt });
+  if (scopedSession) return Response.json({});
+  const opened = await ctx.runMutation(internal.auth.openEmailSession, { accountId: result.accountId });
+  if (opened === "capacity") return status("capacity", 409);
+  if (opened === "denied") return null;
+  return Response.json(opened);
 }

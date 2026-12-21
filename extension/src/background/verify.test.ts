@@ -24,6 +24,8 @@ const flushMicrotasks = async () => {
 
 (globalThis as unknown as { chrome: unknown }).chrome = {
   runtime: {
+    id: "test-ext",
+    getURL: (p: string) => `chrome-extension://test-ext/${p}`,
     onInstalled: { addListener: vi.fn() },
     onStartup: { addListener: vi.fn() },
     onSuspend: { addListener: vi.fn() },
@@ -55,6 +57,15 @@ vi.mock("../bookmarks", () => ({
     await new Promise((r) => setTimeout(r, 1000));
     events.push("bookmarks-end");
   }),
+  chainExcluded: vi.fn(() => false),
+  createChainReader: vi.fn(() => async (id: string) => [id]),
+  localRules: vi.fn(async () => ({
+    rules: { rulesets: [] },
+    active: false,
+    includeMode: false,
+    excluded: new Set(),
+    included: new Set(),
+  })),
   materializeWaitingLazyRoots: vi.fn(async () => {}),
   registerCapture: vi.fn(),
   setBookmarkCaptureEnabled: vi.fn(),
@@ -103,13 +114,16 @@ vi.mock("../rulesets/fetch", () => ({
 }));
 
 vi.mock("../rulesets", () => ({
+  getEffectiveRules: vi.fn(async () => ({ rulesets: [] })),
   getLoadedRulesets: vi.fn(async () => ({ effective: { rulesets: [] }, unreadable: 0 })),
   invalidateRulesetsMemory: vi.fn(),
+  isUrlBlocked: vi.fn(() => false),
 }));
 
 vi.mock("../tabs", () => ({
   captureOpenTabs: vi.fn(),
   flushPendingTitleDebounces: vi.fn(),
+  readCaptureToggles: vi.fn(async () => ({ bookmarksOn: true, tabsOn: true, groupsOn: true })),
   registerCapture: vi.fn(),
   restoreTab: vi.fn(),
   restoreTabs: vi.fn(),
@@ -261,7 +275,11 @@ describe("first sync after connecting a new device", () => {
   it("does not sync again on a later REFRESH_CAPTURE_CONFIG once the import is done", async () => {
     expect(mockDevice.initialImportCompletedAt).toEqual(expect.any(String));
 
-    messageListener!({ type: "REFRESH_CAPTURE_CONFIG" }, {}, vi.fn());
+    messageListener!(
+      { type: "REFRESH_CAPTURE_CONFIG" },
+      { id: "test-ext", url: "chrome-extension://test-ext/popup.html" },
+      vi.fn(),
+    );
     await flushMicrotasks();
 
     expect(runSyncCalls).toBe(1);
@@ -292,7 +310,11 @@ describe("historyBulkEndMs set before capture registration (Change 2)", () => {
     const putCallsBefore = putDeviceCalls.filter((r) => r.historyBulkEndMs !== undefined).length;
 
     expect(messageListener).toBeDefined();
-    messageListener!({ type: "REFRESH_CAPTURE_CONFIG" }, {}, vi.fn());
+    messageListener!(
+      { type: "REFRESH_CAPTURE_CONFIG" },
+      { id: "test-ext", url: "chrome-extension://test-ext/popup.html" },
+      vi.fn(),
+    );
     await flushMicrotasks();
 
     const putCallsAfter = putDeviceCalls.filter((r) => r.historyBulkEndMs !== undefined).length;
@@ -430,14 +452,22 @@ describe("alarm and push wiring (unchanged behavior)", () => {
       pendingCount = 1;
 
       expect(messageListener).toBeDefined();
-      messageListener!({ type: "SYNC_NOW" }, {}, vi.fn());
+      messageListener!(
+        { type: "SYNC_NOW" },
+        { id: "test-ext", url: "chrome-extension://test-ext/popup.html" },
+        vi.fn(),
+      );
       await flushMicrotasks();
       expect(runSyncCalls).toBe(1);
       const afterFirst = fetchSettingsCalls;
       expect(afterFirst).toBe(1);
 
       // Second SYNC_NOW immediately after: force bypasses the throttle.
-      messageListener!({ type: "SYNC_NOW" }, {}, vi.fn());
+      messageListener!(
+        { type: "SYNC_NOW" },
+        { id: "test-ext", url: "chrome-extension://test-ext/popup.html" },
+        vi.fn(),
+      );
       await flushMicrotasks();
       expect(fetchSettingsCalls).toBe(afterFirst + 1);
     } finally {

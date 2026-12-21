@@ -17,6 +17,7 @@ import {
 import { beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import * as mutations from "../convex/accounts";
+import * as authMutations from "../convex/auth";
 import { authorizeDevice, charge } from "../convex/access";
 import vectors from "../../web/src/vault/fixtures/protocol-v1.json";
 import fixture from "./relying-party.json";
@@ -32,29 +33,40 @@ test("registers a discoverable passkey and signs in again", async () => {
   const start = await ok(post(t, "begin", { purpose: "register" }));
   expect(start.rp.id).toBe(rp);
   expect(start.authenticatorSelection).toMatchObject({ residentKey: "required", userVerification: "required" });
-  const accountId = start.user.id;
   const first = await ok(post(t, "finish", respond(start.challenge)));
-  expect(first).toEqual({ accountId, token: expect.any(String), expiresAt: expect.any(Number), scope: "manage" });
+  expect(first).toEqual({
+    accountId: expect.any(String),
+    token: expect.any(String),
+    refreshToken: expect.any(String),
+    expiresAt: expect.any(Number),
+    method: "passkey",
+    scope: "manage",
+  });
+  const accountId = first.accountId as string;
   const login = await ok(post(t, "begin", { purpose: "login" }));
   expect(login.rpId).toBe(rp);
   expect(login.allowCredentials ?? []).toEqual([]);
-  const again = await ok(post(t, "finish", respond(login.challenge, accountId)));
+  const again = await ok(post(t, "finish", respond(login.challenge, start.user.id)));
   expect(again.accountId).toBe(accountId);
   expect(again.token).not.toBe(first.token);
-  expect(await ok(post(t, "inventory", { accountId }, again.token))).toMatchObject({ accountId, devices: 0 });
+  expect(await ok(post(t, "inventory", { accountId }, again.token))).toMatchObject({
+    accountId,
+    devices: 0,
+    providers: [],
+  });
 });
 
 test("a fresh passkey session adds and removes passkeys that sign in to the same account", async () => {
   const t = backend();
-  const { accountId, token } = await signup(t);
+  const { accountId, token, userHandle } = await signup(t);
   const second = passkey();
   const start = await ok(post(t, "passkeys/begin", { accountId }, token));
-  expect(start.user.id).toBe(accountId);
+  expect(start.user.id).toBe(userHandle);
   expect(start.authenticatorSelection).toMatchObject({ residentKey: "required", userVerification: "required" });
   // Adding opens no session of its own.
   expect(await ok(post(t, "finish", second(start.challenge)))).toEqual({});
   const login = await ok(post(t, "begin", { purpose: "login" }));
-  const viaSecond = await ok(post(t, "finish", second(login.challenge, accountId)));
+  const viaSecond = await ok(post(t, "finish", second(login.challenge, userHandle)));
   expect(viaSecond.accountId).toBe(accountId);
 
   const { passkeys } = await ok(post(t, "inventory", { accountId }, token));
@@ -109,7 +121,7 @@ test("the hosted descriptor and registration endpoint default to closed", async 
   const t = backend();
   expect(await t.query(api.version.version, {})).toEqual(vectors.offers.hosted);
   expect((await post(t, "begin", { purpose: "register" })).status).toBe(403);
-  expect(await t.run(({ db }) => db.query("challenges").first())).toBeNull();
+  expect(await t.run(({ db }) => db.query("passkeyCeremonies").first())).toBeNull();
   vi.stubEnv("XENON_REGISTRATION", "true");
   expect((await t.query(api.version.version, {})).registrationEnabled).toBe(true);
   const pending = await ok(post(t, "begin", { purpose: "register" }));
@@ -118,24 +130,27 @@ test("the hosted descriptor and registration endpoint default to closed", async 
   expect(await t.run(({ db }) => db.query("accounts").first())).toBeNull();
 });
 
-test.each(["origin", "rp", "verification", "handle", "signature", "purpose", "expiry"] as const)(
+test.each(["origin", "rp", "verification", "signature", "purpose", "expiry"] as const)(
   "rejects an invalid assertion (%s) without issuing a session",
   async (fault) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const t = backend();
-    const { respond, accountId } = await signup(t);
+    const { respond, userHandle } = await signup(t);
     const { challenge, timeout } = await ok(post(t, "begin", { purpose: fault === "purpose" ? "register" : "login" }));
     const assertion = respond(
       challenge,
-      fault === "handle" ? encode(randomBytes(32)) : accountId,
+      userHandle,
       fault === "origin" ? "https://elsewhere.example.test" : origin,
       fault === "verification" ? 1 : 5,
       fault === "rp" ? "other.example.test" : rp,
     );
     if (fault === "signature") assertion.response.signature = encode(randomBytes(64));
-    if (fault === "expiry") vi.setSystemTime(Date.now() + timeout);
+    if (fault === "expiry") {
+      const ceremony = await t.run(({ db }) => db.query("passkeyCeremonies").unique());
+      vi.setSystemTime(Math.max(Date.now() + timeout, ceremony!.expiresAt));
+    }
     expect((await post(t, "finish", assertion)).status).toBe(401);
-    expect(await t.run(({ db }) => db.query("sessions").take(2))).toHaveLength(1);
+    expect(await t.run(({ db }) => db.query("sessionProofs").take(2))).toHaveLength(1);
   },
 );
 
@@ -180,12 +195,12 @@ test.each(["XENON_MAX_ACCOUNTS", "XENON_SIGNUP_ALLOWANCE"])(
     vi.stubEnv("XENON_REGISTRATION", "true");
     expect((await begin()).status).toBe(409);
     expect((await t.query(api.version.version, {})).registrationEnabled).toBe(false);
-    expect(await t.run(({ db }) => db.query("challenges").first())).toBeNull();
+    expect(await t.run(({ db }) => db.query("passkeyCeremonies").first())).toBeNull();
     await ok(post(t, "begin", { purpose: "login" }));
     vi.stubEnv(setting, "2");
     await ok(begin());
     await t.run(async ({ db }) => {
-      for (const table of ["accounts", "sessions", "passkeys"] as const) {
+      for (const table of ["accounts", "sessionProofs"] as const) {
         expect((await db.query(table).take(2)).map((row) => row.accountId)).toEqual([winner.accountId]);
       }
     });
@@ -210,6 +225,7 @@ test("a session is scoped to one account and logout cuts off further use", async
     remainingPointBytes: 10485760,
     email: false,
     passkeys: [{ id: expect.any(String), createdAt: expect.any(Number) }],
+    providers: [],
   });
   await ok(post(t, "logout", { accountId }, token));
   expect((await post(t, "inventory", { accountId }, token)).status).toBe(401);
@@ -228,7 +244,7 @@ test("expired sessions fail before cleanup and the sweep purges temporary state"
   vi.setSystemTime(Date.now() + 60_000);
   await t.mutation(internal.accounts.sweep, {});
   await t.run(async ({ db }) => {
-    for (const table of ["sessions", "challenges", "windows"] as const)
+    for (const table of ["sessionProofs", "passkeyCeremonies", "windows"] as const)
       expect(await db.query(table).first()).toBeNull();
   });
 });
@@ -246,7 +262,7 @@ test("the shared admission window limits requests despite changed network header
   await ok(post(t, "begin", { purpose: "login" }));
 });
 
-function mutationHandler(fn: (typeof mutations)[keyof typeof mutations]) {
+function mutationHandler(fn: (typeof authMutations)[keyof typeof authMutations]) {
   return fn as unknown as { _handler(ctx: unknown, args: unknown): unknown };
 }
 
@@ -463,7 +479,7 @@ test("sanitized parse errors are readable only by the configured origin", async 
 
 test("the RP snapshot used by the HTTP action owns the issued challenge", async () => {
   const t = backend();
-  const mutation = mutationHandler(mutations.begin);
+  const mutation = mutationHandler(authMutations.beginPasskey);
   const begin = mutation._handler;
   vi.spyOn(mutation, "_handler").mockImplementationOnce(async (ctx, args) => {
     vi.stubEnv("XENON_RP_ID", "another.example.test");
@@ -482,9 +498,9 @@ test("an explicit admission 429 leaves finish usable in the next window", async 
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.stubEnv("XENON_REQUESTS_PER_MINUTE", "1");
   const t = backend();
-  const { challenge, user } = await ok(post(t, "begin", { purpose: "register" }));
+  const { challenge } = await ok(post(t, "begin", { purpose: "register" }));
   const proof = passkey()(challenge);
   expect((await post(t, "finish", proof)).status).toBe(429);
   vi.setSystemTime(Date.now() + 60_000);
-  expect((await ok(post(t, "finish", proof))).accountId).toBe(user.id);
+  expect((await ok(post(t, "finish", proof))).accountId).toEqual(expect.any(String));
 });

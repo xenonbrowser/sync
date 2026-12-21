@@ -47,11 +47,18 @@ export default defineConfig({
     rollupOptions: {
       input: {
         popup: resolve(__dirname, "popup.html"),
+        "portal-approve": resolve(__dirname, "portal-approve.html"),
         background: resolve(__dirname, "src/background/index.ts"),
+        "portal-content": resolve(__dirname, "src/portal/content.ts"),
       },
       output: {
         banner: target.banner,
-        entryFileNames: (chunk) => (chunk.name === "background" ? "background.js" : "assets/[name]-[hash].js"),
+        entryFileNames: (chunk) =>
+          chunk.name === "background"
+            ? "background.js"
+            : chunk.name === "portal-content"
+              ? "portal-content.js"
+              : "assets/[name]-[hash].js",
         chunkFileNames: "assets/[name]-[hash].js",
         assetFileNames: "assets/[name]-[hash][extname]",
       },

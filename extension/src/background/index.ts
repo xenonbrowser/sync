@@ -92,6 +92,7 @@ import { getLoadedRulesets, invalidateRulesetsMemory } from "../rulesets";
 import { handleTabSend } from "../send-tab/receive";
 import { sendTabToDevice } from "../send-tab/send";
 import { refreshSendTabMenu, registerSendTabMenu } from "../send-tab/menu";
+import { createRuntimeMessageRouter, portalBridge } from "../portal/bridge";
 import { singleFlight } from "../util/single-flight";
 import { platform } from "@platform";
 
@@ -610,6 +611,7 @@ async function handleMessage(message: PopupMessage | undefined): Promise<unknown
     case "DELETE_RESTORE_POINT":
       return restorePointService.remove(message.pointId);
     case "DEVICE_DISCONNECTED": {
+      portalBridge.clearAll();
       await disconnectWebSocket();
       await clearSyncBlockedState();
       await clearRestorePointTriggerState();
@@ -627,22 +629,27 @@ async function handleMessage(message: PopupMessage | undefined): Promise<unknown
   }
 }
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  // Only this extension's own popup may drive these handlers — one message
-  // type wipes all local data, so a forged sender must never reach it.
-  if (sender.id !== chrome.runtime.id) {
-    sendResponse({ error: "untrusted_sender" });
-    return false;
-  }
-
-  handleMessage(message)
-    .then(sendResponse)
-    .catch((e) => {
-      console.error("Xenon Sync: message handling failed", e);
-      sendResponse({ error: "internal_error" });
-    });
-  return true; // keep the channel open for the async response
+chrome.tabs?.onRemoved?.addListener((tabId) => {
+  portalBridge.revokeTab(tabId);
 });
+
+chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
+  if (typeof changeInfo.url === "string") portalBridge.onTabUpdated(tabId, changeInfo.url);
+});
+
+chrome.windows?.onRemoved?.addListener((windowId) => {
+  portalBridge.onApprovalWindowClosed(windowId);
+});
+
+chrome.runtime.onMessage.addListener(
+  createRuntimeMessageRouter({
+    getRuntimeId: () => chrome.runtime.id,
+    getExtensionBaseUrl: () => chrome.runtime.getURL(""),
+    bridge: portalBridge,
+    handleExtensionMessage: (message) => handleMessage(message as PopupMessage | undefined),
+    onError: (context, err) => console.error(`Xenon Sync: ${context}`, err),
+  }),
+);
 
 // No upload can survive a worker restart, so in-flight rows are reset on
 // every start. Independent of crypto, so it runs as early as possible.
