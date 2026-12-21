@@ -82,7 +82,7 @@ closes_registration() {
     status=$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -H 'x-protocol-version: 1' \
         -X POST "$origin/api/xenon/v1/auth/register" -d "$(jq -nc --arg key "$key" '{email: "closed@example.test",
             authKey: $key, kdfSalt: "AAECAwQFBgcICQoLDA0ODw", kdfParams: {m: 19456, t: 2, p: 1}, wrappedAk: "wrapped",
-            recoveryAuthKey: $key, recoveryWrappedAk: "recovery-wrapped"}')")
+            recoveryAuthKey: $key, recoveryWrappedAk: "recovery-wrapped", approvalPublicKey: $key}')")
     [ "$status" = 403 ]
 }
 # Records a guide's own failure, keeps its log next to the evidence and shows its end.

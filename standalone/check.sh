@@ -90,6 +90,7 @@ uuid() { node -p 'crypto.randomUUID()'; }
 # Clients derive these; the server takes any 32 bytes.
 auth_key=$(node -p 'crypto.randomBytes(32).toString("base64url")')
 recovery_key=$(node -p 'crypto.randomBytes(32).toString("base64url")')
+approval_key=$(node -p 'crypto.randomBytes(32).toString("base64url")')
 
 # --- refusals --------------------------------------------------------------
 refused "mount a persistent volume" "a container without a volume"
@@ -121,7 +122,7 @@ curl -fsS "$base/devices" | grep -q '<div id="root">' || die "client route"
 pass "serves the dashboard and API from one origin"
 
 # --- data --------------------------------------------------------------------
-register='{"email":"'"$email"'","authKey":"'"$auth_key"'","kdfSalt":"AAECAwQFBgcICQoLDA0ODw","kdfParams":{"m":19456,"t":2,"p":1},"wrappedAk":"wrapped","recoveryAuthKey":"'"$recovery_key"'","recoveryWrappedAk":"recovery-wrapped"}'
+register='{"email":"'"$email"'","authKey":"'"$auth_key"'","kdfSalt":"AAECAwQFBgcICQoLDA0ODw","kdfParams":{"m":19456,"t":2,"p":1},"wrappedAk":"wrapped","recoveryAuthKey":"'"$recovery_key"'","recoveryWrappedAk":"recovery-wrapped","approvalPublicKey":"'"$approval_key"'"}'
 call -X POST "$api/auth/register" -d "$register" >/dev/null
 token=$(call -X POST "$api/devices/register" -d '{"email":"'"$email"'","authKey":"'"$auth_key"'","name":"Laptop"}' | jq -r .accessToken)
 operation=$(uuid)
