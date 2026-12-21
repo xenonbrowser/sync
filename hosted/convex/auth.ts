@@ -133,7 +133,7 @@ export const createAuthAccount = internalMutation({
     if (admission === "capacity") throw new ConvexError({ code: "capacity" });
     const { current, ...counts } = admission;
     if (current) await db.patch(current._id, counts);
-    else await db.insert("capacity", { ...counts, usedBytes: 0 });
+    else await db.insert("capacity", counts);
     const providers = (oauthProviders as readonly string[]).includes(method.name)
       ? [method.name as OAuthProvider]
       : undefined;

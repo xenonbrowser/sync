@@ -6,7 +6,7 @@ import { expect, test, vi } from "vitest";
 import vectors from "../../web/src/vault/fixtures/protocol-v1.json";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
-import { backend, device, download, hexOf, rp, signup, v7, type Proof } from "./backend";
+import { appended, backend, device, download, hexOf, rp, signup, v7, type Proof } from "./backend";
 import { declaredSteps, declaredTraces, pairingTraces, record } from "./conformance";
 
 // Wire bytes per fixture byte, as in the Rust runner. The fixture's charges
@@ -140,7 +140,7 @@ async function adapter(trace: Trace) {
               return "aborted";
             });
         }
-        const result = await t.mutation(api.sync.append, args);
+        const result = await appended(t, args);
         if (!result) return "denied";
         head = result.serverCursor;
         if (result.accepted.length) return "accepted";
@@ -232,7 +232,7 @@ async function adapter(trace: Trace) {
           size: step.bytes!,
           sha256: hexOf(file.bytes),
         });
-        if (result === null || typeof result === "string" || result.published) return result;
+        if (result === null || typeof result === "string" || "error" in result || result.published) return result;
         begun = result;
         return "reserved";
       }

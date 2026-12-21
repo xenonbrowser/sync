@@ -21,9 +21,12 @@ lists aggregates among the data the service keeps.
 - **Request totals.** The account HTTP router counts each admitted request
   once by route, status class and handling time, after admission. A failure
   to count never changes the response.
-- **One row per name and day.** The `metrics` table holds an allowlisted
-  name, a UTC day and a running total. Nothing else: no account, device,
-  request, address, network address or precise time.
+- **Sixteen rows per name and day.** The `metrics` table holds an
+  allowlisted name, a UTC day, a shard number from 0 to 15 and a running
+  total. Each count adds to a shard picked at random, so busy names do not
+  serialize unrelated accounts' writes, and the report sums the shards.
+  Nothing else: no account, device, request, address, network address or
+  precise time.
 - **Gauges at day close.** Account totals, the connected-device distribution
   and storage describe the moment a closed day is sealed for export. With
   export on, that is about an hour after midnight UTC. A day sealed more than
@@ -154,9 +157,9 @@ clear text. Object content, titles and URLs stay encrypted.
 | `storage.read_failed` | counter | operations | Chunk reads refused because stored bytes were missing or altered. |
 | `storage.write_failed` | counter | operations | Chunk writes that File Storage failed. |
 | `storage.cleanup_failed` | counter | operations | Removals of retired bytes that failed and will be retried. |
-| `storage.used_mib` | gauge | MiB | Charged bytes across the deployment. |
-| `storage.reserved_mib` | gauge | MiB | Reserved bytes: cleanup reservations and open uploads. |
-| `storage.receipt_slots` | gauge | slots | Receipt slots in use across the deployment. |
+| `storage.used_mib` | gauge | MiB | Charged replication bytes plus published restore point bytes, summed over accounts. |
+| `storage.reserved_mib` | gauge | MiB | Cleanup reservations of live replicated objects, summed over accounts. |
+| `storage.receipt_slots` | gauge | slots | Receipt slots in use, summed over accounts. |
 
 ### Requests and availability
 

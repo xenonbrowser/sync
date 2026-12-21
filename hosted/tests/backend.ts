@@ -6,9 +6,11 @@ import { registerAppleOauth } from "@convex-dev/auth/components/apple/test";
 import { registerGoogleOauth } from "@convex-dev/auth/components/google/test";
 import { registerGithubOauth } from "@convex-dev/auth/components/github/test";
 import vectors from "../../web/src/vault/fixtures/protocol-v1.json";
+import type { FunctionArgs } from "convex/server";
 import { convexTest } from "convex-test";
 import { beforeEach, afterEach, expect, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
+import { globalBytes, globalReceipts } from "../convex/access";
 import schema from "../convex/schema";
 import fixture from "./relying-party.json";
 
@@ -228,7 +230,7 @@ export async function upload(t: Backend, proof: Proof, bytes: Uint8Array, id = v
     size: bytes.length,
     sha256: hexOf(bytes),
   });
-  if (begun === null || typeof begun === "string") return begun;
+  if (begun === null || typeof begun === "string" || "error" in begun) return begun;
   if (begun.published) return "published";
   for (const index of begun.missing) {
     const part = bytes.subarray(index * begun.chunkBytes, (index + 1) * begun.chunkBytes);
@@ -236,6 +238,36 @@ export async function upload(t: Backend, proof: Proof, bytes: Uint8Array, id = v
     if (stored !== "stored") return stored;
   }
   return t.action(api.points.publish, { ...proof, id });
+}
+
+// A device's append, which a test never expects to be rate limited.
+export async function appended(t: Backend, args: FunctionArgs<typeof api.sync.append>) {
+  const receipt = await t.mutation(api.sync.append, args);
+  if (receipt && "error" in receipt) throw Error(receipt.error);
+  return receipt;
+}
+
+// Every account's lease (what it stores, reserves, holds in restore points
+// and keeps unspent), the bytes of deleted accounts still awaiting removal,
+// and what the pool has not leased add up to exactly the global limits.
+export async function expectBalanced(t: Backend) {
+  const sum = <T>(rows: T[], of: (row: T) => number | undefined) => rows.reduce((n, row) => n + (of(row) ?? 0), 0);
+  const { leases, pool } = await t.run(async ({ db }) => {
+    const accounts = await db.query("accounts").collect();
+    const files = await db.query("files").collect();
+    const cleanup = await db.query("cleanup").collect();
+    const capacity = (await db.query("capacity").unique())!;
+    return {
+      leases: [
+        sum(accounts, (a) => a.usedBytes + (a.reservedBytes ?? 0) + (a.leaseBytes ?? 0)) +
+          sum(files, (f) => f.size) +
+          sum(cleanup, (c) => c.bytes),
+        sum(accounts, (a) => (a.receiptSlots ?? 0) + (a.leaseReceipts ?? 0)),
+      ],
+      pool: [globalBytes() - (capacity.leasedBytes ?? 0), globalReceipts() - (capacity.leasedReceipts ?? 0)],
+    };
+  });
+  expect([leases[0] + pool[0], leases[1] + pool[1]]).toEqual([globalBytes(), globalReceipts()]);
 }
 
 // Every chunk of a point, each a checked request, or the first refusal.

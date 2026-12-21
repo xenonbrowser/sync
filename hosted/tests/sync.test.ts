@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
-import { backend, stored, trace as fixture } from "./backend";
+import { appended, backend, expectBalanced, stored, trace as fixture } from "./backend";
 
 const token = () => randomBytes(32).toString("base64url");
 const envelope = (bytes = 48) => ({
@@ -16,7 +16,7 @@ async function setup() {
   const t = backend();
   const accountId = token();
   await t.run(async ({ db }) => {
-    await db.insert("capacity", { accounts: 1, usedBytes: 0 });
+    await db.insert("capacity", { accounts: 1 });
     await db.insert("accounts", { accountId, generation: 1, usedBytes: 0 });
   });
   async function enroll(deviceId: string) {
@@ -106,18 +106,18 @@ async function compact({ t, a, b }: Setup, cursor: number) {
   return t.mutation(api.sync.compact, a);
 }
 
-test.each(["ACCOUNT_BYTES", "GLOBAL_BYTES"])("concurrent writers share the last %s reservation", async (key) => {
+test.each(["ACCOUNT_BYTES"])("concurrent writers share the last %s reservation", async (key) => {
   const { t, a, b } = await replicas();
   const left = operation(),
     right = operation();
   vi.stubEnv("XENON_" + key, String(JSON.stringify(left.payload).length + 256));
   const results = await Promise.all(
-    [a, b].map((device, i) => t.mutation(api.sync.append, { ...device, operations: [i ? right : left] })),
+    [a, b].map((device, i) => appended(t, { ...device, operations: [i ? right : left] })),
   );
   expect(results.flatMap((row) => row!.accepted)).toHaveLength(1);
   expect(results.flatMap((row) => row!.rejected)).toMatchObject([{ reason: "storage_quota_exceeded" }]);
   const winner = results[0]!.accepted.length ? { ...a, operations: [left] } : { ...b, operations: [right] };
-  expect(await t.mutation(api.sync.append, winner)).toMatchObject({
+  expect(await appended(t, winner)).toMatchObject({
     duplicate: [winner.operations[0].operationId],
     serverCursor: 1,
   });
@@ -131,9 +131,7 @@ test("compaction waits for acknowledgements and charges only surviving settings"
   const newer = operation(2, "settings", "set", first.objectId);
   const rules = { ...operation(3, "ruleset", "set"), revision: 1 };
   const operations = [first, newer, rules];
-  expect((await t.mutation(api.sync.append, { ...a, operations }))?.accepted).toEqual(
-    operations.map((op) => op.operationId),
-  );
+  expect((await appended(t, { ...a, operations }))?.accepted).toEqual(operations.map((op) => op.operationId));
   expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 4 })).toBeNull();
   expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 3 })).toBe(3);
   expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 1 })).toBe(3);
@@ -146,7 +144,7 @@ test("compaction waits for acknowledgements and charges only surviving settings"
     page?.objects.flatMap((o) => o.layers.map((l) => l.payload)).sort((x, y) => x.nonce.localeCompare(y.nonce)),
   ).toEqual([newer.payload, rules.payload].sort((x, y) => x.nonce.localeCompare(y.nonce)));
   expect((await t.query(api.sync.usage, b))?.used).toBe(2 * size);
-  expect((await t.run(({ db }) => db.query("capacity").unique()))?.usedBytes).toBe(2 * size);
+  await expectBalanced(t);
 });
 
 test("oversize, disallowed and plaintext records consume no sequence, quota or notification", async () => {
@@ -165,15 +163,15 @@ test("oversize, disallowed and plaintext records consume no sequence, quota or n
     { ...op, objectId: marker },
     { ...op, deviceSequence: Number.MAX_SAFE_INTEGER + 1 },
   ];
-  const result = await t.mutation(api.sync.append, { ...a, operations });
+  const result = await appended(t, { ...a, operations });
   expect(result?.rejected).toHaveLength(operations.length);
-  expect(await t.mutation(api.sync.append, { ...a, operations: Array(17).fill(op) })).toBeNull();
+  expect(await appended(t, { ...a, operations: Array(17).fill(op) })).toBeNull();
   const signal = await t.query(api.live.watch, { ...b, listener });
   expect(signal).toEqual({ head: 0, tab: null });
   expect((await t.query(api.sync.usage, b))?.used).toBe(0);
   const rows = await stored(t);
   expect(JSON.stringify([signal, rows, result, logs.map((spy) => spy.mock.calls)])).not.toContain(marker);
-  expect(await t.mutation(api.sync.append, { ...a, operations: [op] })).toMatchObject({
+  expect(await appended(t, { ...a, operations: [op] })).toMatchObject({
     accepted: [op.operationId],
     serverCursor: 1,
   });
@@ -184,13 +182,13 @@ test.each(["tab", "window", "tabGroup"])(
   async (objectType) => {
     const { t, a, b } = await replicas();
     const op = operation(1, objectType);
-    expect((await t.mutation(api.sync.append, { ...a, operations: [op] }))?.accepted).toEqual([]);
+    expect((await appended(t, { ...a, operations: [op] }))?.accepted).toEqual([]);
     await t.mutation(api.sync.select, { ...a, collections: ["tabs"] });
-    expect((await t.mutation(api.sync.append, { ...a, operations: [op] }))?.accepted).toEqual([op.operationId]);
+    expect((await appended(t, { ...a, operations: [op] }))?.accepted).toEqual([op.operationId]);
     expect(await t.query(api.sync.changes, { ...b, cursor: 0 })).toMatchObject({ operations: [], nextCursor: 1 });
     await t.mutation(api.sync.select, { ...b, collections: ["tabs"] });
     const edit = operation(1, objectType, "update", op.objectId);
-    expect((await t.mutation(api.sync.append, { ...b, operations: [edit] }))?.rejected).toEqual([
+    expect((await appended(t, { ...b, operations: [edit] }))?.rejected).toEqual([
       { operationId: edit.operationId, reason: "invalid_owner" },
     ]);
     expect((await t.query(api.sync.changes, { ...b, cursor: 0 }))?.operations).toEqual([
@@ -203,7 +201,7 @@ test("simultaneous edits have stable tie ordering across page and snapshot bound
   const { t, a, b } = await replicas();
   const base = operation();
   const batch = Array.from({ length: 8 }, (_, i) => (i === 0 ? base : operation(i + 1)));
-  await t.mutation(api.sync.append, { ...a, operations: batch });
+  await appended(t, { ...a, operations: batch });
   const right = operation(9, "bookmark", "update", base.objectId);
   const left = operation(9, "bookmark", "update", base.objectId);
   const results = await Promise.all(
@@ -212,7 +210,7 @@ test("simultaneous edits have stable tie ordering across page and snapshot bound
         [a, left],
         [b, right],
       ] as const
-    ).map(([device, op]) => t.mutation(api.sync.append, { ...device, operations: [op] })),
+    ).map(([device, op]) => appended(t, { ...device, operations: [op] })),
   );
   expect(results.map((row) => row?.serverCursor).sort((x, y) => x! - y!)).toEqual([9, 10]);
   const page = await t.query(api.sync.changes, { ...a, cursor: 0 });
@@ -269,7 +267,7 @@ test.each(["revoke", "rotate", "expire"])(
       a.generation = (await rotate(action === "revoke" ? [a] : [a, b]))!;
       expect(a.generation).toBe(2);
     }
-    expect((await t.mutation(api.sync.append, { ...a, operations: [op] }))?.accepted).toEqual([op.operationId]);
+    expect((await appended(t, { ...a, operations: [op] }))?.accepted).toEqual([op.operationId]);
     expect(await watch()).toBeNull();
     // A rotated device stays a valid target, but its old listener is gone.
     expect(await send()).toBe(action === "rotate" ? "unavailable" : "denied");
@@ -277,7 +275,7 @@ test.each(["revoke", "rotate", "expire"])(
     expect(await t.mutation(api.live.take, { ...b, listener })).toBeNull();
     expect(await t.query(api.sync.changes, { ...b, cursor: 0 })).toBeNull();
     expect(await t.query(api.sync.readSnapshot, b)).toBeNull();
-    expect(await t.mutation(api.sync.append, { ...b, operations: [op] })).toBeNull();
+    expect(await appended(t, { ...b, operations: [op] })).toBeNull();
     expect(await t.mutation(api.sync.acknowledge, { ...b, cursor: 1 })).toBeNull();
   },
 );
@@ -296,7 +294,7 @@ test("a different account cannot use a listener or read another account's change
   });
   await t.mutation(api.sync.select, { ...foreign, collections: ["bookmarks"] });
   const listener = (await t.mutation(api.live.open, b))!;
-  await t.mutation(api.sync.append, { ...a, operations: [operation()] });
+  await appended(t, { ...a, operations: [operation()] });
   expect((await t.query(api.live.watch, { ...b, listener }))?.head).toBe(1);
   expect(await t.query(api.live.watch, { ...foreign, listener })).toBeNull();
   expect(await t.query(api.sync.changes, { ...foreign, cursor: 0 })).toMatchObject({ operations: [], nextCursor: 0 });
@@ -348,25 +346,23 @@ test("an over-quota operation can retry before a smaller batch suffix", async ()
   const large = { ...operation(), payload: envelope(1024) };
   vi.stubEnv("XENON_ACCOUNT_BYTES", String(JSON.stringify(small.payload).length + 256));
   const args = { ...a, operations: [large, small] };
-  const refused = await t.mutation(api.sync.append, args);
+  const refused = await appended(t, args);
   expect(refused?.serverCursor).toBe(0);
   vi.stubEnv("XENON_ACCOUNT_BYTES", undefined);
-  expect((await t.mutation(api.sync.append, args))?.accepted).toEqual([large.operationId, small.operationId]);
+  expect((await appended(t, args))?.accepted).toEqual([large.operationId, small.operationId]);
 });
 
 test("a concurrent ruleset change must rebase on the committed revision", async () => {
   const { t, a, b } = await setup();
   for (const d of [a, b]) await t.mutation(api.sync.select, { ...d, collections: ["rules"] });
   const first = operation(1, "ruleset", "set");
-  expect((await t.mutation(api.sync.append, { ...a, operations: [first] }))?.accepted).toEqual([]);
+  expect((await appended(t, { ...a, operations: [first] }))?.accepted).toEqual([]);
   const create = { ...first, revision: 1 };
-  expect((await t.mutation(api.sync.append, { ...a, operations: [create] }))?.accepted).toEqual([create.operationId]);
+  expect((await appended(t, { ...a, operations: [create] }))?.accepted).toEqual([create.operationId]);
   const stale = { ...operation(1, "ruleset", "set", first.objectId), revision: 1 };
-  expect((await t.mutation(api.sync.append, { ...b, operations: [stale] }))?.rejected).toMatchObject([
-    { reason: "revision_conflict" },
-  ]);
+  expect((await appended(t, { ...b, operations: [stale] }))?.rejected).toMatchObject([{ reason: "revision_conflict" }]);
   const update = { ...stale, revision: 2, payload: envelope() };
-  expect((await t.mutation(api.sync.append, { ...b, operations: [update] }))?.accepted).toEqual([update.operationId]);
+  expect((await appended(t, { ...b, operations: [update] }))?.accepted).toEqual([update.operationId]);
 });
 
 test.each([
@@ -377,15 +373,16 @@ test.each([
   await t.mutation(api.sync.select, { ...a, collections: [collection] });
   const create = { ...operation(1, type), payload: envelope(1024) };
   const cleanup = operation(2, type, verb, create.objectId);
-  expect((await t.mutation(api.sync.append, { ...a, operations: [create] }))?.accepted).toEqual([create.operationId]);
+  // Exactly the object and its cleanup reservation: no slack is left to lease.
+  const ceiling = JSON.stringify(create.payload).length + 256;
+  vi.stubEnv("XENON_" + key, String(ceiling));
+  expect((await appended(t, { ...a, operations: [create] }))?.accepted).toEqual([create.operationId]);
   expect(await compact({ t, a, b }, 1)).toBe(1);
   const current = (await t.query(api.sync.usage, a))!;
-  const ceiling = current.limit - current.remaining;
-  vi.stubEnv("XENON_" + key, String(ceiling));
-  expect((await t.query(api.sync.usage, a))?.remaining).toBe(0);
+  expect(current.remaining).toBe(0);
   const retry = { ...a, operations: [cleanup] };
-  expect((await t.mutation(api.sync.append, retry))?.accepted).toEqual([cleanup.operationId]);
-  expect((await t.mutation(api.sync.append, retry))?.duplicate).toEqual([cleanup.operationId]);
+  expect((await appended(t, retry))?.accepted).toEqual([cleanup.operationId]);
+  expect((await appended(t, retry))?.duplicate).toEqual([cleanup.operationId]);
   const size = JSON.stringify(cleanup.payload).length;
   expect((await t.query(api.sync.usage, a))?.used).toBe(current.used + size);
   expect(current.used + size).toBeLessThanOrEqual(ceiling);
@@ -393,19 +390,19 @@ test.each([
   expect((await t.query(api.sync.readSnapshot, a))?.objects[0].deleted).toBe(true);
   expect(await t.query(api.sync.usage, a)).toMatchObject({ used: size, remaining: ceiling - size });
   const next = operation(3, type);
-  expect((await t.mutation(api.sync.append, { ...a, operations: [next] }))?.accepted).toEqual([next.operationId]);
+  expect((await appended(t, { ...a, operations: [next] }))?.accepted).toEqual([next.operationId]);
 });
 
 test("replay survives deselection while new writes remain disabled", async () => {
   const { t, a, b } = await replicas();
   const first = operation();
   const write = { ...a, operations: [first] };
-  expect((await t.mutation(api.sync.append, write))?.accepted).toEqual([first.operationId]);
+  expect((await appended(t, write))?.accepted).toEqual([first.operationId]);
   await t.mutation(api.sync.select, { ...a, collections: ["tabs"] });
-  expect((await t.mutation(api.sync.append, write))?.duplicate).toEqual([first.operationId]);
+  expect((await appended(t, write))?.duplicate).toEqual([first.operationId]);
   expect(await compact({ t, a, b }, 1)).toBe(1);
   const next = operation(2);
-  expect(await t.mutation(api.sync.append, { ...a, operations: [first, next] })).toMatchObject({
+  expect(await appended(t, { ...a, operations: [first, next] })).toMatchObject({
     duplicate: [first.operationId],
     rejected: [{ operationId: next.operationId, reason: "unsupported_collection" }],
     serverCursor: 1,
@@ -417,11 +414,11 @@ test("a higher accepted sequence never acknowledges an ownership refusal", async
   const refused = operation(1, "bookmark", "update");
   const accepted = operation(2);
   const args = { ...a, operations: [refused, accepted] };
-  const result = await t.mutation(api.sync.append, args);
+  const result = await appended(t, args);
   expect(result?.rejected).toEqual([{ operationId: refused.operationId, reason: "invalid_owner" }]);
   expect(result?.accepted).toEqual([accepted.operationId]);
   expect(await compact({ t, a, b }, 1)).toBe(1);
-  const replay = await t.mutation(api.sync.append, args);
+  const replay = await appended(t, args);
   expect(replay?.duplicate).toEqual([accepted.operationId]);
   expect(replay?.rejected).toEqual([{ operationId: refused.operationId, reason: "sequence_retired" }]);
 });
@@ -431,7 +428,7 @@ test("snapshot recovery keeps the only encrypted URL update after eight unrelate
   const create = operation();
   const edits = Array.from({ length: 9 }, (_, i) => operation(i + 2, "bookmark", "update", create.objectId));
   const ops = [create, ...edits];
-  expect((await t.mutation(api.sync.append, { ...a, operations: ops }))?.accepted).toHaveLength(ops.length);
+  expect((await appended(t, { ...a, operations: ops }))?.accepted).toHaveLength(ops.length);
   expect(await compact({ t, a, b }, 10)).toBe(8);
   expect(await t.mutation(api.sync.compact, a)).toBe(10);
   const snapshot = await t.query(api.sync.readSnapshot, b);
@@ -444,7 +441,7 @@ test("long opaque histories page without gaps and release their charge on replac
   const first = operation();
   const ops = [first, ...Array.from({ length: 26 }, (_, i) => operation(i + 2, "bookmark", "update", first.objectId))];
   for (const batch of [ops.slice(0, 16), ops.slice(16)])
-    expect((await t.mutation(api.sync.append, { ...a, operations: batch }))?.accepted).toHaveLength(batch.length);
+    expect((await appended(t, { ...a, operations: batch }))?.accepted).toHaveLength(batch.length);
   await compact({ t, a, b }, ops.length);
   for (const floor of [16, 24, 27]) expect(await t.mutation(api.sync.compact, a)).toBe(floor);
   const page = (await t.query(api.sync.readSnapshot, b))!;
@@ -460,7 +457,7 @@ test("long opaque histories page without gaps and release their charge on replac
   );
   expect(all.map((op) => op.operationId)).toEqual(ops.map((op) => op.operationId));
   const replacement = operation(28, "bookmark", "restore", first.objectId);
-  await t.mutation(api.sync.append, { ...a, operations: [replacement] });
+  await appended(t, { ...a, operations: [replacement] });
   expect(await compact({ t, a, b }, 28)).toBe(28);
   expect(await t.query(api.sync.earlier, lookup)).toBeNull();
   expect((await t.query(api.sync.earlier, { ...lookup, floor: 28 }))?.layers).toEqual([]);
@@ -482,8 +479,8 @@ test.each(["delete first", "edit first"])(
       { ...b, operations: [edit] },
     ];
     if (order === "edit first") writes.reverse();
-    await t.mutation(api.sync.append, { ...a, operations: [base, ...filler] });
-    for (const request of writes) expect((await t.mutation(api.sync.append, request))?.accepted).toHaveLength(1);
+    await appended(t, { ...a, operations: [base, ...filler] });
+    for (const request of writes) expect((await appended(t, request))?.accepted).toHaveLength(1);
     expect(await compact({ t, a, b }, 9)).toBe(8);
     expect(await t.mutation(api.sync.compact, a)).toBe(9);
     const first = (await t.query(api.sync.readSnapshot, b))!;
@@ -502,14 +499,14 @@ test("a decisive bookmark delete fences higher ordered spilled moves before swee
     lamportTimestamp: 100 + i,
   }));
   const ops = [create, ...moves];
-  for (const batch of [ops.slice(0, 16), ops.slice(16)]) await t.mutation(api.sync.append, { ...a, operations: batch });
+  for (const batch of [ops.slice(0, 16), ops.slice(16)]) await appended(t, { ...a, operations: batch });
   await compact({ t, a, b }, 20);
   await t.mutation(api.sync.compact, a);
   await t.mutation(api.sync.compact, a);
   const lookup = { ...b, objectId: create.objectId };
   expect((await t.query(api.sync.earlier, { ...lookup, floor: 20 }))?.layers).toHaveLength(2);
   const remove = { ...operation(1, "bookmark", "delete", create.objectId), lamportTimestamp: 2 };
-  await t.mutation(api.sync.append, { ...b, operations: [remove] });
+  await appended(t, { ...b, operations: [remove] });
   expect(await compact({ t, a, b }, 21)).toBe(21);
   expect((await t.query(api.sync.earlier, { ...lookup, floor: 21 }))?.layers).toEqual([]);
   const size = JSON.stringify(remove.payload).length;
@@ -522,15 +519,15 @@ test("a partial update cannot revive a retired base without an explicit restore"
   const { t, a, b } = await replicas();
   const create = operation();
   const remove = operation(2, "bookmark", "delete", create.objectId);
-  await t.mutation(api.sync.append, { ...a, operations: [create, remove] });
+  await appended(t, { ...a, operations: [create, remove] });
   expect(await compact({ t, a, b }, 2)).toBe(2);
   const late = operation(3, "bookmark", "update", create.objectId);
-  expect((await t.mutation(api.sync.append, { ...a, operations: [late] }))?.rejected).toEqual([
+  expect((await appended(t, { ...a, operations: [late] }))?.rejected).toEqual([
     { operationId: late.operationId, reason: "restore_required" },
   ]);
   const restore = operation(4, "bookmark", "restore", create.objectId);
   const edit = operation(5, "bookmark", "update", create.objectId);
-  expect((await t.mutation(api.sync.append, { ...a, operations: [restore, edit] }))?.accepted).toEqual([
+  expect((await appended(t, { ...a, operations: [restore, edit] }))?.accepted).toEqual([
     restore.operationId,
     edit.operationId,
   ]);
@@ -544,7 +541,7 @@ test.each(["ACCOUNT_RECEIPTS", "GLOBAL_RECEIPTS"])("replacement cannot recycle t
   const second = operation(2, "settings", "set", first.objectId);
   const third = operation(3, "settings", "set", first.objectId);
   const remove = operation(4, "settings", "delete", first.objectId);
-  const append = (...operations: ReturnType<typeof operation>[]) => t.mutation(api.sync.append, { ...a, operations });
+  const append = (...operations: ReturnType<typeof operation>[]) => appended(t, { ...a, operations });
   expect((await append(first, second))?.accepted).toHaveLength(2);
   expect(await compact({ t, a, b }, 2)).toBe(2);
   expect((await append(third))?.rejected).toEqual([
@@ -558,7 +555,7 @@ test.each(["ACCOUNT_RECEIPTS", "GLOBAL_RECEIPTS"])("replacement cannot recycle t
 test("snapshot continuation never exposes a deselected object ID", async () => {
   const { t, a, b } = await replicas();
   const operations = Array.from({ length: 5 }, (_, i) => operation(i + 1));
-  await t.mutation(api.sync.append, { ...a, operations });
+  await appended(t, { ...a, operations });
   await compact({ t, a, b }, 5);
   await t.mutation(api.sync.select, { ...b, collections: [] });
   const first = (await t.query(api.sync.readSnapshot, b))!;

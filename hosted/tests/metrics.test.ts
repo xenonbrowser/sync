@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import * as metrics from "../convex/metrics";
-import { backend, device, ok, post, rp, signup, type Backend, type Proof } from "./backend";
+import { appended, backend, device, ok, post, rp, signup, type Backend, type Proof } from "./backend";
 
 const host = "https://eu.i.posthog.com";
 const key = "phc_" + "A1b2C3d4".repeat(5);
@@ -40,7 +40,9 @@ const bookmark = (deviceSequence: number, operationId = randomUUID()) => ({
 
 async function totals(t: Backend) {
   const rows = await t.run(({ db }) => db.query("metrics").collect());
-  return Object.fromEntries(rows.map(({ name, value }) => [name, value]));
+  const sums: Record<string, number> = {};
+  for (const { name, value } of rows) sums[name] = (sums[name] ?? 0) + value;
+  return sums;
 }
 
 // `size` accounts, each with one device that writes one bookmark and
@@ -52,7 +54,7 @@ async function deployment(t: Backend, size: number) {
     const proof = await device(t, accountId);
     await t.mutation(api.sync.select, { ...proof, collections: ["bookmarks"] });
     const op = bookmark(1);
-    for (let attempt = 0; attempt < 2; attempt++) await t.mutation(api.sync.append, { ...proof, operations: [op] });
+    for (let attempt = 0; attempt < 2; attempt++) await appended(t, { ...proof, operations: [op] });
     await ok(post(t, "inventory", { accountId }, token, headers));
     people.push({ token, proof });
   }
@@ -87,8 +89,8 @@ test("a retried operation counts once and a refused one apart from it", async ()
   const t = backend();
   const [{ proof }] = await deployment(t, 1);
   const conflicting = bookmark(2, randomUUID());
-  await t.mutation(api.sync.append, { ...proof, operations: [conflicting] });
-  const reply = await t.mutation(api.sync.append, {
+  await appended(t, { ...proof, operations: [conflicting] });
+  const reply = await appended(t, {
     ...proof,
     operations: [{ ...conflicting, payload: bookmark(2).payload }],
   });
@@ -119,8 +121,10 @@ test("the daily report carries the expected totals and nothing that identifies a
   // One rare action, and a stored row outside the dictionary.
   const [{ proof }] = people;
   const unreadable = { ...bookmark(2), payload: { ...bookmark(2).payload, v: 1 } };
-  expect((await t.mutation(api.sync.append, { ...proof, operations: [unreadable] }))?.rejected).toHaveLength(1);
-  await t.run(({ db }) => db.insert("metrics", { day, name: "accounts.created." + proof.accountId, value: 50 }));
+  expect((await appended(t, { ...proof, operations: [unreadable] }))?.rejected).toHaveLength(1);
+  await t.run(({ db }) =>
+    db.insert("metrics", { day, name: "accounts.created." + proof.accountId, shard: 0, value: 50 }),
+  );
   const provider = posthog();
   await report(t);
   expect(provider.bodies).toHaveLength(1);
@@ -171,7 +175,7 @@ test("an unreachable provider never interrupts Sync and keeps the day for the ne
   await report(t);
   // Sign-up and replication carry on during the outage.
   await signup(t);
-  const reply = await t.mutation(api.sync.append, { ...proof, operations: [bookmark(2)] });
+  const reply = await appended(t, { ...proof, operations: [bookmark(2)] });
   expect(reply?.accepted).toHaveLength(1);
   await report(t, day + dayMs + 3 * 3_600_000);
   expect(provider.fetch).toHaveBeenCalledTimes(2);
@@ -292,7 +296,7 @@ test("a sealed day is not sent once the deployment falls below the threshold", a
 test("the population check fails closed when erasures outnumber one scan", async () => {
   const t = backend();
   await t.run(async ({ db }) => {
-    await db.insert("capacity", { accounts: metrics.erasureScan + metrics.minimum, usedBytes: 0 });
+    await db.insert("capacity", { accounts: metrics.erasureScan + metrics.minimum });
     for (let i = 0; i < metrics.erasureScan; i++)
       await db.insert("accounts", { accountId: String(i), generation: 2, usedBytes: 0, erasing: true, deleting: true });
   });
@@ -346,10 +350,10 @@ test("the export refuses a report with any field outside the schema", async () =
 async function seeded() {
   const t = backend();
   await t.run(async ({ db }) => {
-    await db.insert("capacity", { accounts: metrics.minimum, usedBytes: 0 });
+    await db.insert("capacity", { accounts: metrics.minimum });
     for (let i = 0; i < metrics.minimum; i++)
       await db.insert("accounts", { accountId: randomUUID(), generation: 1, usedBytes: 0 });
-    await db.insert("metrics", { day, name: "accounts.created", value: metrics.minimum });
+    await db.insert("metrics", { day, name: "accounts.created", shard: 0, value: metrics.minimum });
   });
   return t;
 }

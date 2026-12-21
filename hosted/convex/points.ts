@@ -1,4 +1,4 @@
-import { v, type ObjectType } from "convex/values";
+import { v, type Infer, type ObjectType } from "convex/values";
 import type { StorageWriter } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -11,7 +11,7 @@ import {
   type DatabaseReader,
   type DatabaseWriter,
 } from "./_generated/server";
-import { authenticate, available, findAccount, globalBytes } from "./access";
+import { authenticate, findAccount, limited, shift, throttle } from "./access";
 import { count as measure, tallyFrom } from "./metrics";
 import { limit, positive, uuid } from "./policy";
 import { point, pointKind, proof } from "./schema";
@@ -68,27 +68,20 @@ async function stages(db: DatabaseReader, accountId: string) {
 }
 const total = (files: Array<{ size: number }>) => files.reduce((sum, f) => sum + f.size, 0);
 
-async function shift(db: DatabaseWriter, used: number, reserved: number) {
-  const capacity = await db.query("capacity").unique();
-  if (!capacity) throw Error("Missing usage");
-  const usedBytes = capacity.usedBytes + used,
-    reservedBytes = (capacity.reservedBytes ?? 0) + reserved;
-  if (usedBytes < 0 || reservedBytes < 0) throw Error("Invalid usage");
-  await db.patch(capacity._id, { usedBytes, reservedBytes });
-}
-
 // Hide a file at once and queue its bytes for removal at `dueAt`. Queued
-// bytes still count toward global capacity until they are gone.
+// bytes still count toward global capacity until they are gone. A file's
+// global bytes are its declared size from reservation to retirement.
 export async function retire(db: DatabaseWriter, file: Doc<"files">, dueAt: number) {
+  const { accountId } = file;
   let staged = 0;
   for (const chunk of await chunksOf(db, file)) {
     staged += chunk.size;
     await db.delete(chunk._id);
-    await db.insert("cleanup", { storageId: chunk.storageId, bytes: chunk.size, dueAt, attempts: 0 });
+    await db.insert("cleanup", { accountId, storageId: chunk.storageId, bytes: chunk.size, dueAt, attempts: 0 });
   }
   await db.delete(file._id);
-  if (!file.published) return shift(db, staged, -file.size);
-  const account = await findAccount(db, file.accountId);
+  if (!file.published) return void (await shift(db, accountId, staged - file.size));
+  const account = await findAccount(db, accountId);
   if (account) await db.patch(account._id, { fileBytes: (account.fileBytes ?? 0) - file.size });
 }
 
@@ -119,6 +112,8 @@ async function stageUpload(
 ) {
   const auth = await authenticate(db, args);
   if (!auth) return null;
+  const refused = await throttle(db, auth.account);
+  if (refused) return refused;
   const { accountId, deviceId, generation } = args;
   const budget = pointBytes(),
     bytes = chunkBytes();
@@ -163,9 +158,7 @@ async function stageUpload(
   const kept = (auth.account.fileBytes ?? 0) - total(unpinned);
   if (kept + size > budget || points.length - unpinned.length >= maxPoints()) return "restore_point_limit";
   if (pending.length >= liveStages || kept + total(pending) + size > budget) return "upload_pending";
-  const capacity = await db.query("capacity").unique();
-  if (!capacity || available(capacity, globalBytes()) < size) return "storage_quota_exceeded";
-  await shift(db, 0, size);
+  if (!(await shift(db, accountId, size))) return "storage_quota_exceeded";
   const file = {
     accountId,
     fileId: id,
@@ -194,6 +187,7 @@ export const begin = mutation({
     v.literal("upload_pending"),
     v.literal("storage_quota_exceeded"),
     started,
+    limited,
   ),
   handler: async ({ db }, args) => {
     const result = await stageUpload(db, args);
@@ -228,11 +222,20 @@ function chunkAt(db: DatabaseReader, file: Doc<"files">, index: number) {
     .unique();
 }
 
+// The account's rate limit for a device call made through an action.
+async function spend(db: DatabaseWriter, args: ObjectType<typeof proof>) {
+  const auth = await authenticate(db, args);
+  return auth && throttle(db, auth.account);
+}
+
 // Authorize before spending a transfer. `record` checks everything again.
-export const admit = internalQuery({
+export const admit = internalMutation({
   args: target,
-  returns: v.union(v.null(), v.literal("expired"), v.literal("invalid"), v.number()),
+  returns: v.union(v.null(), v.literal("expired"), v.literal("invalid"), v.number(), limited),
   handler: async ({ db }, args) => {
+    const { id: _id, index: _index, ...grant } = args;
+    const refused = await spend(db, grant);
+    if (refused) return refused;
     const file = await stageFor(db, args);
     return file === null || typeof file === "string" ? file : sizeAt(file, args.index);
   },
@@ -267,7 +270,8 @@ async function discard(storage: StorageWriter, id: Id<"_storage">) {
   await storage.delete(id).catch(() => {});
 }
 
-type ChunkResult = "stored" | "conflict" | "expired" | "invalid" | "interrupted" | null;
+type Limited = Infer<typeof limited>;
+type ChunkResult = "stored" | "conflict" | "expired" | "invalid" | "interrupted" | Limited | null;
 
 // Repeating a chunk is safe. Different bytes at the same index conflict.
 export const chunk = action({
@@ -279,9 +283,10 @@ export const chunk = action({
     v.literal("expired"),
     v.literal("invalid"),
     v.literal("interrupted"),
+    limited,
   ),
   handler: async (ctx, { bytes, ...args }): Promise<ChunkResult> => {
-    const size = await ctx.runQuery(internal.points.admit, args);
+    const size = await ctx.runMutation(internal.points.admit, args);
     if (typeof size !== "number") return size;
     if (bytes.byteLength !== size) return "invalid";
     let storageId: Id<"_storage">;
@@ -300,7 +305,7 @@ export const chunk = action({
 
 const stage = { ...proof, id: v.string() };
 
-export const manifest = internalQuery({
+export const manifest = internalMutation({
   args: stage,
   returns: v.union(
     v.null(),
@@ -308,8 +313,12 @@ export const manifest = internalQuery({
     v.literal("expired"),
     v.literal("incomplete"),
     v.object({ sha256: v.string(), chunks: v.array(v.object({ storageId: v.id("_storage"), sha256: v.string() })) }),
+    limited,
   ),
   handler: async ({ db }, args) => {
+    const { id: _id, ...grant } = args;
+    const refused = await spend(db, grant);
+    if (refused) return refused;
     if (!(await authenticate(db, args))) return null;
     if ((await findFile(db, args.accountId, args.id))?.published) return "published";
     const file = await stageFor(db, { ...args, index: 0 });
@@ -333,8 +342,15 @@ export const drop = internalMutation({
     if (file === null || typeof file === "string" || row?.fileId !== file.fileId || row.accountId !== file.accountId)
       return null;
     await db.delete(row._id);
-    await db.insert("cleanup", { storageId, bytes: row.size, dueAt: Date.now(), attempts: 0 });
-    await shift(db, row.size, 0);
+    await db.insert("cleanup", {
+      accountId: file.accountId,
+      storageId,
+      bytes: row.size,
+      dueAt: Date.now(),
+      attempts: 0,
+    });
+    // The stage still holds its whole size, so these stored bytes come on top.
+    await shift(db, file.accountId, row.size, true);
     await measure(db, "points.failed");
     return null;
   },
@@ -399,7 +415,6 @@ export const commit = internalMutation({
     for (const victim of evicted) await retire(db, victim, now + graceMs);
     await measure(db, "points.evicted", evicted.length);
     await measure(db, "points.published." + file.point.kind);
-    await shift(db, file.size, -file.size);
     const account = (await findAccount(db, args.accountId))!;
     await db.patch(account._id, { fileBytes: (account.fileBytes ?? 0) + file.size });
     await db.patch(file._id, { published: true });
@@ -407,7 +422,7 @@ export const commit = internalMutation({
   },
 });
 
-type PublishResult = "published" | "expired" | "incomplete" | "corrupt" | "restore_point_limit" | null;
+type PublishResult = "published" | "expired" | "incomplete" | "corrupt" | "restore_point_limit" | Limited | null;
 
 export const publish = action({
   args: stage,
@@ -418,10 +433,11 @@ export const publish = action({
     v.literal("incomplete"),
     v.literal("corrupt"),
     v.literal("restore_point_limit"),
+    limited,
   ),
   handler: async (ctx, args): Promise<PublishResult> => {
-    const manifest = await ctx.runQuery(internal.points.manifest, args);
-    if (manifest === null || typeof manifest === "string") return manifest;
+    const manifest = await ctx.runMutation(internal.points.manifest, args);
+    if (manifest === null || typeof manifest === "string" || "error" in manifest) return manifest;
     const parts: ArrayBuffer[] = [];
     for (const { storageId, sha256 } of manifest.chunks) {
       const bytes = await (await ctx.storage.get(storageId))?.arrayBuffer();
@@ -652,8 +668,7 @@ export const sweep = internalMutation({
       .query("cleanup")
       .withIndex("by_due", (q) => q.lte("dueAt", now))
       .take(batch);
-    let freed = 0,
-      failed = false;
+    let failed = false;
     for (const row of due) {
       try {
         if (await db.system.get("_storage", row.storageId)) await storage.delete(row.storageId);
@@ -664,9 +679,9 @@ export const sweep = internalMutation({
         continue;
       }
       await db.delete(row._id);
-      freed += row.bytes;
+      // Back to the account's lease, or to capacity once the account is gone.
+      await shift(db, row.accountId, -row.bytes);
     }
-    if (freed) await shift(db, -freed, 0);
     more ||= due.length === batch && !failed;
     await orphans(db, storage, now);
     if (more) await scheduler.runAfter(0, internal.points.sweep, {});

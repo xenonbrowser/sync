@@ -6,7 +6,9 @@ import type { Doc } from "../convex/_generated/dataModel";
 import { graceMs, stageMs } from "../convex/points";
 import schema from "../convex/schema";
 import {
+  appended,
   backend,
+  expectBalanced,
   blobCount,
   device,
   download,
@@ -322,9 +324,13 @@ test("retired bytes count against global capacity until they are removed", async
   expect(await upload(t, a, randomBytes(200), id)).toBe("published");
   expect(await t.mutation(api.points.remove, { ...a, id })).toBe(true);
   expect(await upload(t, foreign, randomBytes(100))).toBe("storage_quota_exceeded");
+  expect(await upload(t, a, randomBytes(200))).toBe("storage_quota_exceeded");
+  await expectBalanced(t);
   expire();
   await sweep(t);
-  expect(await upload(t, foreign, randomBytes(100))).toBe("published");
+  await expectBalanced(t);
+  // Removal returns the bytes to the account's lease, under two slabs.
+  expect(await upload(t, a, randomBytes(200))).toBe("published");
 });
 
 test("retention removes unpinned points past their age but never an account's newest", async () => {
@@ -414,7 +420,7 @@ function installed(t: Backend, proof: Proof, root: Buffer) {
       encryptionVersion: 1,
       payload: { v: 2, keyVersion: 1, alg: "xchacha20poly1305", ...seal(node ?? {}, ["bookmark", objectId]) },
     }));
-    const receipt = await t.mutation(api.sync.append, { ...proof, operations });
+    const receipt = await appended(t, { ...proof, operations });
     expect(receipt?.accepted).toHaveLength(operations.length);
   }
   return {

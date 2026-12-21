@@ -13,6 +13,7 @@ import {
 import {
   activeGrant,
   adjustUsage,
+  release,
   authenticate,
   deviceCount,
   digest as hash,
@@ -296,7 +297,7 @@ const batch = 64;
 const snapshotBatch = 16;
 
 // The resumable erasure path: delete the account's encrypted records and
-// files in bounded passes, then release their usage. Retired bytes count
+// files in bounded passes, then release their usage and the account's whole lease. Retired bytes count
 // against capacity until they are physically gone. Each pass is bound to the
 // generation that started it, so a pass left over from an earlier reset
 // never touches a later one or a vault claimed since. A deleted account's
@@ -357,6 +358,9 @@ export const erase = internalMutation({
       }
     }
     await adjustUsage(db, accountId, -account.usedBytes, -(account.reservedBytes ?? 0), -(account.receiptSlots ?? 0));
+    // Bytes of its retired files awaiting removal stay leased until the
+    // points sweep removes them.
+    await release(db, accountId);
     if (!account.deleting) {
       await db.patch(account._id, { head: undefined, floor: undefined, fileBytes: undefined, erasing: undefined });
       return null;

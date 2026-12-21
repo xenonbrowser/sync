@@ -10,7 +10,7 @@ import {
 } from "node:crypto";
 import { beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
-import { backend, ok, post, rp, signup, stored, trace, type Backend } from "./backend";
+import { appended, backend, expectBalanced, ok, post, rp, signup, stored, trace, type Backend } from "./backend";
 import { declaredSteps, pairingTraces, record } from "./conformance";
 
 // Synthetic installed clients. Every key, phrase, code and wrap below exists
@@ -404,7 +404,7 @@ test("revocation ends a device's access and holds new writes until a fresh root"
   expect((await inventory()).vault).toBe("rotate");
   const held = bookmark(1);
   expect(await t.mutation(api.sync.select, { ...a.proof, collections: ["bookmarks"] })).toBe(true);
-  expect((await t.mutation(api.sync.append, { ...a.proof, operations: [held] }))?.rejected).toEqual([
+  expect((await appended(t, { ...a.proof, operations: [held] }))?.rejected).toEqual([
     { operationId: held.operationId, reason: "rotation_required" },
   ]);
   // Labels and live tabs are content too.
@@ -423,7 +423,7 @@ test("revocation ends a device's access and holds new writes until a fresh root"
   expect(await send()).toBe("delivered");
   expect(a.root.equals(rotated)).toBe(false);
   expect(await t.query(api.vault.rekey, identity(b.proof))).toBeNull();
-  expect((await t.mutation(api.sync.append, { ...a.proof, operations: [held] }))?.accepted).toEqual([held.operationId]);
+  expect((await appended(t, { ...a.proof, operations: [held] }))?.accepted).toEqual([held.operationId]);
   expect(await t.query(api.sync.changes, { ...b.proof, cursor: 0 })).toBeNull();
   expect(await t.query(api.sync.changes, { ...b.proof, generation: 2, cursor: 0 })).toBeNull();
 });
@@ -467,7 +467,7 @@ test("a confirmed reset ends old grants and erases old records before the vault 
   expect(await t.mutation(api.sync.select, { ...a.proof, collections: ["bookmarks"] })).toBe(true);
   for (let batch = 0; batch < 5; batch++) {
     const operations = Array.from({ length: 16 }, (_, i) => bookmark(batch * 16 + i + 1));
-    expect((await t.mutation(api.sync.append, { ...a.proof, operations }))?.accepted).toHaveLength(16);
+    expect((await appended(t, { ...a.proof, operations }))?.accepted).toHaveLength(16);
   }
   expect((await post(t, "reset/finish", { accountId, confirmation: secret() }, session)).status).toBe(401);
   const { confirmation } = await ok(post(t, "reset/begin", { accountId }, session));
@@ -488,8 +488,9 @@ test("a confirmed reset ends old grants and erases old records before the vault 
     operations: [],
     receipts: [],
     objects: [],
-    capacity: { usedBytes: 0, reservedBytes: 0, receiptSlots: 0 },
+    capacity: { leasedBytes: 0, leasedReceipts: 0 },
   });
+  await expectBalanced(t);
   const claimed = await ok(post(t, "vault/initialize", claim, session));
   expect(claimed.generation).toBe(2);
   const proof = { accountId, deviceId: claimed.deviceId, generation: 2, token: next.token };
@@ -502,7 +503,7 @@ test("a confirmed reset ends old grants and erases old records before the vault 
   // A pass left over from this or an earlier reset leaves the new vault alone.
   expect(await t.mutation(api.sync.select, { ...proof, collections: ["bookmarks"] })).toBe(true);
   const kept = bookmark(1);
-  expect((await t.mutation(api.sync.append, { ...proof, operations: [kept] }))?.accepted).toEqual([kept.operationId]);
+  expect((await appended(t, { ...proof, operations: [kept] }))?.accepted).toEqual([kept.operationId]);
   for (const generation of [1, 2]) await t.mutation(internal.vault.erase, { accountId, generation });
   expect((await t.query(api.sync.changes, { ...proof, cursor: 0 }))?.operations.map((op) => op.operationId)).toEqual([
     kept.operationId,
