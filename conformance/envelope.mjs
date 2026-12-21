@@ -1,6 +1,6 @@
 // A synthetic client's key work, as docs/encryption.md specifies it: HKDF-SHA256
 // with an empty salt, the account-key wrap (§2), record envelopes under
-// SDEK_v(n) (§6) and the login-with-device approval (§9.2). Keys are random
+// SDEK_v(n) (§6) and the signed login-with-device approval (§9.2). Keys are random
 // per run and never leave the test. The password and recovery code are
 // skipped: the server only ever sees what HKDF derives from them.
 import { createRequire } from "node:module";
@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 
 const require = createRequire(join(resolve(import.meta.dirname, ".."), "web", "package.json"));
 const { xchacha20poly1305 } = await import(require.resolve("@noble/ciphers/chacha.js"));
+const { ed25519 } = await import(require.resolve("@noble/curves/ed25519.js"));
 
 const text = new TextEncoder();
 export const b64 = (bytes) => Buffer.from(bytes).toString("base64url");
@@ -61,7 +62,17 @@ export async function requestKeyPair() {
   const pair = await crypto.subtle.generateKey(ECDH, false, ["deriveBits"]);
   return { privateKey: pair.privateKey, publicKey: b64(await crypto.subtle.exportKey("raw", pair.publicKey)) };
 }
+// The approval key (§9.2): Ed25519 under the seed HKDF(AK, APPROVAL).
+const APPROVAL = "xenonsync-approval-v1";
+export const approvalPublicKey = async (ak) => b64(ed25519.getPublicKey(await hkdf(ak, APPROVAL)));
+async function signApproval(ak, requestId, kind, requesterPublicKey) {
+  const message = text.encode([APPROVAL, requestId, kind, requesterPublicKey].join("\n"));
+  return b64(ed25519.sign(message, await hkdf(ak, APPROVAL)));
+}
+
+/** A new browser's approval: the account key sealed to the request, signed. */
 export async function approveRequest(ak, requesterPublicKey, requestId) {
+  const approvalSignature = await signApproval(ak, requestId, "device", requesterPublicKey);
   const approver = await requestKeyPair();
   const key = await requestKey(approver.privateKey, requesterPublicKey);
   const encryptedAccountKey = JSON.stringify({
@@ -69,7 +80,7 @@ export async function approveRequest(ak, requesterPublicKey, requestId) {
     alg: "xchacha20poly1305",
     ...sealed(key, ak, text.encode(requestId)),
   });
-  return { encryptedAccountKey, approverPublicKey: approver.publicKey };
+  return { encryptedAccountKey, approverPublicKey: approver.publicKey, approvalSignature };
 }
 export async function acceptApproval(privateKey, { encryptedAccountKey, approverPublicKey }, requestId) {
   return opened(

@@ -1,0 +1,11 @@
+{
+ "_comment": "Pins the approval signature (docs/encryption.md §9.2) for the fixed account key of vault/fixtures/extension-vectors.json: approvalPublicKey from the dashboard's deriveApprovalPublicKey, signature from the extension's signApproval of request. The server verifies it in server/src/crypto/mod.rs. Keep the web and extension copies identical.",
+ "akB64": "AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dw",
+ "approvalPublicKey": "99ct3Uqb7qJtDoj56z2Z6pFfsFzBzOjbOJxfW66c2jo",
+ "request": {
+  "id": "0198f1d1-5e12-7a11-9d0a-2f2d1f6a7c30",
+  "kind": "device",
+  "publicKey": "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A"
+ },
+ "signature": "vlSWBkMRQOEpHYci-041G4fwYvO3_WO9JFEyqKKbmMchyBWWYf91ZD06-xTRKUzcjBl60QVKQO6d-G75GJcHDA"
+}

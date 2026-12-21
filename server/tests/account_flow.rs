@@ -74,25 +74,13 @@ fn browser(state: &AppState) -> TestServer {
     )
 }
 
-fn register_json(email: &str, password_seed: &str) -> serde_json::Value {
-    json!({
-        "email": email,
-        "authKey": common::test_auth_key(password_seed),
-        "kdfSalt": common::test_kdf_salt(),
-        "kdfParams": common::test_kdf_params(),
-        "wrappedAk": common::test_wrapped_ak(),
-        "recoveryAuthKey": common::test_recovery_auth_key(),
-        "recoveryWrappedAk": common::test_recovery_wrapped_ak(),
-    })
-}
-
 const PASSWORD: &str = "correct horse battery staple";
 
 /// Registers `email` through `browser` and returns its CSRF token.
 async fn register(browser: &TestServer, email: &str) -> String {
     let res = browser
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(email, PASSWORD))
+        .json(&common::test_registration(email, PASSWORD))
         .await;
     res.assert_status_ok();
     res.json::<serde_json::Value>()["csrfToken"]
@@ -233,7 +221,7 @@ async fn disabled_registration_returns_403_with_its_own_error_code(pool: PgPool)
 
     let res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json("closed@example.com", PASSWORD))
+        .json(&common::test_registration("closed@example.com", PASSWORD))
         .await;
     res.assert_status(StatusCode::FORBIDDEN);
     let body: serde_json::Value = res.json();
@@ -273,6 +261,7 @@ async fn disabled_registration_is_refused_before_validation_and_hashing(pool: Pg
             "wrappedAk": "x",
             "recoveryAuthKey": "x",
             "recoveryWrappedAk": "x",
+            "approvalPublicKey": "x",
         }))
         .await;
     res.assert_status(StatusCode::FORBIDDEN);
@@ -299,7 +288,10 @@ async fn disabled_registration_is_still_rate_limited(pool: PgPool) {
     for i in 0..(REGISTER_LIMIT.limit + 1) {
         let res = server
             .post("/api/xenon/v1/auth/register")
-            .json(&register_json(&format!("closed-{i}@example.com"), PASSWORD))
+            .json(&common::test_registration(
+                &format!("closed-{i}@example.com"),
+                PASSWORD,
+            ))
             .await;
         statuses.push(res.status_code());
     }

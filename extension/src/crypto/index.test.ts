@@ -21,12 +21,14 @@ import {
   generateAccountKey,
   getSdek,
   resetB64DetectionForTesting,
+  signApproval,
   toB64,
   toB64Fallback,
   UnsupportedEnvelopeVersionError,
   unwrapAccountKey,
   wrapAccountKey,
 } from "./index";
+import approvalVector from "./fixtures/approval-vector.json";
 
 const testAad = buildOperationAad("bookmark", "test-object-id", "create");
 
@@ -602,5 +604,10 @@ describe("login with device (docs/encryption.md §9.2)", () => {
     const phrase = await accountKeyCheckPhrase(key);
     expect(phrase).toMatch(/^([0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}$/);
     expect(await accountKeyCheckPhrase(key)).toBe(phrase);
+  });
+
+  it("signs an approval exactly as the shared approval vector pins", async () => {
+    // Ed25519 is deterministic, so the pinned signature is this function's own output.
+    expect(await signApproval(approvalVector.akB64, approvalVector.request)).toBe(approvalVector.signature);
   });
 });

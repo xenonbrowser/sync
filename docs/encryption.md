@@ -46,6 +46,8 @@ Password (never leaves the client, never sent anywhere)
                                                             +-- wraps/unwraps --> Account key (AK)
                                                                                      |
                                                                                      +-- HKDF "xenonsync-sdek-v<N>" --> SDEK_v(N), actually encrypts payloads
+                                                                                     |
+                                                                                     +-- HKDF "xenonsync-approval-v1" --> Ed25519 seed; its public key goes to the server
 
 Recovery code (160 random bits, shown once, never sent anywhere)
    |
@@ -83,13 +85,19 @@ Recovery code (160 random bits, shown once, never sent anywhere)
   derived from AK via HKDF-SHA256 with a per-key-version `info` string
   (`"xenonsync-sdek-v" || keyVersion`). Rotation (§4) introduces `SDEK_v2`,
   etc., without needing a new AK.
+- **Approval key**: an Ed25519 key pair whose 32-byte seed is
+  `HKDF-SHA256(AK, info="xenonsync-approval-v1")`. Its public key,
+  `approvalPublicKey`, is sent once at registration; the private key never
+  leaves the client. Every approval of a sign-in or password reset carries
+  its signature (§9.2), so only a holder of AK can approve.
 
 The server persists, per user: `kdf_salt` (the Argon2id salt for deriving
 `M`), `kdf_params` (Argon2id cost, opaque JSON the server never interprets),
 `wrapped_account_key` (AK, encrypted under a KEK the server never has),
 `recovery_auth_hash` (SHA-256 of `recoveryAuthKey`),
 `recovery_wrapped_account_key` (AK, encrypted under a `recoveryKek` the
-server never has), and `account_key_version`. Never the password, never the
+server never has), `approval_public_key` (a public key, which opens nothing),
+and `account_key_version`. Never the password, never the
 recovery code, never `M`, never a KEK, never plaintext AK — the server
 cannot derive the encryption key under any of these fields, even with full
 database and process access.
@@ -109,9 +117,11 @@ accounts, only registers devices on an existing one):
 3. Client generates AK (32 random bytes) and wrappedAK = wrap(KEK, AK).
 4. Client generates a recovery code and derives recoveryAuthKey and
    recoveryKek from it (§9.1); recoveryWrappedAK = wrap(recoveryKek, AK).
+   It derives approvalPublicKey from AK (§1, §9.2).
 5. Client calls POST /api/xenon/v1/auth/register with
    { email, authKey, kdfSalt, kdfParams, wrappedAK, recoveryAuthKey,
-   recoveryWrappedAK } — never the password, never the recovery code.
+   recoveryWrappedAK, approvalPublicKey } — never the password, never the
+   recovery code.
 6. The dashboard shows the recovery code once and won't continue until the
    user confirms they saved it.
 ```
@@ -211,7 +221,9 @@ more disruptive operation for when the old password (or a device) may be
 compromised and the current AK itself can no longer be trusted: a password
 change alone does not protect data from someone who already holds AK. This
 would introduce a new `SDEK` root, require re-encrypting or re-uploading
-data under a new `keyVersion`, and revoke every other device. **This is not
+data under a new `keyVersion`, and revoke every other device. It must also
+replace the account's `approvalPublicKey`, which is derived from AK and is
+otherwise set only at registration. **This is not
 implemented yet** — there is no API for it today. Only ordinary password
 change (which re-wraps the existing AK) is available.
 
@@ -687,8 +699,15 @@ only clients that hold AK.
    in Crockford base32 as XXXX-XXXX-XXXX-XXXX. The user approves only if the
    two match.
 3. The approving extension answers through
-   POST /api/xenon/v1/devices/auth-requests/{id}/respond. For a "device" request
-   it creates its own one-time key pair, computes
+   POST /api/xenon/v1/devices/auth-requests/{id}/respond. Every approval
+   carries approvalSignature, the Ed25519 signature under the approval key
+   (§1) of the UTF-8 bytes of
+   "xenonsync-approval-v1\n" + id + "\n" + kind + "\n" + requesterPublicKey,
+   with requesterPublicKey exactly as the server returns it (the empty
+   string for a kind without one; every kind has one today). The server
+   rebuilds the message from its own request row and checks it against the
+   account's approvalPublicKey. For a "device" request the extension also
+   creates its own one-time key pair, computes
    key = HKDF(ECDH(approverPrivate, requesterPublic), "xenonsync-auth-request-v1"),
    and sends encryptedAccountKey = XChaCha20-Poly1305(key, AK) with the
    request id as associated data, plus its public key. A "web" approval
@@ -704,6 +723,19 @@ only clients that hold AK.
    extension shows it after decrypting and adopts AK only once the user
    confirms it matches.
 ```
+
+The signature is what keeps a device token alone from approving: a stolen
+access token can act as its device, but without AK it can't sign. A missing
+or wrong signature is a `403`, audited as `auth_request_approval_rejected`,
+and leaves the request pending; an account without an `approvalPublicKey`
+gets the same `403` (only a development leftover can lack one, since no
+endpoint sets it after registration). A denial needs no signature. A
+signature covers one request id, kind and requester key, so one captured on
+the way (a TLS-terminating proxy, a body log) approves nothing else, and the
+server holds only a public key: a copy of its database can't sign either.
+Whoever holds AK still can: an unlocked browser with the extension, or its
+profile with the wrapped AK and the password. §9.4 limits what one such
+browser can do.
 
 The fingerprint is what keeps a swapped requester key out: a server that
 replaced the requester's public key would change the phrase the approver
@@ -779,11 +811,11 @@ remains the immediate path.
    response with nothing stored, as in §9.2.
 2. Each connected extension lists it, marked PASSWORD RESET with a strong
    warning, the fingerprint phrase of §9.2 and "N of 2 approvals".
-3. First approval: recorded in auth_request_approvals; it carries no key and
-   the request stays pending.
+3. First approval: carries approvalSignature (§9.2) and no key; it is
+   recorded in auth_request_approvals and the request stays pending.
 4. Second approval, from a different device that counts together with the
-   first (above): carries encryptedAccountKey and approverPublicKey, built
-   as in §9.2. The request becomes approved. A device that does not count is
+   first (above): carries approvalSignature, encryptedAccountKey and
+   approverPublicKey, built as in §9.2. Both approvals sign the same message. The request becomes approved. A device that does not count is
    refused with 409 approvers_not_independent and the request stays pending
    for another browser.
 5. The dashboard polls, decrypts AK and shows the key check phrase

@@ -9,7 +9,7 @@ use crate::{
             AuthenticatedDevice, AuthenticatedUser, LoginAccount, PasswordChange, PasswordReset,
             RecoveryAccount, WebSessionPublic,
         },
-        requests::{AuthRequestPublic, DeviceApproval, NewRequest, RequestStatus},
+        requests::{AuthRequestPublic, DeviceApproval, NewRequest, PendingRequest, RequestStatus},
     },
     backup::files,
     config::{BackupConfig, Config},
@@ -132,7 +132,7 @@ impl Database {
         pub(crate) fn delete_user(user_id: Uuid, audit_event: &str) -> AppResult<Option<DeletedAccount>>;
         pub(crate) fn account_id(email: &str) -> AppResult<Option<Uuid>>;
         pub(crate) fn prelogin(email: &str) -> AppResult<Option<(String, Value)>>;
-        pub(crate) fn register(email: &str, reset: PasswordReset) -> AppResult<Option<LoginAccount>>;
+        pub(crate) fn register(email: &str, reset: PasswordReset, approval_public_key: &str) -> AppResult<Option<LoginAccount>>;
         pub(crate) fn login_account(email: &str) -> AppResult<Option<(LoginAccount, String)>>;
         pub(crate) fn password_hash(user_id: Uuid) -> AppResult<String>;
         pub(crate) fn account_details(user_id: Uuid) -> AppResult<(String, String, Value, i32, bool)>;
@@ -173,7 +173,7 @@ impl Database {
         pub(crate) fn reset_approval(id: Uuid) -> AppResult<Option<(Option<String>, Option<String>)>>;
         pub(crate) fn claim_device_login(id: Uuid, config: &Config, new_device: impl FnOnce(String) -> NewDevice) -> AppResult<Option<DeviceApproval>>;
         pub(crate) fn pending_requests(device: &AuthenticatedDevice) -> AppResult<Vec<AuthRequestPublic>>;
-        pub(crate) fn request_kind(user_id: Uuid, id: Uuid) -> AppResult<String>;
+        pub(crate) fn pending_request(user_id: Uuid, id: Uuid) -> AppResult<PendingRequest>;
         pub(crate) fn respond(device: &AuthenticatedDevice, id: Uuid, status: &str, encrypted_account_key: Option<String>, approver_public_key: Option<String>) -> AppResult<()>;
         pub(crate) fn approve_reset(device: &AuthenticatedDevice, id: Uuid, material: impl FnOnce(bool) -> AppResult<Option<(String, String)>>) -> AppResult<bool>;
         pub(crate) fn reset_secret_hash(id: Uuid) -> AppResult<Option<String>>;

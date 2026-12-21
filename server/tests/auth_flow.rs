@@ -72,22 +72,6 @@ fn server_for(pool: PgPool) -> TestServer {
     server_for_config(pool, test_config())
 }
 
-/// Request body for `POST /auth/register`. `password_seed` is just a label
-/// used to derive a deterministic, distinct `authKey` (SEC-01: the server
-/// never sees a real password) — reusing the same seed across calls gets
-/// the same authKey, like logging in with "the same password" would.
-fn register_json(email: &str, password_seed: &str) -> serde_json::Value {
-    json!({
-        "email": email,
-        "authKey": common::test_auth_key(password_seed),
-        "kdfSalt": common::test_kdf_salt(),
-        "kdfParams": common::test_kdf_params(),
-        "wrappedAk": common::test_wrapped_ak(),
-        "recoveryAuthKey": common::test_recovery_auth_key(),
-        "recoveryWrappedAk": common::test_recovery_wrapped_ak(),
-    })
-}
-
 /// Request body for `POST /auth/login`.
 fn login_json(email: &str, password_seed: &str) -> serde_json::Value {
     json!({
@@ -128,7 +112,7 @@ async fn logout_returns_no_content_and_actually_ends_the_session(pool: PgPool) {
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "gina@example.com",
             "correct horse battery staple",
         ))
@@ -163,7 +147,7 @@ async fn logout_does_not_return_no_content_when_revoke_fails(pool: PgPool) {
 
     let register_res = healthy
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "flaky-logout@example.com",
             "correct horse battery staple",
         ))
@@ -202,7 +186,7 @@ async fn session_cookies_with_a_bad_tag_are_refused_without_a_lookup(pool: PgPoo
     let healthy = server_for(pool);
     let register_res = healthy
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "forged-cookie@example.com",
             "correct horse battery staple",
         ))
@@ -242,7 +226,10 @@ async fn per_account_login_limit_trips_even_when_attacker_rotates_ips(pool: PgPo
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(target_email, "correct horse battery staple"))
+        .json(&common::test_registration(
+            target_email,
+            "correct horse battery staple",
+        ))
         .await;
     register_res.assert_status_ok();
     // Log out, then send every attempt from a different IP.
@@ -279,7 +266,7 @@ async fn change_password_requires_correct_current_password(pool: PgPool) {
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "harry@example.com",
             "correct horse battery staple",
         ))
@@ -336,7 +323,7 @@ async fn change_password_rejects_malformed_kdf_fields(pool: PgPool) {
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "kdf-check@example.com",
             "correct horse battery staple",
         ))
@@ -389,7 +376,7 @@ async fn overlong_emails_are_rejected_before_lookup(pool: PgPool) {
         ("/api/xenon/v1/auth/login", login_json(&long_email, "pw")),
         (
             "/api/xenon/v1/auth/register",
-            register_json(&long_email, "correct horse battery staple"),
+            common::test_registration(&long_email, "correct horse battery staple"),
         ),
         (
             "/api/xenon/v1/devices/register",
@@ -425,7 +412,7 @@ async fn prelogin_returns_stored_kdf_material_and_a_stable_fake_for_unknown_emai
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "prelogin-known@example.com",
             "correct horse battery staple",
         ))
@@ -499,7 +486,7 @@ async fn change_password_revokes_other_web_sessions_but_not_the_current_one(pool
 
     let register_res = browser_a
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "sec10@example.com",
             "correct horse battery staple",
         ))
@@ -601,7 +588,7 @@ async fn login_that_verified_a_replaced_password_gets_no_session(pool: PgPool) {
     let email = "lena@example.com";
     server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(email, "old password"))
+        .json(&common::test_registration(email, "old password"))
         .await
         .assert_status_ok();
     let sessions_before: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sessions")
@@ -632,7 +619,7 @@ async fn device_registration_that_verified_a_replaced_password_adds_no_device(po
     let email = "milo@example.com";
     server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(email, "old password"))
+        .json(&common::test_registration(email, "old password"))
         .await
         .assert_status_ok();
 
@@ -679,7 +666,7 @@ async fn rapid_token_rotation_is_rate_limited_by_device_not_by_hash(pool: PgPool
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "ivy@example.com",
             "correct horse battery staple",
         ))
@@ -807,7 +794,7 @@ async fn saturated_untrusted_partition_does_not_block_authenticated_device_refre
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "jack@example.com",
             "correct horse battery staple",
         ))
@@ -868,7 +855,7 @@ async fn reused_refresh_token_within_grace_window_does_not_revoke_device(pool: P
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "mallory@example.com",
             "correct horse battery staple",
         ))
@@ -934,7 +921,7 @@ async fn reused_refresh_token_outside_grace_window_revokes_device(pool: PgPool) 
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "oscar@example.com",
             "correct horse battery staple",
         ))
@@ -1016,7 +1003,7 @@ async fn web_session_is_cached_and_invalidated_on_revocation(pool: PgPool) {
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "session-cache-test@example.com",
             "correct horse battery staple",
         ))
@@ -1087,7 +1074,7 @@ async fn logout_immediately_evicts_from_web_session_cache(pool: PgPool) {
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "logout-cache@example.com",
             "correct horse battery staple",
         ))
@@ -1134,7 +1121,7 @@ async fn expired_cache_entry_revalidates_against_database(pool: PgPool) {
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "ttl-revalidate@example.com",
             "correct horse battery staple",
         ))
@@ -1176,7 +1163,7 @@ async fn stale_cache_entry_is_removed_by_sweep(pool: PgPool) {
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "sweep-test@example.com",
             "correct horse battery staple",
         ))
@@ -1218,7 +1205,10 @@ async fn register_with_failed_user_settings_insert_leaves_no_orphaned_user_row(p
     let email = "orphan-check@example.com";
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(email, "correct horse battery staple"))
+        .json(&common::test_registration(
+            email,
+            "correct horse battery staple",
+        ))
         .await;
     assert!(
         register_res.status_code().is_server_error(),
@@ -1249,13 +1239,19 @@ async fn registering_an_existing_email_gives_a_generic_error(pool: PgPool) {
     let email = "taken@example.com";
     let first = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(email, "correct horse battery staple"))
+        .json(&common::test_registration(
+            email,
+            "correct horse battery staple",
+        ))
         .await;
     assert_eq!(first.status_code(), axum::http::StatusCode::OK);
 
     let second = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(email, "a different password entirely"))
+        .json(&common::test_registration(
+            email,
+            "a different password entirely",
+        ))
         .await;
     assert_eq!(second.status_code(), axum::http::StatusCode::BAD_REQUEST);
     let body: serde_json::Value = second.json();
@@ -1292,7 +1288,7 @@ async fn login_session_reports_the_real_client_ip(pool: PgPool) {
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "ip-check@example.com",
             "correct horse battery staple",
         ))
@@ -1341,7 +1337,7 @@ async fn device_registration_is_capped_per_account(pool: PgPool) {
 
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(
+        .json(&common::test_registration(
             "device-cap@example.com",
             "correct horse battery staple",
         ))
@@ -1401,7 +1397,10 @@ async fn concurrent_device_registration_at_cap_is_serialized(pool: PgPool) {
     let email = "concurrent-device-cap@example.com";
     let register_res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&register_json(email, "correct horse battery staple"))
+        .json(&common::test_registration(
+            email,
+            "correct horse battery staple",
+        ))
         .await;
     register_res.assert_status_ok();
 
@@ -1475,7 +1474,7 @@ async fn auth_secrets_are_never_compressed_but_other_responses_still_are(pool: P
     let register_res = server
         .post("/api/xenon/v1/auth/register")
         .add_header(axum::http::header::ACCEPT_ENCODING, "gzip")
-        .json(&register_json(
+        .json(&common::test_registration(
             "hannah@example.com",
             "correct horse battery staple",
         ))

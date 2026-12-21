@@ -4,6 +4,7 @@ import { beforeAll, expect, it } from "vitest";
 import {
   buildOperationAad,
   decryptWithSdek,
+  deriveApprovalPublicKey,
   deriveAuthKey,
   deriveKek,
   deriveMasterKey,
@@ -62,6 +63,7 @@ it("both custom registration wraps unlock the extension fixture", async () => {
   expect(recovery.authKey).toBe(registration.recoveryAuthKey);
   expect(toB64(unwrapAccountKey(await deriveKek(master), registration.wrappedAk))).toBe(extension.akB64);
   expect(toB64(unwrapAccountKey(recovery.kek, registration.recoveryWrappedAk))).toBe(extension.akB64);
+  expect(await deriveApprovalPublicKey(fromB64(extension.akB64))).toBe(registration.approvalPublicKey);
 });
 
 async function openRecord(vector: (typeof vectors.records)[number]) {

@@ -198,6 +198,49 @@ fn derive_subkey(jwt_signing_key: &[u8], label: &[u8]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
+/// Domain-separation label of the approval key and of the messages it signs
+/// (docs/encryption.md §9.2).
+const APPROVAL_LABEL: &str = "xenonsync-approval-v1";
+
+fn decode_b64url(value: &str, len: usize) -> Option<Vec<u8>> {
+    base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, value)
+        .ok()
+        .filter(|bytes| bytes.len() == len)
+}
+
+/// An `approvalPublicKey` must be a 32-byte Ed25519 public key in base64url
+/// without padding. Only the length is checked; a key that is not a valid
+/// point verifies nothing.
+pub fn validate_approval_public_key(public_key: &str) -> anyhow::Result<()> {
+    decode_b64url(public_key, 32)
+        .map(|_| ())
+        .ok_or_else(|| anyhow::anyhow!("approvalPublicKey must be 32 bytes of base64url"))
+}
+
+/// Whether `signature` is the account's approval of one request
+/// (docs/encryption.md §9.2): an Ed25519 signature by `approval_public_key`
+/// over the label, the request id, its kind and its requester public key,
+/// one per line, as the server stores them. No key, or a malformed key or
+/// signature, is `false`.
+pub fn approval_signature_valid(
+    approval_public_key: Option<&str>,
+    signature: Option<&str>,
+    request_id: uuid::Uuid,
+    kind: &str,
+    requester_public_key: &str,
+) -> bool {
+    let (Some(public_key), Some(signature)) = (
+        approval_public_key.and_then(|key| decode_b64url(key, 32)),
+        signature.and_then(|signature| decode_b64url(signature, 64)),
+    ) else {
+        return false;
+    };
+    let message = format!("{APPROVAL_LABEL}\n{request_id}\n{kind}\n{requester_public_key}");
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(message.as_bytes(), &signature)
+        .is_ok()
+}
+
 /// Domain-separation label for the key behind `fake_kdf_salt_for_unknown_email`.
 /// Changing it changes every fake salt, which would make an unknown email's
 /// salt differ between releases; bump the `-v1` suffix only deliberately.
@@ -234,6 +277,37 @@ pub fn fake_kdf_salt_for_unknown_email(jwt_signing_key: &[u8], email: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The server accepts the extension's real signature under the
+    /// dashboard's real public key, and only for the request it signs.
+    #[test]
+    fn approval_signatures_agree_with_both_clients() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../web/src/crypto/fixtures/approval-vector.json"
+        ))
+        .unwrap();
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+        let public_key = text(&vector["approvalPublicKey"]);
+        let signature = text(&vector["signature"]);
+        let request = &vector["request"];
+        let id: uuid::Uuid = text(&request["id"]).parse().unwrap();
+        let (kind, requester) = (text(&request["kind"]), text(&request["publicKey"]));
+
+        validate_approval_public_key(&public_key).unwrap();
+        let valid = |kind: &str, requester: &str| {
+            approval_signature_valid(Some(&public_key), Some(&signature), id, kind, requester)
+        };
+        assert!(valid(&kind, &requester));
+        assert!(!valid("web", &requester));
+        assert!(!valid(&kind, &requester[1..]));
+        assert!(!approval_signature_valid(
+            None,
+            Some(&signature),
+            id,
+            &kind,
+            &requester
+        ));
+    }
 
     #[test]
     fn password_hash_roundtrip() {

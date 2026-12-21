@@ -85,15 +85,10 @@ fn server_for_state(state: AppState) -> TestServer {
 async fn register_and_login(server: &TestServer, email: &str) {
     let res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&json!({
-            "email": email,
-            "authKey": common::test_auth_key("correct horse battery staple"),
-            "kdfSalt": common::test_kdf_salt(),
-            "kdfParams": common::test_kdf_params(),
-            "wrappedAk": common::test_wrapped_ak(),
-            "recoveryAuthKey": common::test_recovery_auth_key(),
-            "recoveryWrappedAk": common::test_recovery_wrapped_ak(),
-        }))
+        .json(&common::test_registration(
+            email,
+            "correct horse battery staple",
+        ))
         .await;
     res.assert_status_ok();
 }

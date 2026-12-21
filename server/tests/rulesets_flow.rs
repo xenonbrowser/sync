@@ -71,15 +71,7 @@ const PASSWORD: &str = "correct horse battery staple";
 async fn register(server: &TestServer, email: &str) -> String {
     let res = server
         .post("/api/xenon/v1/auth/register")
-        .json(&json!({
-            "email": email,
-            "authKey": common::test_auth_key(PASSWORD),
-            "kdfSalt": common::test_kdf_salt(),
-            "kdfParams": common::test_kdf_params(),
-            "wrappedAk": common::test_wrapped_ak(),
-            "recoveryAuthKey": common::test_recovery_auth_key(),
-            "recoveryWrappedAk": common::test_recovery_wrapped_ak(),
-        }))
+        .json(&common::test_registration(email, PASSWORD))
         .await;
     res.assert_status_ok();
     res.json::<Value>()["csrfToken"]

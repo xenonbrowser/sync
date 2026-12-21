@@ -75,15 +75,7 @@ const NEW_KDF_SALT: &str = "EBESExQVFhcYGRobHB0eHw";
 async fn register(browser: &TestServer, email: &str) -> String {
     let res = browser
         .post("/api/xenon/v1/auth/register")
-        .json(&json!({
-            "email": email,
-            "authKey": common::test_auth_key(PASSWORD),
-            "kdfSalt": common::test_kdf_salt(),
-            "kdfParams": common::test_kdf_params(),
-            "wrappedAk": common::test_wrapped_ak(),
-            "recoveryAuthKey": common::test_recovery_auth_key(),
-            "recoveryWrappedAk": common::test_recovery_wrapped_ak(),
-        }))
+        .json(&common::test_registration(email, PASSWORD))
         .await;
     res.assert_status_ok();
     res.json::<serde_json::Value>()["csrfToken"]
@@ -140,12 +132,24 @@ async fn poll(server: &TestServer, id: &str, secret: &str) -> serde_json::Value 
     res.json()
 }
 
-fn key_material() -> serde_json::Value {
+const ENCRYPTED_ACCOUNT_KEY: &str =
+    "{\"v\":1,\"alg\":\"xchacha20poly1305\",\"nonce\":\"n\",\"ciphertext\":\"c\"}";
+
+/// An approval of request `id` of `kind`, signed with the test account key.
+fn approve(id: &str, kind: &str) -> serde_json::Value {
     json!({
         "approve": true,
-        "encryptedAccountKey": "{\"v\":1,\"alg\":\"xchacha20poly1305\",\"nonce\":\"n\",\"ciphertext\":\"c\"}",
-        "approverPublicKey": public_key(2),
+        "approvalSignature": common::test_approval_signature(id, kind, &public_key(1)),
     })
+}
+
+/// [`approve`] carrying the account key, as a reset's second approval and a
+/// new browser's approval do.
+fn key_material(id: &str, kind: &str) -> serde_json::Value {
+    let mut body = approve(id, kind);
+    body["encryptedAccountKey"] = json!(ENCRYPTED_ACCOUNT_KEY);
+    body["approverPublicKey"] = json!(public_key(2));
+    body
 }
 
 async fn respond(
@@ -241,10 +245,10 @@ async fn one_approval_is_not_enough_and_carries_no_key(pool: PgPool) {
     assert_eq!(pending[0]["approvals"], 0);
 
     // The first approval must carry no key.
-    respond(&a.server, &a.first.1, &id, key_material())
+    respond(&a.server, &a.first.1, &id, key_material(&id, "reset"))
         .await
         .assert_status(StatusCode::BAD_REQUEST);
-    respond(&a.server, &a.first.1, &id, json!({ "approve": true }))
+    respond(&a.server, &a.first.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
     assert_eq!(audit_count(&pool, "password_reset_first_approval").await, 1);
@@ -267,10 +271,10 @@ async fn the_same_device_approving_twice_is_rejected(pool: PgPool) {
     let a = account_with_two_devices(&state).await;
     let (id, secret) = create_reset(&browser(&state), EMAIL).await;
 
-    respond(&a.server, &a.first.1, &id, json!({ "approve": true }))
+    respond(&a.server, &a.first.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
-    respond(&a.server, &a.first.1, &id, key_material())
+    respond(&a.server, &a.first.1, &id, key_material(&id, "reset"))
         .await
         .assert_status(StatusCode::CONFLICT);
 
@@ -291,13 +295,13 @@ async fn two_distinct_devices_approve_and_the_reset_completes_once(pool: PgPool)
     let (id, secret) = create_reset(&browser(&state), EMAIL).await;
 
     // A second approval needs the key.
-    respond(&a.server, &a.first.1, &id, json!({ "approve": true }))
+    respond(&a.server, &a.first.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
-    respond(&a.server, &a.second.1, &id, json!({ "approve": true }))
+    respond(&a.server, &a.second.1, &id, approve(&id, "reset"))
         .await
         .assert_status(StatusCode::BAD_REQUEST);
-    respond(&a.server, &a.second.1, &id, key_material())
+    respond(&a.server, &a.second.1, &id, key_material(&id, "reset"))
         .await
         .assert_status_ok();
 
@@ -306,10 +310,7 @@ async fn two_distinct_devices_approve_and_the_reset_completes_once(pool: PgPool)
         let body = poll(&a.server, &id, &secret).await;
         assert_eq!(body["status"], "approved");
         assert_eq!(body["approverPublicKey"], public_key(2));
-        assert_eq!(
-            body["encryptedAccountKey"],
-            key_material()["encryptedAccountKey"]
-        );
+        assert_eq!(body["encryptedAccountKey"], ENCRYPTED_ACCOUNT_KEY);
     }
 
     // A wrong secret can't complete it.
@@ -362,7 +363,7 @@ async fn a_denial_from_any_device_wins(pool: PgPool) {
     let a = account_with_two_devices(&state).await;
     let (id, secret) = create_reset(&browser(&state), EMAIL).await;
 
-    respond(&a.server, &a.first.1, &id, json!({ "approve": true }))
+    respond(&a.server, &a.first.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
     respond(&a.server, &a.second.1, &id, json!({ "approve": false }))
@@ -370,7 +371,7 @@ async fn a_denial_from_any_device_wins(pool: PgPool) {
         .assert_status_ok();
 
     assert_eq!(poll(&a.server, &id, &secret).await["status"], "denied");
-    respond(&a.server, &a.first.1, &id, key_material())
+    respond(&a.server, &a.first.1, &id, key_material(&id, "reset"))
         .await
         .assert_status_not_found();
     complete(&a.server, &id, reset_json(&secret))
@@ -385,10 +386,10 @@ async fn a_revoked_approver_no_longer_counts(pool: PgPool) {
     let a = account_with_two_devices(&state).await;
     let (id, secret) = create_reset(&browser(&state), EMAIL).await;
 
-    respond(&a.server, &a.first.1, &id, json!({ "approve": true }))
+    respond(&a.server, &a.first.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
-    respond(&a.server, &a.second.1, &id, key_material())
+    respond(&a.server, &a.second.1, &id, key_material(&id, "reset"))
         .await
         .assert_status_ok();
     sqlx::query("UPDATE devices SET revoked_at = now() WHERE id = $1")
@@ -408,10 +409,10 @@ async fn an_expired_request_cannot_be_approved_or_completed(pool: PgPool) {
     let state = state_for(pool.clone(), test_config());
     let a = account_with_two_devices(&state).await;
     let (id, secret) = create_reset(&browser(&state), EMAIL).await;
-    respond(&a.server, &a.first.1, &id, json!({ "approve": true }))
+    respond(&a.server, &a.first.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
-    respond(&a.server, &a.second.1, &id, key_material())
+    respond(&a.server, &a.second.1, &id, key_material(&id, "reset"))
         .await
         .assert_status_ok();
 
@@ -432,7 +433,7 @@ async fn an_expired_request_cannot_be_approved_or_completed(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    respond(&a.server, &a.first.1, &late_id, json!({ "approve": true }))
+    respond(&a.server, &a.first.1, &late_id, approve(&late_id, "reset"))
         .await
         .assert_status_not_found();
 }
@@ -467,11 +468,11 @@ async fn an_account_with_one_device_can_never_complete(pool: PgPool) {
     let (_, token) = register_device(&server, EMAIL, "Only device").await;
     let (id, secret) = create_reset(&browser(&state), EMAIL).await;
 
-    respond(&server, &token, &id, json!({ "approve": true }))
+    respond(&server, &token, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
     // Nothing more can approve it, and it stays pending.
-    respond(&server, &token, &id, key_material())
+    respond(&server, &token, &id, key_material(&id, "reset"))
         .await
         .assert_status(StatusCode::CONFLICT);
     assert_eq!(poll(&server, &id, &secret).await["status"], "pending");
@@ -485,10 +486,10 @@ async fn a_reset_cannot_be_completed_with_a_malformed_body(pool: PgPool) {
     let state = state_for(pool.clone(), test_config());
     let a = account_with_two_devices(&state).await;
     let (id, secret) = create_reset(&browser(&state), EMAIL).await;
-    respond(&a.server, &a.first.1, &id, json!({ "approve": true }))
+    respond(&a.server, &a.first.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
-    respond(&a.server, &a.second.1, &id, key_material())
+    respond(&a.server, &a.second.1, &id, key_material(&id, "reset"))
         .await
         .assert_status_ok();
 
@@ -621,7 +622,7 @@ async fn enrol(server: &TestServer, approver: &str) -> (Uuid, String) {
         body["id"].as_str().unwrap(),
         body["secret"].as_str().unwrap(),
     );
-    respond(server, approver, id, key_material())
+    respond(server, approver, id, key_material(id, "device"))
         .await
         .assert_status_ok();
     let body = poll(server, id, secret).await;
@@ -666,10 +667,10 @@ async fn a_browser_and_one_it_enrolled_cannot_reset_together(db: Db) {
     let b = enrol(&server, &a.1).await;
     let (id, secret) = create_reset(&browser(&state), EMAIL).await;
 
-    respond(&server, &a.1, &id, json!({ "approve": true }))
+    respond(&server, &a.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
-    assert_refused(respond(&server, &b.1, &id, key_material()).await);
+    assert_refused(respond(&server, &b.1, &id, key_material(&id, "reset")).await);
     assert_eq!(db.audit_count("password_reset_approval_refused").await, 1);
     assert_eq!(poll(&server, &id, &secret).await["status"], "pending");
     complete(&server, &id, reset_json(&secret))
@@ -679,7 +680,7 @@ async fn a_browser_and_one_it_enrolled_cannot_reset_together(db: Db) {
 
     // The request stays pending, so an independent browser can still approve.
     let d = register_device(&server, EMAIL, "Laptop").await;
-    respond(&server, &d.1, &id, key_material())
+    respond(&server, &d.1, &id, key_material(&id, "reset"))
         .await
         .assert_status_ok();
     complete(&server, &id, reset_json(&secret))
@@ -694,10 +695,10 @@ async fn two_browsers_enrolled_by_one_cannot_reset_together(db: Db) {
     let c = enrol(&server, &a.1).await;
     let (id, _) = create_reset(&browser(&state), EMAIL).await;
 
-    respond(&server, &b.1, &id, json!({ "approve": true }))
+    respond(&server, &b.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
-    assert_refused(respond(&server, &c.1, &id, key_material()).await);
+    assert_refused(respond(&server, &c.1, &id, key_material(&id, "reset")).await);
 }
 
 /// On PostgreSQL, `two_distinct_devices_approve_and_the_reset_completes_once`
@@ -708,10 +709,10 @@ async fn devices_registered_with_the_password_reset_as_before(db: Db) {
     let b = register_device(&server, EMAIL, "Laptop").await;
     let (id, secret) = create_reset(&browser(&state), EMAIL).await;
 
-    respond(&server, &a.1, &id, json!({ "approve": true }))
+    respond(&server, &a.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
-    respond(&server, &b.1, &id, key_material())
+    respond(&server, &b.1, &id, key_material(&id, "reset"))
         .await
         .assert_status_ok();
     complete(&server, &id, reset_json(&secret))
@@ -736,10 +737,10 @@ async fn established_pair_approves(
     db.created(b.0, established).await;
     let (id, secret) = create_reset(&browser(state), EMAIL).await;
 
-    respond(&server, &a.1, &id, json!({ "approve": true }))
+    respond(&server, &a.1, &id, approve(&id, "reset"))
         .await
         .assert_status_ok();
-    respond(&server, &b.1, &id, key_material())
+    respond(&server, &b.1, &id, key_material(&id, "reset"))
         .await
         .assert_status_ok();
     (server, b.0, id, secret)

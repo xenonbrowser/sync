@@ -646,6 +646,7 @@ impl Adapter {
                         "approve": true,
                         "encryptedAccountKey": r#"{"v":1,"alg":"xchacha20poly1305","nonce":"n","ciphertext":"c"}"#,
                         "approverPublicKey": public_key(),
+                        "approvalSignature": common::test_approval_signature(&id, "device", &public_key()),
                     }))
                     .await;
                 let result = match res.status_code() {

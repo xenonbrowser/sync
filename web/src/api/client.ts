@@ -5,6 +5,7 @@ import type { z } from "zod";
 import {
   DEFAULT_KDF_PARAMS,
   decryptAccountKeyFromApproval,
+  deriveApprovalPublicKey,
   deriveAuthKey,
   deriveKek,
   deriveMasterKey,
@@ -207,6 +208,7 @@ export async function register(email: string, password: string): Promise<Registe
       wrappedAk,
       recoveryAuthKey: recovery.recoveryAuthKey,
       recoveryWrappedAk: recovery.recoveryWrappedAk,
+      approvalPublicKey: await deriveApprovalPublicKey(accountKey),
     }),
   });
   setCsrfToken(result.csrfToken);

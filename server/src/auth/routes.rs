@@ -11,7 +11,7 @@ use super::model::{PasswordChange, PasswordReset};
 use crate::auth::request_email;
 use crate::crypto::{
     fake_kdf_salt_for_unknown_email, hash_password_async, hash_token, token_hash_matches,
-    validate_auth_key, verify_password_async,
+    validate_approval_public_key, validate_auth_key, verify_password_async,
 };
 use crate::devices::routes::{validate_kdf_params, validate_kdf_salt, validate_wrapped_key};
 use crate::error::{AppError, AppResult};
@@ -141,6 +141,9 @@ struct RegisterRequest {
     recovery_auth_key: String,
     /// The account key wrapped under the recovery code's `recoveryKek`.
     recovery_wrapped_ak: String,
+    /// Verifies every approval's signature (docs/encryption.md §9.2). Set
+    /// only here; nothing replaces it.
+    approval_public_key: String,
 }
 
 #[derive(Serialize)]
@@ -181,6 +184,8 @@ async fn register(
     validate_kdf_params("kdfParams", &req.kdf_params)?;
     validate_wrapped_key("wrappedAk", &req.wrapped_ak)?;
     validate_wrapped_key("recoveryWrappedAk", &req.recovery_wrapped_ak)?;
+    validate_approval_public_key(&req.approval_public_key)
+        .map_err(|e| AppError::Validation(e.to_string()))?;
 
     let password_hash = hash_password_async(req.auth_key.clone(), &state.argon2_semaphore)
         .await
@@ -200,6 +205,7 @@ async fn register(
                 recovery_hash: hash_token(&req.recovery_auth_key),
                 recovery_wrapped_ak: req.recovery_wrapped_ak,
             },
+            &req.approval_public_key,
         )
         .await?
     else {

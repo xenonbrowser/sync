@@ -121,6 +121,7 @@ impl Database {
         &self,
         email: &str,
         reset: PasswordReset,
+        approval_public_key: &str,
     ) -> AppResult<Option<LoginAccount>> {
         let mut tx = self.pool.begin_with(super::BEGIN_WRITE).await?;
 
@@ -128,9 +129,9 @@ impl Database {
             r#"
         INSERT INTO users (
             email, password_hash, kdf_salt, kdf_params, wrapped_account_key,
-            recovery_auth_hash, recovery_wrapped_account_key
+            recovery_auth_hash, recovery_wrapped_account_key, approval_public_key
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         RETURNING id, email, kdf_salt, kdf_params, wrapped_account_key, account_key_version
         "#,
         )
@@ -141,6 +142,7 @@ impl Database {
         .bind(reset.password.wrapped_ak)
         .bind(reset.recovery_hash)
         .bind(reset.recovery_wrapped_ak)
+        .bind(approval_public_key)
         .fetch_one(&mut *tx)
         .await;
 

@@ -7,6 +7,7 @@
 // below) and never writes them. Its only encryption is of rulesets
 // (`encryptBytesWithSdek`, docs/encryption.md §6.5).
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { argon2idAsync } from "@noble/hashes/argon2.js";
 import { randomBytes } from "@noble/hashes/utils.js";
 import { LocalizedError } from "../i18n/localized-error";
@@ -107,6 +108,14 @@ export async function deriveAuthKey(masterKey: Uint8Array): Promise<string> {
  * client. */
 export async function deriveKek(masterKey: Uint8Array): Promise<Uint8Array> {
   return hkdfSha256(masterKey, "xenonsync-kek-v1");
+}
+
+/** The account's `approvalPublicKey` (docs/encryption.md §9.2), sent once at
+ * registration: the Ed25519 public key whose seed is
+ * HKDF-SHA256(AK, "xenonsync-approval-v1"). An approving extension signs
+ * with the matching private key, which only a holder of AK can make. */
+export async function deriveApprovalPublicKey(accountKey: Uint8Array): Promise<string> {
+  return toB64(ed25519.getPublicKey(await hkdfSha256(accountKey, "xenonsync-approval-v1")));
 }
 
 /** A fresh, random 32-byte account key (AK) — generated once, at account

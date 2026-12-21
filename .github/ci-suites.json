@@ -63,6 +63,7 @@
     { "paths": ["conformance/**", "hosted/tests/**"], "suites": ["server", "hosted", "conformance", "js"] },
     { "paths": ["hosted/**", "hosted/**/.*"], "suites": ["hosted", "js"] },
     { "paths": ["web/src/vault/fixtures/protocol-v1.json"], "suites": ["server", "hosted", "web", "conformance", "js"] },
+    { "paths": ["web/src/crypto/fixtures/approval-vector.json"], "suites": ["server", "web", "js"] },
     { "paths": ["server/tests/**"], "suites": ["server", "hosted", "conformance"] },
     { "paths": ["server/**", "server/.*", "server/.*/**"], "suites": ["server"] },
     { "paths": ["package.json", ".node-version"], "suites": "*" },
