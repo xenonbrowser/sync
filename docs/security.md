@@ -364,8 +364,9 @@ discover them:
 after rate limiting and before any validation or Argon2 work, and
 `GET /version` reports `registrationEnabled: false`. Existing accounts, logins
 and devices are untouched. Every account is also capped at
-`MAX_ACCOUNT_STORAGE_BYTES` of stored payloads (default 5 GiB). On an
-internet-reachable instance, close registration once your accounts exist.
+`MAX_ACCOUNT_STORAGE_BYTES` of stored sync data, operations and snapshot
+(default 5 GiB). On an internet-reachable instance, close registration once
+your accounts exist.
 
 ### Account deletion
 

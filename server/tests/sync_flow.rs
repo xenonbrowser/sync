@@ -1121,63 +1121,38 @@ async fn batch_upload_rejects_once_storage_quota_exceeded(pool: PgPool) {
     assert_eq!(rejected[0]["reason"], "storage_quota_exceeded");
 }
 
-/// F-04: `sync_stats.storage_bytes` must grow with accepted uploads and
-/// shrink again once compaction prunes the rows that were charged for it —
-/// otherwise storage usage could only ever climb, permanently locking out
-/// an account that churns data (creates and deletes) without ever actually
-/// holding much at once.
-#[sqlx::test(migrations = "./migrations")]
-async fn storage_bytes_grows_on_upload_and_shrinks_on_compaction_prune(pool: PgPool) {
-    let state = AppState::new(pool.clone(), test_config());
-    let server = server_for_state(state.clone());
-    register_and_login(&server, "shrinker@example.com").await;
-    let (device_id, access_token) =
-        register_device(&server, "shrinker@example.com", "Laptop").await;
-
-    let op = sample_bookmark_op(Uuid::now_v7(), Uuid::now_v7(), 1, 1);
-    server
-        .post("/api/xenon/v1/sync/operations")
-        .add_header("x-protocol-version", "1")
-        .authorization_bearer(&access_token)
-        .json(&json!({ "operations": [op] }))
+async fn usage(pool: &PgPool) -> uploads::Usage {
+    let counters = sqlx::query_as(uploads::Usage::COUNTERS)
+        .fetch_one(pool)
         .await
-        .assert_status_ok();
+        .unwrap();
+    let parts: Vec<Vec<u8>> = sqlx::query_scalar(uploads::Usage::PARTS)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    uploads::Usage::new(counters, &parts)
+}
 
-    let user_id = user_id_for_email(&pool, "shrinker@example.com").await;
-    let after_upload: i64 = sqlx::query_scalar!(
-        "SELECT storage_bytes FROM sync_stats WHERE user_id = $1",
-        user_id
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(after_upload > 0, "upload must charge storage_bytes");
+#[sqlx::test(migrations = "./migrations")]
+async fn compacted_objects_keep_their_quota(pool: PgPool) {
+    let config = Config {
+        max_account_storage_bytes: 20_000,
+        ..test_config()
+    };
+    let state = AppState::new(pool.clone(), config);
+    uploads::compacted_objects_keep_their_quota(&state, || usage(&pool)).await;
+}
 
-    // Ack the op from this device and force compaction to prune it.
-    let device_id: Uuid = device_id.parse().unwrap();
-    sqlx::query!(
-        "INSERT INTO sync_cursors (user_id, device_id, cursor_value) VALUES ($1, $2, 1) \
-         ON CONFLICT (user_id, device_id) DO UPDATE SET cursor_value = 1",
-        user_id,
-        device_id
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    compaction::run_once(&state).await.unwrap();
-
-    let after_prune: i64 = sqlx::query_scalar!(
-        "SELECT storage_bytes FROM sync_stats WHERE user_id = $1",
-        user_id
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        after_prune, 0,
-        "compaction must credit storage_bytes back once the row is pruned"
-    );
+#[sqlx::test(migrations = "./migrations")]
+async fn compaction_recounts_rewritten_object(pool: PgPool) {
+    let state = AppState::new(pool.clone(), test_config());
+    let forget = || async {
+        sqlx::query("UPDATE sync_stats SET storage_bytes = 0")
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    uploads::compaction_recounts_rewritten_object(&state, || usage(&pool), forget).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]

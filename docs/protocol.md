@@ -919,6 +919,12 @@ the server, in order, per operation:
    new operations with `storage_quota_exceeded`. The server serializes
    batches per account before reading usage. A batch admitted below the cap
    can cross it. A concurrent batch then sees the committed charge.
+   Usage (`storageBytes` in `GET /sync/stats`) counts the payload bytes of
+   the operations still in the log, as each upload charged them, plus the
+   uncompressed JSON size of the account's snapshot. Each compaction that
+   writes a snapshot sets usage to that sum, and pruning then subtracts the
+   operations it deletes. Compacting rewrites of one object frees space;
+   compacting distinct objects does not.
 
 The server checks that the device is still active and commits accepted
 operations, their fresh cursors, sequence changes, tombstones and usage in

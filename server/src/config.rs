@@ -62,8 +62,9 @@ pub struct Config {
     /// Max active (non-revoked) devices per account. Every device takes part
     /// in compaction, so this stops one account from adding unlimited devices.
     pub max_devices_per_account: i64,
-    /// Max bytes of `sync_operations.payload` an account may have on disk at
-    /// once (F-04). Tracked in `sync_stats.storage_bytes`; checked before an
+    /// Max sync data bytes an account may store (F-04): its operations'
+    /// payloads plus its snapshot's uncompressed JSON (docs/protocol.md
+    /// §10.2). Tracked in `sync_stats.storage_bytes`; checked before an
     /// upload is accepted.
     pub max_account_storage_bytes: i64,
     /// Max time a single HTTP request may run (see `lib.rs::app`).

@@ -86,16 +86,188 @@ pub async fn ordered_tombstones(server: &axum_test::TestServer) {
 /// Downloads twice so the server records the ack (docs/protocol.md §4.4),
 /// like `sync_device` in `compaction_flow.rs`.
 pub async fn sync_device(server: &axum_test::TestServer, token: &str) {
-    let res = server
-        .get("/api/xenon/v1/sync/changes?cursor=0")
+    sync_device_from(server, token, 0).await;
+}
+
+/// Downloads every page after `cursor`, then once more from the end, so the
+/// server records the ack.
+async fn sync_device_from(server: &axum_test::TestServer, token: &str, mut cursor: i64) {
+    loop {
+        let res = server
+            .get(&format!("/api/xenon/v1/sync/changes?cursor={cursor}"))
+            .authorization_bearer(token)
+            .await;
+        res.assert_status_ok();
+        let next = res.json::<serde_json::Value>()["nextCursor"]
+            .as_i64()
+            .unwrap();
+        if next == cursor {
+            return;
+        }
+        cursor = next;
+    }
+}
+
+/// What an account occupies after compaction, read straight from storage.
+pub struct Usage {
+    /// `sync_stats.storage_bytes`.
+    pub counter: i64,
+    /// Payload bytes of the operations still in the log.
+    pub log: i64,
+    /// Uncompressed size of the stored snapshot parts.
+    pub snapshot: i64,
+}
+
+impl Usage {
+    /// The counter and the log's payload bytes, on either backend.
+    pub const COUNTERS: &str = "SELECT (SELECT storage_bytes FROM sync_stats), \
+         CAST((SELECT COALESCE(SUM(payload_bytes), 0) FROM sync_operations) AS BIGINT)";
+    pub const PARTS: &str = "SELECT data FROM sync_snapshots";
+
+    pub fn new((counter, log): (i64, i64), parts: &[Vec<u8>]) -> Self {
+        Self {
+            counter,
+            log,
+            snapshot: Self::snapshot_size(parts),
+        }
+    }
+
+    fn snapshot_size(parts: &[Vec<u8>]) -> i64 {
+        use std::io::Read;
+        parts
+            .iter()
+            .map(|part| {
+                let mut json = Vec::new();
+                flate2::read::GzDecoder::new(part.as_slice())
+                    .read_to_end(&mut json)
+                    .unwrap();
+                json.len() as i64
+            })
+            .sum()
+    }
+}
+
+/// An encrypted operation with a 1 KiB ciphertext.
+fn sealed_op(
+    object_type: &str,
+    object_id: Uuid,
+    operation_type: &str,
+    seq: i64,
+) -> serde_json::Value {
+    json!({
+        "operationId": Uuid::now_v7(),
+        "deviceSequence": seq,
+        "lamportTimestamp": seq,
+        "objectType": object_type,
+        "objectId": object_id,
+        "operationType": operation_type,
+        "encryptionVersion": 1,
+        "payload": { "v": 2, "keyVersion": 1, "alg": "xchacha20poly1305", "nonce": "AAAA", "ciphertext": "a".repeat(1024) }
+    })
+}
+
+async fn upload_accepted(
+    server: &axum_test::TestServer,
+    token: &str,
+    ops: &[serde_json::Value],
+) -> serde_json::Value {
+    let reply = server
+        .post("/api/xenon/v1/sync/operations")
+        .add_header("x-protocol-version", "1")
         .authorization_bearer(token)
+        .json(&json!({"operations":ops}))
         .await;
-    res.assert_status_ok();
-    let body: serde_json::Value = res.json();
-    let next_cursor = body["nextCursor"].as_i64().unwrap();
-    server
-        .get(&format!("/api/xenon/v1/sync/changes?cursor={next_cursor}"))
-        .authorization_bearer(token)
+    reply.assert_status_ok();
+    reply.json()
+}
+
+async fn one_account(server: &axum_test::TestServer, email: &str) -> String {
+    crate::storage::register(server, email).await;
+    crate::storage::register_device(server, email, "Laptop")
         .await
-        .assert_status_ok();
+        .1
+}
+
+/// Distinct objects that fill the quota still fill it once compacted
+/// (XSYNC-62). Expects the only account of `state`, whose quota is below
+/// 30 KiB.
+pub async fn compacted_objects_keep_their_quota<F>(
+    state: &xenon_sync_server::state::AppState,
+    usage: impl Fn() -> F,
+) where
+    F: std::future::Future<Output = Usage>,
+{
+    let server = crate::storage::server_for(state.clone(), false);
+    let token = one_account(&server, "quota@example.com").await;
+    let ops: Vec<_> = (1..=30)
+        .map(|seq| sealed_op("bookmark", Uuid::now_v7(), "create", seq))
+        .collect();
+    let reply = upload_accepted(&server, &token, &ops).await;
+    assert_eq!(reply["accepted"].as_array().unwrap().len(), ops.len());
+    sync_device(&server, &token).await;
+    xenon_sync_server::sync::compaction::run_once(state)
+        .await
+        .unwrap();
+
+    let used = usage().await;
+    assert_eq!(used.log, 0, "compaction left operations behind");
+    assert_eq!(used.counter, used.log + used.snapshot);
+    assert!(used.counter >= state.config.max_account_storage_bytes);
+    let stats = server
+        .get("/api/xenon/v1/sync/stats")
+        .authorization_bearer(&token)
+        .await
+        .json::<serde_json::Value>();
+    assert_eq!(stats["storageBytes"], used.counter);
+
+    let next = [sealed_op("bookmark", Uuid::now_v7(), "create", 31)];
+    let reply = upload_accepted(&server, &token, &next).await;
+    assert_eq!(
+        reply["rejected"][0]["reason"], "storage_quota_exceeded",
+        "{reply}"
+    );
+}
+
+/// An object rewritten many times costs about one payload once compacted,
+/// and compaction corrects a counter that drifted to 0 (XSYNC-62). Expects
+/// the only account of `state`; `forget` sets its counter to 0.
+pub async fn compaction_recounts_rewritten_object<F, G>(
+    state: &xenon_sync_server::state::AppState,
+    usage: impl Fn() -> F,
+    forget: impl Fn() -> G,
+) where
+    F: std::future::Future<Output = Usage>,
+    G: std::future::Future<Output = ()>,
+{
+    let server = crate::storage::server_for(state.clone(), false);
+    let token = one_account(&server, "rewrite@example.com").await;
+    let object = Uuid::now_v7();
+    // Two rounds of 250: each is past compaction's 200-operation threshold.
+    let mut seq = 0;
+    for round in 0..2 {
+        if round == 1 {
+            forget().await;
+        }
+        let ops: Vec<_> = (0..250)
+            .map(|_| {
+                seq += 1;
+                sealed_op("extensionStorageEntry", object, "set", seq)
+            })
+            .collect();
+        upload_accepted(&server, &token, &ops).await;
+        sync_device_from(&server, &token, seq - 250).await;
+        xenon_sync_server::sync::compaction::run_once(state)
+            .await
+            .unwrap();
+
+        let used = usage().await;
+        assert_eq!(used.log, 0, "compaction left operations behind");
+        assert!(used.snapshot > 1024, "the snapshot holds the object");
+        assert_eq!(used.counter, used.snapshot, "round {round}");
+        assert!(
+            used.counter < 2 * 1024 + 512,
+            "round {round}: {}",
+            used.counter
+        );
+    }
 }

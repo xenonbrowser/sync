@@ -228,6 +228,7 @@ impl Database {
                 return Ok(Some(parts));
             }
             let count = parts.len() as i64;
+            let snapshot_bytes: i64 = parts.iter().map(|data| codec::uncompressed_len(data)).sum();
             let mut staged = staged.into_iter();
             for (index, data) in parts.into_iter().enumerate() {
                 let staged = match staged.next() {
@@ -285,19 +286,26 @@ impl Database {
                 }
             }
 
+            // Storage is what the account still occupies: the log as
+            // uploads charged it plus the snapshot's uncompressed JSON. The
+            // prune below subtracts the rows it deletes, so the log is
+            // counted as it stands now.
             sqlx::query(
                 r#"
-            INSERT INTO sync_stats (user_id, bookmark_count, tab_count, updated_at)
-            VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+            INSERT INTO sync_stats (user_id, bookmark_count, tab_count, storage_bytes, updated_at)
+            VALUES ($1, $2, $3, $4 + (SELECT CAST(COALESCE(SUM(payload_bytes), 0) AS BIGINT)
+                                      FROM sync_operations WHERE user_id = $1), CURRENT_TIMESTAMP)
             ON CONFLICT (user_id) DO UPDATE SET
                 bookmark_count = EXCLUDED.bookmark_count,
                 tab_count = EXCLUDED.tab_count,
+                storage_bytes = EXCLUDED.storage_bytes,
                 updated_at = CURRENT_TIMESTAMP
             "#,
             )
             .bind(user_id)
             .bind(bookmark_count)
             .bind(tab_count)
+            .bind(snapshot_bytes)
             .execute(&mut *tx)
             .await?;
         }

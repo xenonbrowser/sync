@@ -601,8 +601,9 @@ configuration and reapply it. Repeat the check before exposing the service.
 Closed registration rejects new accounts with HTTP 403 and
 `registration_disabled`. Existing accounts, logins and devices keep working.
 
-Each account is also capped at `MAX_ACCOUNT_STORAGE_BYTES` of stored operation
-payloads (default 5 GiB, `5368709120`); uploads past the cap are rejected. Lower
+Each account is also capped at `MAX_ACCOUNT_STORAGE_BYTES` of stored sync data
+(default 5 GiB, `5368709120`): its operation payloads plus its compacted
+snapshot. Uploads past the cap are rejected. Lower
 it if you share an instance and want a tighter bound per account.
 
 Other variables you may want to change are in `.env.example`, each with a
@@ -626,7 +627,7 @@ its working directory). The Compose files pass through the ones marked
 | `DASHBOARD_DIR` | empty | A built dashboard (`web/dist`) the server serves beside the API, with the security headers of `web/security-headers.conf`. The [single-container image](installation.md#quick-start-one-container-with-sqlite) sets it; a directory without `index.html` stops startup. Empty: the API alone, as behind the `web` image |
 | `REQUIRE_ENCRYPTION` | `true` | Reject unencrypted sync payloads. **C** |
 | `ALLOW_REGISTRATION` | `true` | Accept new accounts. **C** |
-| `MAX_ACCOUNT_STORAGE_BYTES` | `5368709120` | Stored payload bytes per account. **C** |
+| `MAX_ACCOUNT_STORAGE_BYTES` | `5368709120` | Stored sync data bytes per account, operations and snapshot. **C** |
 | `MAX_DEVICES_PER_ACCOUNT` | `25` | Connected browsers per account. **C** |
 | `FILE_STORAGE` | `database` | Where snapshot and restore point bytes are kept: `database`, `filesystem` or `s3`. See [File storage](#file-storage). Any other value, a missing setting of the chosen provider, or a setting of a provider not chosen stops startup. The server never falls back to another store |
 | `FILE_STORAGE_PATH` | required for `filesystem` | Absolute path of the directory holding the files. Created with mode 0700 when missing. A directory other users can read stops startup |

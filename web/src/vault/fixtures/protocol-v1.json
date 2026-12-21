@@ -120,7 +120,7 @@
       { "action": "hint", "cursor": 1, "listener": 2, "expect": ["create"] },
       { "action": "apply", "listener": 2, "expect": 1 }
     ] },
-    { "name": "restart replays only unapplied changes and recovers past compaction", "limit": 100, "steps": [
+    { "name": "restart replays only unapplied changes and recovers past compaction", "limit": 200, "steps": [
       { "action": "append", "op": "create", "expect": "accepted" },
       { "action": "pull", "expect": ["create"] },
       { "action": "apply", "expect": 1 },
