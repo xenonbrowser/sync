@@ -69,17 +69,21 @@ pub fn serve(router: Router, dir: &Path) -> Router {
                 } else {
                     pages.oneshot(request).await.into_response()
                 };
-                let headers = response.headers_mut();
-                headers.insert(
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static(if asset {
-                        // Vite puts a content hash in each name.
-                        "public, max-age=31536000, immutable"
-                    } else {
-                        // index.html names the current bundles.
-                        "no-cache"
-                    }),
-                );
+                let cache = if !asset {
+                    // index.html names the current bundles.
+                    "no-cache"
+                } else if response.status().is_success()
+                    || response.status() == StatusCode::NOT_MODIFIED
+                {
+                    // Vite puts a content hash in each name.
+                    "public, max-age=31536000, immutable"
+                } else {
+                    // A bundle requested before its deploy lands exists later.
+                    "no-store"
+                };
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
                 if text && response.status() == StatusCode::OK {
                     response.headers_mut().insert(
                         header::CONTENT_TYPE,
@@ -185,8 +189,21 @@ mod tests {
             asset.headers()[header::CACHE_CONTROL],
             "public, max-age=31536000, immutable"
         );
+        // Revalidating a cached bundle keeps it cached.
+        let fresh = get_with(
+            "/assets/index-abc123.js",
+            &[("if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT")],
+        )
+        .await;
+        assert_eq!(fresh.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            fresh.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        // A name requested before its deploy lands must not stick as a 404.
         let missing = get_with("/assets/index-gone.js", &[]).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
     }
 
     #[tokio::test]
