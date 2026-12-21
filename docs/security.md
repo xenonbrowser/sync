@@ -67,6 +67,10 @@ session cookie; it always authenticates with a device-bound bearer token.
 - A successful password change revokes every other active web session for
   the account in the same request (a stolen session cookie must not keep
   working after the password changes) — see `docs/encryption.md` §4.
+- A login or device registration whose password check passed before a
+  password change, and whose session or device would be written after it,
+  is refused with `401`: the write requires the stored hash to still be the
+  one that was checked.
 
 ### 1.2 Device registration and credentials
 
@@ -79,6 +83,13 @@ See `docs/protocol.md` §7. Device credentials:
   (`device_credentials.credential_hash`), rotated on every use (old value
   invalidated the moment a new one is issued), bound to `deviceId`, never
   logged, revocable independently of the account.
+- Refresh-token reuse: presenting a rotated-out refresh token again more than
+  30 seconds after its rotation is treated as theft. The device is revoked and
+  `refresh_token_reuse_detected` is written. Within those 30 seconds the reuse
+  is answered `401` without revoking anything, since a client whose rotation
+  response was lost retries with the old token. Because a second holder of
+  the token who refreshed first looks the same, every such reuse writes
+  `refresh_token_reused_in_grace` with the device.
 - Device revocation immediately invalidates all outstanding access/refresh
   tokens for that device. Each request checks the device grant, which may
   be cached. A nonempty sync upload also locks and rechecks the active
@@ -284,7 +295,8 @@ per-minute cap tuned for login-sized traffic.
 
 - `audit_logs` records security-relevant events: login, logout, password
   change, device registration, device revocation (`device_revoked`,
-  `device_self_revoked`, `refresh_token_reuse_detected`), credential rotation,
+  `device_self_revoked`, `refresh_token_reuse_detected`), refresh-token reuse
+  inside the grace window (`refresh_token_reused_in_grace`, §1.2), credential rotation,
   account deletion (`account_deleted`, `account_delete_failed`,
   `account_deleted_by_operator`), password recovery (`password_recovered`,
   `password_recovery_failed`, `recovery_code_regenerated`,

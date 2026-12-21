@@ -412,6 +412,72 @@ async fn a_wrong_secret_reads_as_pending_and_collects_nothing(pool: PgPool) {
     assert_eq!(poll_status(&server, &id, &secret).await, "approved");
 }
 
+/// A UUIDv7 created `ago` before now.
+fn v7_created(ago: chrono::Duration) -> Uuid {
+    let at = chrono::Utc::now() - ago;
+    Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        at.timestamp() as u64,
+        at.timestamp_subsec_nanos(),
+    ))
+}
+
+/// Without a matching request, a poll answers from the ID alone, so an
+/// unknown email or a wrong secret reads like a real request nobody
+/// answers: `pending` for the 15-minute lifetime, then `expired` (security
+/// review L4).
+#[sqlx::test(migrations = "./migrations")]
+async fn polling_without_the_request_reads_like_an_unanswered_request(pool: PgPool) {
+    let state = state_for(pool.clone(), test_config());
+    let server = browser(&state);
+    register(&server, EMAIL).await;
+    let (real_id, real_secret) = create(&server, EMAIL, "web").await;
+    let (unknown_id, unknown_secret) = create(&server, "nobody@example.com", "web").await;
+
+    for (id, secret) in [
+        (&real_id, real_secret.as_str()),
+        (&real_id, "not-the-secret"),
+        (&unknown_id, unknown_secret.as_str()),
+    ] {
+        assert_eq!(poll_status(&server, id, secret).await, "pending", "{id}");
+    }
+
+    // The real request, as it reads one lifetime after it was created.
+    let lifetime = chrono::Duration::minutes(15);
+    let old_id = v7_created(lifetime + chrono::Duration::seconds(1));
+    let old_created = chrono::Utc::now() - lifetime - chrono::Duration::seconds(1);
+    sqlx::query("UPDATE auth_requests SET id = $1, created_at = $2, expires_at = $3")
+        .bind(old_id)
+        .bind(old_created)
+        .bind(old_created + lifetime)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let old_id = old_id.to_string();
+    let old_unknown = v7_created(lifetime + chrono::Duration::seconds(1)).to_string();
+    let recent_unknown = v7_created(lifetime - chrono::Duration::minutes(1)).to_string();
+    for (id, secret, status) in [
+        (old_id.as_str(), real_secret.as_str(), "expired"),
+        (old_id.as_str(), "not-the-secret", "expired"),
+        (old_unknown.as_str(), unknown_secret.as_str(), "expired"),
+        (recent_unknown.as_str(), unknown_secret.as_str(), "pending"),
+    ] {
+        assert_eq!(poll_status(&server, id, secret).await, status, "{id}");
+    }
+
+    let not_v7 = Uuid::new_v4().to_string();
+    for id in [not_v7.as_str(), "not-a-uuid"] {
+        assert_eq!(
+            poll_status(&server, id, &unknown_secret).await,
+            "expired",
+            "{id}"
+        );
+    }
+    for id in [&real_id, &unknown_id] {
+        assert_eq!(Uuid::parse_str(id).unwrap().get_version_num(), 7, "{id}");
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn another_accounts_devices_cannot_see_or_answer_a_request(pool: PgPool) {
     let state = state_for(pool, test_config());

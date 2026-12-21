@@ -106,8 +106,10 @@ impl Database {
         user_id: Uuid,
         device: NewDevice,
         config: &Config,
+        verified_password: &str,
     ) -> AppResult<Option<IssuedDevice>> {
         let mut tx = self.pool.begin_with(super::BEGIN_WRITE).await?;
+        super::accounts::hold_verified_password(&mut tx, user_id, verified_password).await?;
         let issued = insert_device(config, &mut tx, user_id, device, None).await?;
         if issued.is_some() {
             tx.commit().await?;

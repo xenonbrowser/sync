@@ -14,6 +14,28 @@ struct LoginRow {
     password_hash: String,
 }
 
+/// Holds the account row for the rest of `conn`'s transaction, provided its
+/// stored password hash is still `password_hash`, the one the caller just
+/// verified. A password change then either committed first, and this answers
+/// 401, or waits for the caller's transaction and sees its writes. Every write
+/// that follows a password check goes through here.
+pub(super) async fn hold_verified_password(
+    conn: &mut <super::Engine as sqlx::Database>::Connection,
+    user_id: Uuid,
+    password_hash: &str,
+) -> AppResult<()> {
+    sqlx::query(dialect!(
+        "SELECT 1 FROM users WHERE id = $1 AND password_hash = $2 FOR SHARE",
+        "SELECT 1 FROM users WHERE id = $1 AND password_hash = $2"
+    ))
+    .bind(user_id)
+    .bind(password_hash)
+    .fetch_optional(&mut *conn)
+    .await?
+    .map(drop)
+    .ok_or(AppError::Unauthorized)
+}
+
 impl Database {
     /// Deletes the account and everything under it, recording `audit_event` in
     /// the same transaction. Returns `None` if the account no longer exists (a

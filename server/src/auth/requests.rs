@@ -46,6 +46,17 @@ use super::routes::{finish_login, validate_request_auth_key};
 /// How long a request waits for an answer, as in Bitwarden.
 const AUTH_REQUEST_TTL_SECS: i64 = 15 * 60;
 
+/// When a request with this ID stops waiting for an answer: the time in its
+/// UUIDv7 plus the lifetime. `None` for an ID that is not a UUIDv7.
+fn deadline(id: Uuid) -> Option<DateTime<Utc>> {
+    if id.get_version() != Some(uuid::Version::SortRand) {
+        return None;
+    }
+    let (secs, nanos) = id.get_timestamp()?.to_unix();
+    let created = DateTime::from_timestamp(i64::try_from(secs).ok()?, nanos)?;
+    Some(created + Duration::seconds(AUTH_REQUEST_TTL_SECS))
+}
+
 /// Upper bound on the encrypted account key an approver sends. A real one
 /// (a JSON envelope around a 32-byte key, 24-byte nonce and 16-byte tag, in
 /// base64url) is under 200 bytes.
@@ -90,7 +101,10 @@ pub(crate) struct CreateAuthRequestResponse {
 /// response carries a secret only the requester holds, needed to collect the
 /// answer. An unknown email gets the same response with nothing stored, so
 /// this can't be used to find out which emails have accounts (as with
-/// `prelogin`); polling it just never leaves `pending`.
+/// `prelogin`). Every ID is a UUIDv7 whose time sets the expiry, and a poll
+/// that matches no request answers from the ID alone (`poll_auth_request`),
+/// so polling an unknown email's request reads like a real one nobody
+/// answers: `pending`, then `expired`.
 pub(crate) async fn create_auth_request(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -121,15 +135,17 @@ pub(crate) async fn create_auth_request(
     };
 
     let (secret, secret_hash) = generate_opaque_token();
-    let expires_at = Utc::now() + Duration::seconds(AUTH_REQUEST_TTL_SECS);
+    let id = Uuid::now_v7();
+    let expires_at = deadline(id).expect("a new UUIDv7 has a deadline");
 
     let user_agent = user_agent_from_headers(&headers);
 
-    let Some((id, user_id)) = state
+    let Some(user_id) = state
         .db
         .request_approval(
             &email,
             NewRequest {
+                id,
                 kind: req.kind.as_str(),
                 secret_hash,
                 public_key: req.public_key,
@@ -144,7 +160,7 @@ pub(crate) async fn create_auth_request(
         crate::audit::log(&state, None, None, "auth_request_created").await;
 
         return Ok(Json(CreateAuthRequestResponse {
-            id: Uuid::new_v4(),
+            id,
             secret,
             expires_at,
         }));
@@ -200,7 +216,9 @@ fn approved(body: impl Serialize) -> AppResult<Json<serde_json::Value>> {
 }
 
 /// Collects the answer. `pending`, `denied` and `expired` are plain
-/// statuses; an unknown id or a wrong secret also reads as `pending`. An
+/// statuses. An unknown id or a wrong secret reads as `pending` until the
+/// id's own deadline, then `expired`, like a request nobody answers; an id
+/// that is not a UUIDv7 reads `expired`. An
 /// approval is handed out once, then reads as `expired`: for a dashboard it
 /// starts a web session (cookies and CSRF token, like login), for a new
 /// browser it registers the device and returns its credentials plus the
@@ -210,7 +228,7 @@ pub(crate) async fn poll_auth_request(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     jar: CookieJar,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     Json(req): Json<PollAuthRequest>,
 ) -> AppResult<(CookieJar, Json<serde_json::Value>)> {
     let ip = client_ip(&headers, addr, state.config.behind_proxy);
@@ -220,9 +238,20 @@ pub(crate) async fn poll_auth_request(
         &rate_limit_ip_key(ip),
     )?;
 
+    let Some((id, deadline)) = Uuid::parse_str(&id)
+        .ok()
+        .and_then(|id| Some((id, deadline(id)?)))
+    else {
+        return Ok((jar, status_only("expired")));
+    };
     let row = state.db.request_status(id).await?;
     let Some(row) = row.filter(|row| token_hash_matches(&req.secret, &row.secret_hash)) else {
-        return Ok((jar, status_only("pending")));
+        let status = if deadline > Utc::now() {
+            "pending"
+        } else {
+            "expired"
+        };
+        return Ok((jar, status_only(status)));
     };
     if row.consumed_at.is_some() || row.expires_at <= Utc::now() {
         return Ok((jar, status_only("expired")));
@@ -274,6 +303,7 @@ async fn collect_web_approval(
         user.kdf_params,
         user.account_key_version,
         ip,
+        None,
     )
     .await?;
     Ok((jar, approved(auth)?))
@@ -650,6 +680,7 @@ pub(crate) const RESET_APPROVER_MIN_AGE: std::time::Duration =
     std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
 pub(crate) struct NewRequest {
+    pub id: Uuid,
     pub kind: &'static str,
     pub secret_hash: String,
     pub public_key: String,

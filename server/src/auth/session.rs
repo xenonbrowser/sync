@@ -3,25 +3,36 @@ use chrono::{Duration, Utc};
 use uuid::Uuid;
 
 use crate::crypto::{generate_opaque_token, hash_token, random_urlsafe_token};
+use crate::error::AppResult;
 use crate::state::AppState;
 
 use super::extractors::{write_web_session_cache_entry, CSRF_COOKIE_NAME, SESSION_COOKIE_NAME};
 
 /// Create a new web session for `user_id`, persist its hash, and return the
 /// (session_cookie, csrf_cookie) pair to attach to the login response.
+/// `verified_password` is the stored hash a password sign-in checked; the
+/// session is refused with 401 if the password has changed since.
 pub async fn create_session(
     state: &AppState,
     user_id: Uuid,
     user_agent: Option<String>,
     ip_address: Option<String>,
-) -> anyhow::Result<(Cookie<'static>, Cookie<'static>)> {
+    verified_password: Option<&str>,
+) -> AppResult<(Cookie<'static>, Cookie<'static>)> {
     let (session_token, session_hash) = generate_opaque_token();
 
     let expires_at = Utc::now() + Duration::seconds(state.config.web_session_ttl_secs);
 
     state
         .db
-        .save_session(user_id, &session_hash, expires_at, user_agent, ip_address)
+        .save_session(
+            user_id,
+            &session_hash,
+            expires_at,
+            user_agent,
+            ip_address,
+            verified_password,
+        )
         .await?;
 
     let csrf_token = random_urlsafe_token::<24>();

@@ -126,7 +126,7 @@ impl Database {
         pub(crate) fn account_exists(user_id: Uuid) -> AppResult<bool>;
         pub(crate) fn session_user(session_hash: &str) -> AppResult<Option<AuthenticatedUser>>;
         pub(crate) fn active_device(device_id: Uuid, user_id: Uuid) -> AppResult<bool>;
-        pub(crate) fn save_session(user_id: Uuid, session_hash: &str, expires_at: DateTime<Utc>, user_agent: Option<String>, ip_address: Option<String>) -> AppResult<()>;
+        pub(crate) fn save_session(user_id: Uuid, session_hash: &str, expires_at: DateTime<Utc>, user_agent: Option<String>, ip_address: Option<String>, verified_password: Option<&str>) -> AppResult<()>;
         pub(crate) fn revoke_session(session_hash: &str) -> AppResult<()>;
         pub(crate) fn log_event(user_id: Option<Uuid>, device_id: Option<Uuid>, event_type: &str) -> AppResult<()>;
         pub(crate) fn delete_user(user_id: Uuid, audit_event: &str) -> AppResult<Option<DeletedAccount>>;
@@ -156,7 +156,7 @@ impl Database {
         pub(crate) fn compaction_users() -> AppResult<Vec<Uuid>>;
         pub(crate) fn compact_user(config: &Config, user_id: Uuid) -> AppResult<()>;
         pub fn prune_compacted_operations(config: &Config, user_id: Uuid, ack_boundary: i64) -> AppResult<()>;
-        pub(crate) fn register_device(user_id: Uuid, device: NewDevice, config: &Config) -> AppResult<Option<IssuedDevice>>;
+        pub(crate) fn register_device(user_id: Uuid, device: NewDevice, config: &Config, verified_password: &str) -> AppResult<Option<IssuedDevice>>;
         pub(crate) fn credential(hash: &str) -> AppResult<RefreshCredential>;
         pub(crate) fn rotate_credential(cred: RefreshCredential, config: &Config) -> AppResult<IssuedDevice>;
         pub(crate) fn devices(user_id: Uuid) -> AppResult<Vec<DevicePublic>>;
@@ -167,7 +167,7 @@ impl Database {
         pub fn migrate() -> anyhow::Result<()>;
         pub fn close();
         pub(crate) fn ping() -> AppResult<()>;
-        pub(crate) fn request_approval(email: &str, req: NewRequest) -> AppResult<Option<(Uuid, Uuid)>>;
+        pub(crate) fn request_approval(email: &str, req: NewRequest) -> AppResult<Option<Uuid>>;
         pub(crate) fn request_status(id: Uuid) -> AppResult<Option<RequestStatus>>;
         pub(crate) fn claim_web_login(id: Uuid) -> AppResult<Option<LoginAccount>>;
         pub(crate) fn reset_approval(id: Uuid) -> AppResult<Option<(Option<String>, Option<String>)>>;

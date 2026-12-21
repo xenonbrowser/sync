@@ -366,8 +366,10 @@ Content-Type: application/json
   "deviceName": "<kind = device only>" }
 ```
 
-`200` with `{ id, secret, expiresAt }`. Requests expire after 15 minutes. An
-unknown email gets the same response with nothing stored. `publicKey` must be
+`200` with `{ id, secret, expiresAt }`. `id` is a server-generated UUIDv7, and a
+request expires 15 minutes after the time in its `id` (`expiresAt`). An
+unknown email gets the same response, with an `id` of the same kind and nothing
+stored. `publicKey` must be
 an uncompressed P-256 point (65 bytes starting `0x04`); `deviceName` is
 required for `device` and follows the device-name rules. `400` on either,
 `429` past 10 per minute per IP or 3 per 10 minutes per email. The server
@@ -403,9 +405,11 @@ Content-Type: application/json
 { "secret": "...", "browser": "...", "extensionVersion": "..." }
 ```
 
-`{ "status": "pending" | "denied" | "expired" }`, where an unknown id or a
-wrong secret also reads `pending`. An approval is handed out once (afterwards
-`expired`):
+`{ "status": "pending" | "denied" | "expired" }`. An unknown id or a wrong
+secret is answered from the id alone, like a request nobody answers: `pending`
+until 15 minutes after the time in the id, then `expired`. An id that is not a
+UUIDv7 reads `expired`. Polling therefore cannot tell whether an email has an
+account. An approval is handed out once (afterwards `expired`):
 
 - `web`: sets the session and CSRF cookies and returns the login response
   (`user`, `csrfToken`, ...) with `"status": "approved"`.

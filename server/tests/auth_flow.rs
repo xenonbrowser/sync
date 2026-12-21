@@ -566,6 +566,109 @@ async fn change_password_revokes_other_web_sessions_but_not_the_current_one(pool
         .assert_status_unauthorized();
 }
 
+/// Runs a password sign-in whose Argon2 check passes against the old hash,
+/// then changes the password before the sign-in writes anything. A
+/// transaction holds the account row, so the sign-in's write queues behind
+/// it; once it is queued, the transaction replaces the hash and commits.
+async fn with_password_changed_before_write<T>(
+    pool: &PgPool,
+    email: &str,
+    sign_in: impl std::future::Future<Output = T>,
+) -> T {
+    let mut change = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE email = $1 FOR UPDATE")
+        .bind(email)
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    let change_password = async {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let queued: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if queued > 0 {
+                break;
+            }
+            // Each check is a database round trip, which paces the loop.
+            assert!(
+                Instant::now() < deadline,
+                "the sign-in never reached its write"
+            );
+        }
+        sqlx::query("UPDATE users SET password_hash = 'changed' WHERE email = $1")
+            .bind(email)
+            .execute(&mut *change)
+            .await
+            .unwrap();
+        change.commit().await.unwrap();
+    };
+    tokio::join!(sign_in, change_password).0
+}
+
+/// A sign-in that verified the old password must not get a session once the
+/// password has changed (security review L3).
+#[sqlx::test(migrations = "./migrations")]
+async fn login_that_verified_a_replaced_password_gets_no_session(pool: PgPool) {
+    let server = server_for(pool.clone());
+    let email = "lena@example.com";
+    server
+        .post("/api/xenon/v1/auth/register")
+        .json(&register_json(email, "old password"))
+        .await
+        .assert_status_ok();
+    let sessions_before: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sessions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let res = with_password_changed_before_write(&pool, email, async {
+        server
+            .post("/api/xenon/v1/auth/login")
+            .json(&login_json(email, "old password"))
+            .await
+    })
+    .await;
+
+    res.assert_status_unauthorized();
+    let sessions_after: i64 = sqlx::query_scalar("SELECT count(*) FROM web_sessions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sessions_after, sessions_before, "no session row is created");
+}
+
+/// Device registration by password has the same gap as sign-in (L3).
+#[sqlx::test(migrations = "./migrations")]
+async fn device_registration_that_verified_a_replaced_password_adds_no_device(pool: PgPool) {
+    let server = server_for(pool.clone());
+    let email = "milo@example.com";
+    server
+        .post("/api/xenon/v1/auth/register")
+        .json(&register_json(email, "old password"))
+        .await
+        .assert_status_ok();
+
+    let res = with_password_changed_before_write(&pool, email, async {
+        server
+            .post("/api/xenon/v1/devices/register")
+            .json(&device_register_json(email, "old password", "Laptop"))
+            .await
+    })
+    .await;
+
+    res.assert_status_unauthorized();
+    let devices: i64 = sqlx::query_scalar("SELECT count(*) FROM devices")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(devices, 0, "no device row is created");
+}
+
 async fn register_device(server: &TestServer, email: &str, name: &str) -> (String, String) {
     let res = server
         .post("/api/xenon/v1/devices/register")
@@ -819,6 +922,17 @@ async fn reused_refresh_token_within_grace_window_does_not_revoke_device(pool: P
         device_revoked_at.is_none(),
         "a token replayed within the grace window must not revoke the device"
     );
+    // ...but it leaves a trace, in case a second holder refreshed first (L5).
+    let event_count: i64 = sqlx::query_scalar!(
+        "SELECT count(*) FROM audit_logs \
+         WHERE device_id = $1 AND event_type = 'refresh_token_reused_in_grace'",
+        device_id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(event_count, 1);
 
     // The device's real (current) token must still work.
     let retry_res = server

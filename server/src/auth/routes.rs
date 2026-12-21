@@ -221,6 +221,7 @@ async fn register(
         user.kdf_params,
         user.account_key_version,
         ip,
+        None,
     )
     .await
 }
@@ -262,14 +263,13 @@ async fn login(
         return Err(AppError::Unauthorized);
     };
 
-    if !verify_password_async(req.auth_key, password_hash, &state.argon2_semaphore).await {
+    if !verify_password_async(req.auth_key, password_hash.clone(), &state.argon2_semaphore).await {
         crate::audit::log(&state, Some(user.id), None, "login_failed").await;
         return Err(AppError::Unauthorized);
     }
 
-    crate::audit::log(&state, Some(user.id), None, "login_succeeded").await;
-
-    finish_login(
+    let user_id = user.id;
+    let response = finish_login(
         &state,
         jar,
         headers,
@@ -280,12 +280,22 @@ async fn login(
         user.kdf_params,
         user.account_key_version,
         ip,
+        Some(&password_hash),
     )
-    .await
+    .await;
+    let event = match response {
+        // The password changed after it was verified.
+        Err(AppError::Unauthorized) => "login_failed",
+        _ => "login_succeeded",
+    };
+    crate::audit::log(&state, Some(user_id), None, event).await;
+    response
 }
 
 /// Starts a web session and builds the login response. Shared by register,
 /// login, and an approved login-with-device request (`super::requests`).
+/// Login passes the stored hash it verified as `verified_password`, so a
+/// password change that lands during the check refuses the session.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn finish_login(
     state: &AppState,
@@ -298,13 +308,18 @@ pub(super) async fn finish_login(
     kdf_params: serde_json::Value,
     account_key_version: i32,
     ip: std::net::IpAddr,
+    verified_password: Option<&str>,
 ) -> AppResult<(CookieJar, Json<AuthResponse>)> {
     let user_agent = crate::devices::routes::user_agent_from_headers(&headers);
 
-    let (session_cookie, csrf_cookie) =
-        create_session(state, user_id, user_agent, Some(ip.to_string()))
-            .await
-            .map_err(AppError::Internal)?;
+    let (session_cookie, csrf_cookie) = create_session(
+        state,
+        user_id,
+        user_agent,
+        Some(ip.to_string()),
+        verified_password,
+    )
+    .await?;
 
     let csrf_value = csrf_cookie.value().to_string();
     let jar = jar.add(session_cookie).add(csrf_cookie);

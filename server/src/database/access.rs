@@ -53,7 +53,12 @@ impl Database {
         expires_at: DateTime<Utc>,
         user_agent: Option<String>,
         ip_address: Option<String>,
+        verified_password: Option<&str>,
     ) -> AppResult<()> {
+        let mut tx = self.pool.begin_with(super::BEGIN_WRITE).await?;
+        if let Some(password_hash) = verified_password {
+            super::accounts::hold_verified_password(&mut tx, user_id, password_hash).await?;
+        }
         sqlx::query(
             r#"
         INSERT INTO web_sessions (user_id, session_hash, expires_at, user_agent, ip_address)
@@ -65,8 +70,9 @@ impl Database {
         .bind(expires_at)
         .bind(user_agent)
         .bind(ip_address)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 

@@ -57,9 +57,10 @@ impl Database {
         &self,
         email: &str,
         req: NewRequest,
-    ) -> AppResult<Option<(Uuid, Uuid)>> {
+    ) -> AppResult<Option<Uuid>> {
         let user_id = self.account_id(email).await?;
         let NewRequest {
+            id,
             kind,
             secret_hash,
             public_key,
@@ -75,10 +76,11 @@ impl Database {
             sqlx::query(
                 r#"
             INSERT INTO auth_requests
-                (user_id, kind, secret_hash, public_key, device_name, request_ip, user_agent, expires_at)
-            SELECT id, $1, $2, $3, $4, $5, $6, $7 FROM users WHERE FALSE
+                (id, user_id, kind, secret_hash, public_key, device_name, request_ip, user_agent, expires_at)
+            SELECT $1, id, $2, $3, $4, $5, $6, $7, $8 FROM users WHERE FALSE
             "#,
             )
+            .bind(id)
             .bind(kind)
             .bind(&secret_hash)
             .bind(&public_key)
@@ -90,12 +92,12 @@ impl Database {
             .await?;
             return Ok(None);
         };
-        let id = sqlx::query_scalar(r#"
+        sqlx::query(r#"
         INSERT INTO auth_requests
-            (user_id, kind, secret_hash, public_key, device_name, request_ip, user_agent, expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        RETURNING id
+            (id, user_id, kind, secret_hash, public_key, device_name, request_ip, user_agent, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         "#)
+        .bind(id)
         .bind(user_id)
         .bind(kind)
         .bind(secret_hash)
@@ -104,10 +106,10 @@ impl Database {
         .bind(ip)
         .bind(user_agent)
         .bind(expires_at)
-        .fetch_one(&self.pool)
+        .execute(&self.pool)
         .await?;
 
-        Ok(Some((id, user_id)))
+        Ok(Some(user_id))
     }
 
     pub(crate) async fn request_status(&self, id: Uuid) -> AppResult<Option<RequestStatus>> {
