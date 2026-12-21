@@ -1254,6 +1254,11 @@ async fn unparsable_payloads_read_back(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn unsupported_json_is_refused(pool: PgPool) {
+    uploads::unsupported_json_is_refused(&AppState::new(pool, test_config())).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn batch_upload_rejects_payload_too_large(pool: PgPool) {
     let server = server_for(pool);
     register_and_login(&server, "oversize@example.com").await;

@@ -17,6 +17,7 @@ use anyhow::{anyhow, bail, ensure, Context};
 use chrono::{DateTime, SubsecRound, Utc};
 use futures::stream::BoxStream;
 use futures::{StreamExt, TryStreamExt};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Row as _, Sqlite, Transaction};
@@ -383,11 +384,14 @@ impl Table {
 // ---------------------------------------------------------------------------
 // Values and rows
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 enum Value {
     Id(Option<Uuid>),
     Text(Option<String>),
-    Json(Option<serde_json::Value>),
+    /// As stored: a payload can be one no `serde_json::Value` holds
+    /// exactly, nested past its depth limit or with an integer past
+    /// `u64` (XSYNC-79).
+    Json(Option<Box<RawValue>>),
     Bool(Option<bool>),
     Int(Option<i32>),
     Big(Option<i64>),
@@ -413,9 +417,7 @@ impl Value {
             | Self::Bytes(None) => out.update([0]),
             Self::Id(Some(v)) => bytes(out, 1, v.as_bytes()),
             Self::Text(Some(v)) => bytes(out, 2, v.as_bytes()),
-            // serde_json sorts object keys, so equal documents write equally
-            // whatever the engine kept of their original text.
-            Self::Json(Some(v)) => bytes(out, 3, &serde_json::to_vec(v).unwrap()),
+            Self::Json(Some(v)) => bytes(out, 3, &canonical_json(v.get())),
             Self::Bool(Some(v)) => bytes(out, 4, &[u8::from(*v)]),
             Self::Int(Some(v)) => bytes(out, 5, &i64::from(*v).to_be_bytes()),
             Self::Big(Some(v)) => bytes(out, 5, &v.to_be_bytes()),
@@ -424,6 +426,149 @@ impl Value {
             Self::Bytes(Some(v)) => bytes(out, 7, v),
         }
     }
+}
+
+/// Equal when they count the same in a fingerprint.
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        let digest = |value: &Self| {
+            let mut hash = Sha256::new();
+            value.write(&mut hash);
+            hash.finalize()
+        };
+        digest(self) == digest(other)
+    }
+}
+
+/// One form for every text of a JSON document, so equal documents write
+/// equally whatever the engine kept of their text: PostgreSQL's `jsonb`
+/// orders keys, keeps the last of a repeated key, drops spaces and rewrites
+/// numbers and escapes, while SQLite keeps the text as written. Reads the
+/// text without building a tree, so any depth and every digit of a number
+/// count. Text that is not JSON writes as itself.
+fn canonical_json(raw: &str) -> Vec<u8> {
+    enum Open {
+        Array(Vec<u8>),
+        /// Members by key, and the key read before its value.
+        Object(BTreeMap<String, Vec<u8>>, Option<String>),
+    }
+    // A string token, unescaped; one that does not decode stays as written.
+    let unescape =
+        |token: &str| serde_json::from_str::<String>(token).unwrap_or_else(|_| token.to_owned());
+    let bytes = raw.as_bytes();
+    let mut stack: Vec<Open> = Vec::new();
+    let mut i = 0;
+    loop {
+        while matches!(
+            bytes.get(i),
+            Some(b' ' | b'\t' | b'\n' | b'\r' | b',' | b':')
+        ) {
+            i += 1;
+        }
+        let Some(&b) = bytes.get(i) else {
+            return raw.as_bytes().to_vec();
+        };
+        let start = i;
+        i += 1;
+        let value = match b {
+            b'[' => {
+                stack.push(Open::Array(Vec::new()));
+                continue;
+            }
+            b'{' => {
+                stack.push(Open::Object(BTreeMap::new(), None));
+                continue;
+            }
+            b']' => match stack.pop() {
+                Some(Open::Array(items)) => [&b"["[..], &items, b"]"].concat(),
+                _ => return raw.as_bytes().to_vec(),
+            },
+            b'}' => match stack.pop() {
+                Some(Open::Object(members, None)) => {
+                    let mut object = vec![b'{'];
+                    for (n, (key, value)) in members.into_iter().enumerate() {
+                        if n > 0 {
+                            object.push(b',');
+                        }
+                        object.extend(serde_json::to_vec(&key).unwrap_or_default());
+                        object.push(b':');
+                        object.extend(value);
+                    }
+                    object.push(b'}');
+                    object
+                }
+                _ => return raw.as_bytes().to_vec(),
+            },
+            b'"' => {
+                let mut escaped = false;
+                while let Some(&c) = bytes.get(i) {
+                    i += 1;
+                    match c {
+                        _ if escaped => escaped = false,
+                        b'\\' => escaped = true,
+                        b'"' => break,
+                        _ => {}
+                    }
+                }
+                let text = unescape(&raw[start..i]);
+                if let Some(Open::Object(_, key @ None)) = stack.last_mut() {
+                    *key = Some(text);
+                    continue;
+                }
+                serde_json::to_vec(&text).unwrap_or_default()
+            }
+            _ => {
+                while bytes
+                    .get(i)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || b"+-.".contains(c))
+                {
+                    i += 1;
+                }
+                let token = &raw[start..i];
+                match b {
+                    b'-' | b'0'..=b'9' => canonical_number(token).into_bytes(),
+                    _ => token.as_bytes().to_vec(),
+                }
+            }
+        };
+        match stack.last_mut() {
+            None => return value,
+            Some(Open::Array(items)) => {
+                if !items.is_empty() {
+                    items.push(b',');
+                }
+                items.extend(value);
+            }
+            Some(Open::Object(members, key)) => {
+                let Some(key) = key.take() else {
+                    return raw.as_bytes().to_vec();
+                };
+                members.insert(key, value);
+            }
+        }
+    }
+}
+
+/// A JSON number as `[-]0.<digits>e<point>`, its digits without leading or
+/// trailing zeros, so every way of writing one value writes the same.
+/// Zero is `0`. A number whose exponent no `i64` holds stays as written.
+fn canonical_number(token: &str) -> String {
+    let (sign, unsigned) = token
+        .strip_prefix('-')
+        .map_or(("", token), |rest| ("-", rest));
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let Ok(exponent) = exponent.parse::<i64>() else {
+        return token.to_owned();
+    };
+    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{integer}{fraction}");
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return "0".to_owned();
+    }
+    let leading_zeros = (digits.len() - significant.len()) as i64;
+    let point = (integer.len() as i64 - leading_zeros).saturating_add(exponent);
+    format!("{sign}0.{}e{point}", significant.trim_end_matches('0'))
 }
 
 macro_rules! decode {
@@ -436,7 +581,10 @@ macro_rules! decode {
                 Ok(match kind {
                     Kind::Id => Value::Id(row.try_get(i)?),
                     Kind::Text => Value::Text(row.try_get(i)?),
-                    Kind::Json => Value::Json(row.try_get(i)?),
+                    Kind::Json => Value::Json(
+                        row.try_get::<Option<sqlx::types::Json<Box<RawValue>>>, _>(i)?
+                            .map(|json| json.0),
+                    ),
                     Kind::Bool => Value::Bool(row.try_get(i)?),
                     Kind::Int => Value::Int(row.try_get(i)?),
                     Kind::Big => Value::Big(row.try_get(i)?),
@@ -452,7 +600,7 @@ macro_rules! bind {
         match $value {
             Value::Id(v) => $builder.push_bind(v),
             Value::Text(v) => $builder.push_bind(v),
-            Value::Json(v) => $builder.push_bind(v),
+            Value::Json(v) => $builder.push_bind(v.map(sqlx::types::Json)),
             Value::Bool(v) => $builder.push_bind(v),
             Value::Int(v) => $builder.push_bind(v),
             Value::Big(v) => $builder.push_bind(v),
@@ -1406,6 +1554,37 @@ fn free_bytes(_: &Path) -> anyhow::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each pair: a document as uploaded, and as PostgreSQL 16's `jsonb`
+    /// returns it.
+    #[test]
+    fn a_document_counts_the_same_in_either_engine() {
+        for (sqlite, postgres) in [
+            (
+                r#"{"zz":1,"a":[1.50,1e2,-0,0.0,1E-2,-12.5e+1],"a":"dup","s":"\u0041\/\n\u00e9é😀\ud83d\ude00"}"#,
+                r#"{"a": "dup", "s": "A/\néé😀😀", "zz": 1}"#,
+            ),
+            (
+                "[123456789012345678901234567890,0e5,10.0e-1,{},[],null,true,false]",
+                "[123456789012345678901234567890, 0, 1.00, {}, [], null, true, false]",
+            ),
+        ] {
+            assert_eq!(canonical_json(sqlite), canonical_json(postgres), "{sqlite}");
+        }
+        for (one, other) in [
+            ("[1]", "[2]"),
+            (r#"{"a":1}"#, r#"{"b":1}"#),
+            (r#"["1"]"#, "[1]"),
+            ("[[1]]", "[1]"),
+            // Equal once rounded to an `f64`.
+            (
+                "[123456789012345678901234567890]",
+                "[123456789012345678901234567891]",
+            ),
+        ] {
+            assert_ne!(canonical_json(one), canonical_json(other), "{one}");
+        }
+    }
 
     #[test]
     fn a_move_needs_its_estimate_and_a_tenth_more() {

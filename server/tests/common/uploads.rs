@@ -181,7 +181,7 @@ async fn upload_accepted(
     reply.json()
 }
 
-async fn one_account(server: &axum_test::TestServer, email: &str) -> String {
+pub async fn one_account(server: &axum_test::TestServer, email: &str) -> String {
     crate::storage::register(server, email).await;
     crate::storage::register_device(server, email, "Laptop")
         .await
@@ -276,7 +276,7 @@ pub async fn compaction_recounts_rewritten_object<F, G>(
 /// kept as the server sent it: a `Value` refuses some of these payloads.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RawOperation {
+pub struct RawOperation {
     object_id: Uuid,
     payload: Box<serde_json::value::RawValue>,
 }
@@ -294,21 +294,32 @@ struct RawSnapshot {
 }
 
 /// JSON nested past `serde_json::Value`'s depth limit, and an integer past
-/// `f64`, both of which an upload accepts, read back from `/changes`,
-/// `/snapshot` and a compacted snapshot (XSYNC-66). Expects the only
-/// account of `state`.
-pub async fn unparsable_payloads_read_back(state: &xenon_sync_server::state::AppState) {
-    let server = crate::storage::server_for(state.clone(), false);
-    let token = one_account(&server, "raw@example.com").await;
-    let nested = format!("{}{}", "[".repeat(200), "]".repeat(200));
-    let huge = format!(r#"{{"n":1{}}}"#, "0".repeat(399));
-    let sent = [nested, huge].map(|payload| (Uuid::now_v7(), payload));
+/// `f64`, both of which an upload accepts.
+pub fn unparsable_payloads() -> Vec<String> {
+    vec![
+        format!("{}{}", "[".repeat(200), "]".repeat(200)),
+        format!(r#"{{"n":1{}}}"#, "0".repeat(399)),
+    ]
+}
+
+/// Uploads one operation per payload, each written into the request as is,
+/// on a fresh object whose id is also the operation's. Returns the reply
+/// and each payload's object.
+pub async fn upload_raw(
+    server: &axum_test::TestServer,
+    token: &str,
+    payloads: &[String],
+) -> (axum_test::TestResponse, Vec<(Uuid, String)>) {
+    let sent: Vec<(Uuid, String)> = payloads
+        .iter()
+        .map(|payload| (Uuid::now_v7(), payload.clone()))
+        .collect();
     let ops: Vec<String> = sent
         .iter()
         .enumerate()
         .map(|(i, (object, payload))| {
             json!({
-                "operationId": Uuid::now_v7(),
+                "operationId": object,
                 "deviceSequence": i + 1,
                 "lamportTimestamp": i + 1,
                 "objectType": "extensionStorageEntry",
@@ -324,10 +335,59 @@ pub async fn unparsable_payloads_read_back(state: &xenon_sync_server::state::App
     let reply = server
         .post("/api/xenon/v1/sync/operations")
         .add_header("x-protocol-version", "1")
-        .authorization_bearer(&token)
+        .authorization_bearer(token)
         .content_type("application/json")
         .text(format!(r#"{{"operations":[{}]}}"#, ops.join(",")))
         .await;
+    (reply, sent)
+}
+
+/// Every page of `/changes` from the start. Downloading a page also
+/// acknowledges it, so compaction can run.
+pub async fn download_raw(server: &axum_test::TestServer, token: &str) -> Vec<RawOperation> {
+    let mut cursor = 0;
+    let mut downloaded = Vec::new();
+    loop {
+        let res = server
+            .get(&format!("/api/xenon/v1/sync/changes?cursor={cursor}"))
+            .authorization_bearer(token)
+            .await;
+        res.assert_status_ok();
+        let page: RawChanges = serde_json::from_slice(res.as_bytes()).unwrap();
+        downloaded.extend(page.operations);
+        if page.next_cursor == cursor {
+            return downloaded;
+        }
+        cursor = page.next_cursor;
+    }
+}
+
+/// `operations` hold exactly the `sent` payloads. They compare as text,
+/// less the spaces PostgreSQL adds, so they must hold no strings.
+pub fn assert_returned(operations: &[RawOperation], sent: &[(Uuid, String)], source: &str) {
+    assert_eq!(operations.len(), sent.len(), "{source}");
+    for (object, payload) in sent {
+        let got = operations
+            .iter()
+            .find(|op| op.object_id == *object)
+            .unwrap_or_else(|| panic!("{source} lost {object}"))
+            .payload
+            .get();
+        assert!(
+            got.replace(' ', "") == *payload,
+            "{source} returned {} for {payload}",
+            got.chars().take(80).collect::<String>()
+        );
+    }
+}
+
+/// The payloads of [`unparsable_payloads`] read back from `/changes`,
+/// `/snapshot` and a compacted snapshot (XSYNC-66). Expects the only
+/// account of `state`.
+pub async fn unparsable_payloads_read_back(state: &xenon_sync_server::state::AppState) {
+    let server = crate::storage::server_for(state.clone(), false);
+    let token = one_account(&server, "raw@example.com").await;
+    let (reply, sent) = upload_raw(&server, &token, &unparsable_payloads()).await;
     reply.assert_status_ok();
     assert_eq!(
         reply.json::<serde_json::Value>()["accepted"]
@@ -337,57 +397,19 @@ pub async fn unparsable_payloads_read_back(state: &xenon_sync_server::state::App
         sent.len()
     );
 
-    let assert_returned = |operations: &[RawOperation], source: &str| {
-        assert_eq!(operations.len(), sent.len(), "{source}");
-        for (object, payload) in &sent {
-            let got = operations
-                .iter()
-                .find(|op| op.object_id == *object)
-                .unwrap_or_else(|| panic!("{source} lost {object}"))
-                .payload
-                .get();
-            // Neither fits a `Value`, so they compare as text, less the
-            // spaces PostgreSQL adds; they hold no strings.
-            assert!(
-                got.replace(' ', "") == *payload,
-                "{source} returned {} for {payload}",
-                got.chars().take(80).collect::<String>()
-            );
-        }
-    };
-    let snapshot = |label: &'static str| {
-        let server = &server;
-        let token = &token;
-        async move {
-            let res = server
-                .get("/api/xenon/v1/sync/snapshot")
-                .authorization_bearer(token)
-                .await;
-            res.assert_status_ok();
-            let view: RawSnapshot = serde_json::from_slice(res.as_bytes()).unwrap();
-            (view.objects, label)
-        }
-    };
-
-    // Downloading every page also acknowledges them, so compaction can run.
-    let mut cursor = 0;
-    let mut downloaded = Vec::new();
-    loop {
+    let snapshot = || async {
         let res = server
-            .get(&format!("/api/xenon/v1/sync/changes?cursor={cursor}"))
+            .get("/api/xenon/v1/sync/snapshot")
             .authorization_bearer(&token)
             .await;
         res.assert_status_ok();
-        let page: RawChanges = serde_json::from_slice(res.as_bytes()).unwrap();
-        downloaded.extend(page.operations);
-        if page.next_cursor == cursor {
-            break;
-        }
-        cursor = page.next_cursor;
-    }
-    assert_returned(&downloaded, "/changes");
-    let (objects, source) = snapshot("/snapshot").await;
-    assert_returned(&objects, source);
+        serde_json::from_slice::<RawSnapshot>(res.as_bytes())
+            .unwrap()
+            .objects
+    };
+
+    assert_returned(&download_raw(&server, &token).await, &sent, "/changes");
+    assert_returned(&snapshot().await, &sent, "/snapshot");
 
     xenon_sync_server::sync::compaction::run_once(state)
         .await
@@ -398,6 +420,31 @@ pub async fn unparsable_payloads_read_back(state: &xenon_sync_server::state::App
         .authorization_bearer(&token)
         .await
         .assert_status(axum::http::StatusCode::CONFLICT);
-    let (objects, source) = snapshot("/snapshot after compaction").await;
-    assert_returned(&objects, source);
+    assert_returned(&snapshot().await, &sent, "/snapshot after compaction");
+}
+
+/// JSON that PostgreSQL's `jsonb` cannot hold is refused per operation on
+/// either backend, and the rest of its batch is accepted (XSYNC-79).
+/// Expects the only account of `state`.
+pub async fn unsupported_json_is_refused(state: &xenon_sync_server::state::AppState) {
+    let server = crate::storage::server_for(state.clone(), false);
+    let token = one_account(&server, "unsupported@example.com").await;
+    let payloads = [
+        r#"{"a":1}"#.to_owned(),
+        r#"{"s":"a\u0000b"}"#.to_owned(),
+        // One digit past PostgreSQL's numeric limit of 131,072.
+        format!("[1{}]", "0".repeat(131_072)),
+    ];
+    let (reply, sent) = upload_raw(&server, &token, &payloads).await;
+    reply.assert_status_ok();
+    let body = reply.json::<serde_json::Value>();
+    assert_eq!(body["accepted"], json!([sent[0].0]), "{body}");
+    assert_eq!(
+        body["rejected"],
+        json!([
+            { "operationId": sent[1].0, "reason": "payload_unsupported_json" },
+            { "operationId": sent[2].0, "reason": "payload_unsupported_json" },
+        ]),
+        "{body}"
+    );
 }

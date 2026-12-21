@@ -153,14 +153,37 @@ const MIN_BYTES_PER_JSON_NODE: usize = 8;
 /// this bound a number grows at most about 3x (XSYNC-66).
 const MAX_JSON_EXPONENT: u32 = 9;
 
-/// What one pass over raw JSON text, outside string literals, finds. No
-/// parsing, no allocation.
+/// Most digits PostgreSQL's `numeric`, which holds a JSONB number, keeps
+/// before and after the decimal point. Past either, the upload's cast to
+/// JSONB fails where SQLite would store the number (XSYNC-79).
+const MAX_NUMERIC_INTEGER_DIGITS: i64 = 131_072;
+const MAX_NUMERIC_FRACTION_DIGITS: i64 = 16_383;
+
+/// Deepest nesting of arrays and objects a payload may have. PostgreSQL
+/// parses JSONB recursively and refuses a document past its stack limit,
+/// about 12,000 levels at the default `max_stack_depth` (XSYNC-79).
+const MAX_JSON_DEPTH: usize = 512;
+
+/// What one pass over raw JSON text finds. No parsing, no allocation.
 struct JsonScan {
-    /// "Node starts": each `[`, `{` and `,`, a cheap upper bound on the
-    /// `serde_json::Value` nodes a full parse would allocate.
+    /// "Node starts": each `[`, `{` and `,` outside a string, a cheap upper
+    /// bound on the `serde_json::Value` nodes a full parse would allocate.
     nodes: usize,
     /// Some number's exponent is past [`MAX_JSON_EXPONENT`].
     exponent_too_large: bool,
+    /// Something PostgreSQL's `jsonb` cannot hold and SQLite would keep: a
+    /// `\u0000` escape, an unpaired UTF-16 surrogate escape, a number past
+    /// `numeric`, or nesting past [`MAX_JSON_DEPTH`].
+    unsupported: bool,
+}
+
+/// The digits starting at `*i`, which ends past them.
+fn count_digits(bytes: &[u8], i: &mut usize) -> usize {
+    let start = *i;
+    while bytes.get(*i).is_some_and(u8::is_ascii_digit) {
+        *i += 1;
+    }
+    *i - start
 }
 
 fn scan_json(raw: &str) -> JsonScan {
@@ -168,38 +191,101 @@ fn scan_json(raw: &str) -> JsonScan {
     let mut scan = JsonScan {
         nodes: 0,
         exponent_too_large: false,
+        unsupported: false,
     };
+    let mut depth: usize = 0;
     let mut in_string = false;
     let mut escaped = false;
+    // A `\uD800`–`\uDBFF` escape was just read, so only a `\uDC00`–`\uDFFF`
+    // escape may follow.
+    let mut high_surrogate = false;
     let mut i = 0;
     while let Some(&b) = bytes.get(i) {
         i += 1;
         if in_string {
             if escaped {
                 escaped = false;
+                let unit = if b == b'u' {
+                    let unit = bytes
+                        .get(i..i + 4)
+                        .and_then(|hex| std::str::from_utf8(hex).ok())
+                        .and_then(|hex| u16::from_str_radix(hex, 16).ok());
+                    i += 4;
+                    unit
+                } else {
+                    None
+                };
+                match unit {
+                    Some(0xDC00..=0xDFFF) if high_surrogate => high_surrogate = false,
+                    Some(0xD800..=0xDBFF) if !high_surrogate => high_surrogate = true,
+                    Some(0 | 0xD800..=0xDFFF) => scan.unsupported = true,
+                    _ => {
+                        scan.unsupported |= high_surrogate;
+                        high_surrogate = false;
+                    }
+                }
             } else if b == b'\\' {
                 escaped = true;
-            } else if b == b'"' {
-                in_string = false;
+            } else {
+                scan.unsupported |= high_surrogate;
+                high_surrogate = false;
+                if b == b'"' {
+                    in_string = false;
+                }
             }
             continue;
         }
         match b {
             b'"' => in_string = true,
-            b'[' | b'{' | b',' => scan.nodes += 1,
-            // Outside a string, `e` after a digit only starts an exponent.
-            b'e' | b'E' if i >= 2 && bytes[i - 2].is_ascii_digit() => {
-                if matches!(bytes.get(i), Some(b'+' | b'-')) {
-                    i += 1;
+            b'[' | b'{' => {
+                scan.nodes += 1;
+                depth += 1;
+                scan.unsupported |= depth > MAX_JSON_DEPTH;
+            }
+            b',' => scan.nodes += 1,
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            // A number, read whole (RFC 8259 §6).
+            b'-' | b'0'..=b'9' => {
+                if b != b'-' {
+                    i -= 1;
                 }
-                let mut exponent: u32 = 0;
-                while let Some(digit) = bytes.get(i).filter(|d| d.is_ascii_digit()) {
-                    exponent = exponent
-                        .saturating_mul(10)
-                        .saturating_add(u32::from(digit - b'0'));
+                // JSON allows no leading zero: an integer part of `0` has no
+                // significant digit.
+                let leading_zero = bytes.get(i) == Some(&b'0');
+                let integer = count_digits(bytes, &mut i);
+                let integer = if leading_zero { 0 } else { integer };
+                let fraction = if bytes.get(i) == Some(&b'.') {
                     i += 1;
+                    count_digits(bytes, &mut i)
+                } else {
+                    0
+                };
+                let mut exponent: i64 = 0;
+                if matches!(bytes.get(i), Some(b'e' | b'E')) {
+                    i += 1;
+                    let negative = bytes.get(i) == Some(&b'-');
+                    if matches!(bytes.get(i), Some(b'+' | b'-')) {
+                        i += 1;
+                    }
+                    let mut magnitude: u32 = 0;
+                    while let Some(digit) = bytes.get(i).filter(|d| d.is_ascii_digit()) {
+                        magnitude = magnitude
+                            .saturating_mul(10)
+                            .saturating_add(u32::from(digit - b'0'));
+                        i += 1;
+                    }
+                    scan.exponent_too_large |= magnitude > MAX_JSON_EXPONENT;
+                    exponent = i64::from(magnitude);
+                    if negative {
+                        exponent = -exponent;
+                    }
                 }
-                scan.exponent_too_large |= exponent > MAX_JSON_EXPONENT;
+                // `numeric` keeps every digit as written; the exponent
+                // moves them across the decimal point.
+                let digits = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+                scan.unsupported |= digits(integer).saturating_add(exponent)
+                    > MAX_NUMERIC_INTEGER_DIGITS
+                    || digits(fraction).saturating_sub(exponent) > MAX_NUMERIC_FRACTION_DIGITS;
             }
             _ => {}
         }
@@ -253,6 +339,11 @@ fn check_op_shape(op: &OperationIn, require_encryption: bool) -> Result<(), &'st
     }
     if scan.exponent_too_large {
         return Err("payload_exponent_too_large");
+    }
+    // PostgreSQL's cast to JSONB would fail the whole batch where SQLite
+    // stores the payload, so both refuse it here instead.
+    if scan.unsupported {
+        return Err("payload_unsupported_json");
     }
     // bulkImport needs visitCount >= 1; other ops may not set it
     // (docs/protocol.md §8.3). The segments themselves are opaque.
@@ -335,6 +426,39 @@ mod json_node_density_tests {
         }
         for refused in ["[1e10]", "[1E-10]", r#"{"n":1e999}"#, "[1e99999999999]"] {
             assert!(scan_json(refused).exponent_too_large, "{refused}");
+        }
+    }
+
+    /// The limits measured against PostgreSQL 16's `jsonb` (XSYNC-79).
+    #[test]
+    fn json_postgresql_cannot_hold_is_unsupported() {
+        let nines = |n: usize| "9".repeat(n);
+        let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        for accepted in [
+            r#"{"s":["\u0001","\ud83d\ude00","\\u0000"]}"#.to_owned(),
+            format!("[-{}]", nines(131_072)),
+            format!("[{}e2,{}e-9]", nines(131_070), nines(16_380)),
+            format!("[0.{}]", nines(16_383)),
+            format!("[0.{}e7]", nines(16_390)),
+            nested(512),
+        ] {
+            assert!(!scan_json(&accepted).unsupported, "{:.60}", accepted);
+        }
+        for refused in [
+            r#"["a\u0000"]"#.to_owned(),
+            r#"{"\u0000":1}"#.to_owned(),
+            r#"["\ud800"]"#.to_owned(),
+            r#"["\udc00"]"#.to_owned(),
+            r#"["\ud800\u0041"]"#.to_owned(),
+            r#"["\ud800\ud800"]"#.to_owned(),
+            r#"["\ud800x"]"#.to_owned(),
+            format!("[1{}]", "0".repeat(131_072)),
+            format!("[{}e3]", nines(131_070)),
+            format!("[0.{}]", "0".repeat(16_384)),
+            format!("[0.{}e-1]", nines(16_383)),
+            nested(513),
+        ] {
+            assert!(scan_json(&refused).unsupported, "{:.60}", refused);
         }
     }
 
