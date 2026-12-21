@@ -70,7 +70,8 @@ pub struct Config {
     /// upload is accepted.
     pub max_account_storage_bytes: i64,
     /// MiB of memory the snapshot and compaction builds share. Each build
-    /// loads a whole account and reserves its `storage_bytes` first (see
+    /// loads a whole account and reserves its `storage_bytes` plus a KiB
+    /// per object first (see
     /// `sync::snapshot::MemoryBudget`).
     pub snapshot_memory_budget_mb: u32,
     /// Max time a single HTTP request may run (see `lib.rs::app`).

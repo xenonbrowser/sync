@@ -11,11 +11,12 @@ use crate::sync::conflict::OrderingKey;
 use crate::sync::model::SnapshotObject;
 use crate::sync::snapshot::{
     decompress_snapshot_data_async, flush_object_group, MemoryBudget, Reservation,
-    SnapshotSourceRow,
+    SnapshotSourceRow, OBJECT_OVERHEAD_BYTES,
 };
 
 /// Reserves `user_id`'s share of `budget` for one object build, sized by
-/// the bytes the account stores. Every build reserves here before opening
+/// the bytes the account stores plus [`OBJECT_OVERHEAD_BYTES`] for each
+/// object it has created. Every build reserves here before opening
 /// its transaction, so a build waiting for room holds no connection that a
 /// running build might need.
 pub(super) async fn reserve_build<'b>(
@@ -25,12 +26,15 @@ pub(super) async fn reserve_build<'b>(
 ) -> AppResult<Reservation<'b>> {
     budget
         .reserve_current(|| async move {
-            let stored: Option<i64> =
-                sqlx::query_scalar("SELECT storage_bytes FROM sync_stats WHERE user_id = $1")
-                    .bind(user_id)
-                    .fetch_optional(pool)
-                    .await?;
-            AppResult::Ok(stored.unwrap_or(0))
+            let bytes: i64 = sqlx::query_scalar(
+                "SELECT COALESCE((SELECT storage_bytes FROM sync_stats WHERE user_id = $1), 0)
+                      + (SELECT COUNT(*) FROM sync_objects WHERE user_id = $1) * $2",
+            )
+            .bind(user_id)
+            .bind(OBJECT_OVERHEAD_BYTES)
+            .fetch_one(pool)
+            .await?;
+            AppResult::Ok(bytes)
         })
         .await
 }

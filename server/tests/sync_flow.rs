@@ -1206,6 +1206,48 @@ async fn snapshot_and_compaction_wait_for_the_memory_budget(pool: PgPool) {
         .assert_status(axum::http::StatusCode::CONFLICT);
 }
 
+/// A build also reserves a KiB per object the account has created, so an
+/// account of many tiny objects is not charged only its few payload bytes.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_build_reserves_for_each_object_of_its_account(pool: PgPool) {
+    let state = AppState::new(
+        pool.clone(),
+        Config {
+            snapshot_memory_budget_mb: 2,
+            ..test_config()
+        },
+    );
+    let server = server_for_state(state.clone());
+    let email = "objects@example.com";
+    register_and_login(&server, email).await;
+    let (_, token) = register_device(&server, email, "Laptop").await;
+    // 2 MiB of per-object overhead and no stored payload bytes.
+    sqlx::query(
+        "INSERT INTO sync_objects (user_id, object_type, object_id)
+         SELECT id, 'extensionStorageEntry', gen_random_uuid()
+         FROM users, generate_series(1, 2048) WHERE email = $1",
+    )
+    .bind(email)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let snapshot = || {
+        server
+            .get("/api/xenon/v1/sync/snapshot")
+            .authorization_bearer(&token)
+    };
+
+    let half = state.snapshot_memory_budget.reserve(1).await;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), snapshot())
+            .await
+            .is_err(),
+        "the build fit in 1 MiB beside 2048 objects"
+    );
+    drop(half);
+    snapshot().await.assert_status_ok();
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn unparsable_payloads_read_back(pool: PgPool) {
     uploads::unparsable_payloads_read_back(&AppState::new(pool, test_config())).await;

@@ -15,6 +15,12 @@ use super::vocabulary;
 
 const MIB: u64 = 1024 * 1024;
 
+/// Memory a build charges per object on top of the payload bytes. Measured:
+/// about 570 bytes held per object while building, and 330 more for its
+/// response JSON. Without it, an account of many tiny objects would reserve
+/// far less than its build holds.
+pub const OBJECT_OVERHEAD_BYTES: i64 = 1024;
+
 /// The memory every object build shares (`Config::snapshot_memory_budget_mb`),
 /// one permit per MiB. A build loads a whole account, so a count of builds
 /// would let that many accounts at their quota run at once.
@@ -35,20 +41,20 @@ impl MemoryBudget {
         }
     }
 
-    /// An account's share: its size in MiB, at least 1 and at most the
-    /// whole budget, so an account larger than the budget builds alone.
-    fn share(&self, storage_bytes: i64) -> u32 {
-        u32::try_from(u64::try_from(storage_bytes).unwrap_or(0).div_ceil(MIB))
+    /// A build's share: the `bytes` it holds in MiB, at least 1 and at most
+    /// the whole budget, so an account larger than the budget builds alone.
+    fn share(&self, bytes: i64) -> u32 {
+        u32::try_from(u64::try_from(bytes).unwrap_or(0).div_ceil(MIB))
             .unwrap_or(u32::MAX)
             .clamp(1, self.mib)
     }
 
-    /// Waits for room for an account storing `storage_bytes`. Waiters are
-    /// served in order.
-    pub async fn reserve(&self, storage_bytes: i64) -> Reservation<'_> {
+    /// Waits for room for a build holding `bytes`. Waiters are served in
+    /// order.
+    pub async fn reserve(&self, bytes: i64) -> Reservation<'_> {
         Reservation(
             self.permits
-                .acquire_many(self.share(storage_bytes))
+                .acquire_many(self.share(bytes))
                 .await
                 .expect("the memory budget is never closed"),
         )
@@ -1000,15 +1006,11 @@ mod counting_allocator {
 mod build_memory_tests {
     use super::*;
 
-    #[test]
-    fn a_build_from_dense_payloads_holds_about_the_stored_bytes() {
-        // Just under the upload's density check: one JSON node per 2 bytes.
-        let dense = format!("[{}0]", "0,".repeat(32 * 1024 - 2));
-        assert!(dense.len() <= 64 * 1024);
-        let stored: Vec<String> = (0..64).map(|_| dense.clone()).collect();
-        let stored_bytes: usize = stored.iter().map(String::len).sum();
-
-        let (objects, peak) = counting_allocator::peak_during(|| {
+    /// Builds one `extensionStorageEntry` object per payload, decoded as the
+    /// database adapters decode the column. Returns the objects and the peak
+    /// bytes held.
+    fn build(stored: &[String]) -> (HashMap<(String, Uuid), SnapshotObject>, usize) {
+        counting_allocator::peak_during(|| {
             let mut objects = HashMap::new();
             for (n, text) in stored.iter().enumerate() {
                 let row = SnapshotSourceRow {
@@ -1016,7 +1018,6 @@ mod build_memory_tests {
                     object_id: Uuid::from_u128(n as u128),
                     operation_type: "set".to_string(),
                     encryption_version: 1,
-                    // Decoded as the database adapters decode the column.
                     payload: serde_json::from_str(text).unwrap(),
                     lamport_timestamp: 1,
                     device_id: Uuid::nil(),
@@ -1032,11 +1033,36 @@ mod build_memory_tests {
                 );
             }
             objects
-        });
+        })
+    }
+
+    #[test]
+    fn a_build_from_dense_payloads_holds_about_the_stored_bytes() {
+        // Just under the upload's density check: one JSON node per 2 bytes.
+        let dense = format!("[{}0]", "0,".repeat(32 * 1024 - 2));
+        assert!(dense.len() <= 64 * 1024);
+        let stored: Vec<String> = (0..64).map(|_| dense.clone()).collect();
+        let stored_bytes: usize = stored.iter().map(String::len).sum();
+
+        let (objects, peak) = build(&stored);
         assert_eq!(objects.len(), stored.len());
         assert!(
             peak < 3 * stored_bytes,
             "building {stored_bytes} stored bytes held {peak} bytes"
+        );
+    }
+
+    #[test]
+    fn tiny_objects_hold_less_than_their_overhead() {
+        let stored = vec!["{}".to_string(); 10_000];
+        let (objects, peak) = build(&stored);
+        let response = serde_json::to_vec(&objects.values().collect::<Vec<_>>()).unwrap();
+        let charged = stored.len() * (2 + OBJECT_OVERHEAD_BYTES as usize);
+        assert!(
+            peak + response.len() < charged,
+            "{} objects held {peak} bytes and wrote {} of JSON, charged {charged}",
+            stored.len(),
+            response.len()
         );
     }
 }
