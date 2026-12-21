@@ -24,10 +24,12 @@ pub struct Config {
     /// When false, `POST /auth/register` is refused (`ALLOW_REGISTRATION`), so
     /// an internet-reachable instance can be closed once its accounts exist.
     pub allow_registration: bool,
-    /// True when the server sits behind a trusted proxy (e.g. nginx in
-    /// docker-compose). Then `middleware::client_ip` trusts `X-Real-IP` /
-    /// `X-Forwarded-For`. Keep false otherwise, or clients can spoof their IP.
-    pub behind_proxy: bool,
+    /// How many proxies in front of the server append to `X-Forwarded-For`:
+    /// `TRUSTED_PROXY_HOPS` (default 1) when `BEHIND_PROXY` is on, 0 when it
+    /// is off. `middleware::client_ip` takes the client address from that
+    /// entry counted from the right, and ignores the header at 0, where any
+    /// client could set it.
+    pub trusted_proxy_hops: u32,
     pub cors_allowed_origins: Vec<String>,
     pub protocol_version: u32,
     pub minimum_supported_protocol_version: u32,
@@ -548,7 +550,11 @@ impl Config {
 
         // Off by default: trusting forwarded-for headers without a proxy in
         // front lets any client pick its own rate-limit key.
-        let behind_proxy = env_parse("BEHIND_PROXY", false, parse_flag)?;
+        let trusted_proxy_hops = if env_parse("BEHIND_PROXY", false, parse_flag)? {
+            env_parse("TRUSTED_PROXY_HOPS", 1, parse_positive_u32)?
+        } else {
+            0
+        };
 
         let cors_allowed_origins =
             parse_cors_allowed_origins(env::var("CORS_ALLOWED_ORIGINS").ok().as_deref())?;
@@ -691,7 +697,7 @@ impl Config {
             web_session_ttl_secs,
             require_encryption,
             allow_registration,
-            behind_proxy,
+            trusted_proxy_hops,
             cors_allowed_origins,
             protocol_version: 1,
             minimum_supported_protocol_version: 1,

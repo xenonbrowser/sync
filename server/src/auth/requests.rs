@@ -97,7 +97,7 @@ pub(crate) async fn create_auth_request(
     headers: HeaderMap,
     Json(req): Json<CreateAuthRequest>,
 ) -> AppResult<Json<CreateAuthRequestResponse>> {
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(
         &state.rate_limiter,
         AUTH_REQUEST_LIMIT,
@@ -213,7 +213,7 @@ pub(crate) async fn poll_auth_request(
     Path(id): Path<Uuid>,
     Json(req): Json<PollAuthRequest>,
 ) -> AppResult<(CookieJar, Json<serde_json::Value>)> {
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(
         &state.rate_limiter,
         AUTH_REQUEST_POLL_LIMIT,
@@ -589,7 +589,7 @@ pub(crate) async fn complete_reset(
     Path(id): Path<Uuid>,
     Json(req): Json<CompleteResetRequest>,
 ) -> AppResult<axum::http::StatusCode> {
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(
         &state.rate_limiter,
         AUTH_REQUEST_RESET_LIMIT,

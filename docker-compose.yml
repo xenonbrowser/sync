@@ -49,10 +49,10 @@ services:
       RESTORE_POINT_SCHEDULED_MIN_INTERVAL_SECS: ${RESTORE_POINT_SCHEDULED_MIN_INTERVAL_SECS:-72000}
       # Always true here: per the comment below, `server` has no published
       # port and is only ever reached through `web`'s nginx, which sets
-      # X-Real-IP/X-Forwarded-For (web/nginx.conf). This tells the rate
-      # limiter (server/src/middleware/client_ip.rs) to trust those headers
-      # for the real client IP instead of the raw connection address, which
-      # in this topology is always nginx's own container IP.
+      # X-Forwarded-For to the client address (web/nginx.conf). This tells
+      # the rate limiter (server/src/middleware/client_ip.rs) to take the
+      # rightmost X-Forwarded-For entry instead of the raw connection address,
+      # which in this topology is always nginx's own container IP.
       BEHIND_PROXY: "true"
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
       ACCESS_TOKEN_TTL_SECS: ${ACCESS_TOKEN_TTL_SECS:-900}

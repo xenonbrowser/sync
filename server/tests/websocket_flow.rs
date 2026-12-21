@@ -24,7 +24,7 @@ fn test_config() -> Config {
         web_session_ttl_secs: 60 * 60 * 24 * 14,
         require_encryption: false,
         allow_registration: true,
-        behind_proxy: false,
+        trusted_proxy_hops: 0,
         cors_allowed_origins: vec![],
         protocol_version: 1,
         minimum_supported_protocol_version: 1,
@@ -108,7 +108,7 @@ async fn register_and_login(server: &TestServer, email: &str) -> String {
 #[sqlx::test(migrations = "./migrations")]
 async fn ws_handshake_ipv6_rate_limit_is_grouped_by_slash_64(pool: PgPool) {
     let mut config = test_config();
-    config.behind_proxy = true;
+    config.trusted_proxy_hops = 1;
     let harness = harness_for(pool, config);
 
     let mut hit_rate_limit = false;

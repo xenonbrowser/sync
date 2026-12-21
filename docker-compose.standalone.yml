@@ -18,7 +18,9 @@ services:
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
       # The port below is published on loopback only, so whatever reaches the
       # server is this machine, or the HTTPS proxy on it. The rate limiter
-      # then takes the client address from the proxy's X-Forwarded-For.
+      # then takes the client address from the rightmost X-Forwarded-For
+      # entry, the one the proxy appended, and ignores X-Real-IP. Set
+      # TRUSTED_PROXY_HOPS: "2" here when a CDN sits in front of that proxy.
       BEHIND_PROXY: "true"
       RUST_LOG: ${RUST_LOG:-info}
     ports:

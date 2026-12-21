@@ -106,7 +106,7 @@ async fn prelogin(
     headers: HeaderMap,
     Json(req): Json<PreloginRequest>,
 ) -> AppResult<Json<PreloginResponse>> {
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(&state.rate_limiter, PRELOGIN_LIMIT, &rate_limit_ip_key(ip))?;
 
     let email = request_email(&req.email)?;
@@ -162,7 +162,7 @@ async fn register(
     Json(req): Json<RegisterRequest>,
 ) -> AppResult<(CookieJar, Json<AuthResponse>)> {
     // Real client IP, even behind nginx (see middleware::client_ip).
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(&state.rate_limiter, REGISTER_LIMIT, &rate_limit_ip_key(ip))?;
 
     // After the rate limit, before any validation or Argon2 work, so a closed
@@ -239,7 +239,7 @@ async fn login(
     jar: CookieJar,
     Json(req): Json<LoginRequest>,
 ) -> AppResult<(CookieJar, Json<AuthResponse>)> {
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(&state.rate_limiter, LOGIN_LIMIT, &rate_limit_ip_key(ip))?;
 
     // Per-account limit, so guesses spread across many IPs are still
@@ -688,7 +688,7 @@ async fn recover_prepare(
     headers: HeaderMap,
     Json(req): Json<RecoverPrepareRequest>,
 ) -> AppResult<Json<RecoverPrepareResponse>> {
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(&state.rate_limiter, RECOVER_LIMIT, &rate_limit_ip_key(ip))?;
 
     let email = request_email(&req.email)?;
@@ -730,7 +730,7 @@ async fn recover_complete(
     headers: HeaderMap,
     Json(req): Json<RecoverCompleteRequest>,
 ) -> AppResult<StatusCode> {
-    let ip = client_ip(&headers, addr, state.config.behind_proxy);
+    let ip = client_ip(&headers, addr, state.config.trusted_proxy_hops);
     enforce(&state.rate_limiter, RECOVER_LIMIT, &rate_limit_ip_key(ip))?;
 
     let email = request_email(&req.email)?;

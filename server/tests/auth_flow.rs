@@ -28,7 +28,7 @@ fn test_config() -> Config {
         web_session_ttl_secs: 60 * 60 * 24 * 14,
         require_encryption: false,
         allow_registration: true,
-        behind_proxy: false,
+        trusted_proxy_hops: 0,
         cors_allowed_origins: vec![],
         protocol_version: 1,
         minimum_supported_protocol_version: 1,
@@ -252,7 +252,7 @@ async fn valid_session_lookups_do_not_spend_the_unknown_cookie_allowance(pool: P
 #[sqlx::test(migrations = "./migrations")]
 async fn per_account_login_limit_trips_even_when_attacker_rotates_ips(pool: PgPool) {
     let mut config = test_config();
-    config.behind_proxy = true;
+    config.trusted_proxy_hops = 1;
     let server = server_for_config(pool, config);
 
     let target_email = "victim@example.com";
@@ -588,7 +588,7 @@ async fn register_device(server: &TestServer, email: &str, name: &str) -> (Strin
 #[sqlx::test(migrations = "./migrations")]
 async fn rapid_token_rotation_is_rate_limited_by_device_not_by_hash(pool: PgPool) {
     let mut config = test_config();
-    config.behind_proxy = true;
+    config.trusted_proxy_hops = 1;
     let server = server_for_config(pool, config);
 
     let register_res = server
@@ -665,7 +665,7 @@ async fn refresh_credentials_is_rate_limited_by_ip_even_with_random_tokens(pool:
 #[sqlx::test(migrations = "./migrations")]
 async fn refresh_credentials_ipv6_rate_limit_is_grouped_by_slash_64(pool: PgPool) {
     let mut config = test_config();
-    config.behind_proxy = true;
+    config.trusted_proxy_hops = 1;
     let server = server_for_config(pool, config);
 
     let mut hit_rate_limit = false;
@@ -704,7 +704,7 @@ async fn refresh_credentials_ipv6_rate_limit_is_grouped_by_slash_64(pool: PgPool
 #[sqlx::test(migrations = "./migrations")]
 async fn saturated_untrusted_partition_does_not_block_authenticated_device_refresh(pool: PgPool) {
     let mut config = test_config();
-    config.behind_proxy = true;
+    config.trusted_proxy_hops = 1;
     let rate_limiter = Arc::new(RateLimiter::new());
     let state = AppState {
         rate_limiter: Arc::clone(&rate_limiter),
@@ -1190,7 +1190,7 @@ async fn registering_an_existing_email_gives_a_generic_error(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn login_session_reports_the_real_client_ip(pool: PgPool) {
     let mut config = test_config();
-    config.behind_proxy = true;
+    config.trusted_proxy_hops = 1;
     let server = server_for_config(pool, config);
 
     let register_res = server

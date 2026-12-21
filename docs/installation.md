@@ -110,6 +110,11 @@ sync.example.com {
 }
 ```
 
+The server rate-limits each client by the rightmost `X-Forwarded-For` entry,
+the address the proxy appended, and ignores `X-Real-IP`, so a client cannot
+pick its own address. With a second proxy such as a CDN in front of this one,
+set `TRUSTED_PROXY_HOPS: "2"` in `environment:`.
+
 A proxy in a container on the Compose network uses `xenon-sync:8080` instead.
 For nginx, use the [option D](#d-reverse-proxy-with-https) block with
 `proxy_pass http://127.0.0.1:8080;`. The server sends the dashboard's security
@@ -447,10 +452,9 @@ TLS. For example with Caddy, after copying `web/dist` to `/var/www/xenonsync`:
 ```caddyfile
 sync.example.com {
     handle /api/* {
-        reverse_proxy 127.0.0.1:8080 {
-            # the server trusts this header for rate limiting (BEHIND_PROXY=true)
-            header_up X-Real-IP {remote_host}
-        }
+        # Caddy appends the client address to X-Forwarded-For; with
+        # BEHIND_PROXY=true the server rate-limits on that rightmost entry.
+        reverse_proxy 127.0.0.1:8080
     }
     handle {
         root * /var/www/xenonsync

@@ -130,7 +130,11 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .ok_or_else(|| anyhow::anyhow!("the server must provide ConnectInfo"))?;
-        let ip_key = rate_limit_ip_key(client_ip(&parts.headers, addr, state.config.behind_proxy));
+        let ip_key = rate_limit_ip_key(client_ip(
+            &parts.headers,
+            addr,
+            state.config.trusted_proxy_hops,
+        ));
         enforce(&state.rate_limiter, SESSION_MISS_LIMIT, &ip_key)?;
 
         // Taken before the DB query so a racing revocation always wins.

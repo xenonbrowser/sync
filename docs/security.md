@@ -196,8 +196,11 @@ rulesets (dashboard reads and writes, a device's own read),
 WebSocket connection attempts
 ```
 
-Per-client limits key on the client IP as nginx reports it
-(`X-Forwarded-For` from a trusted proxy, `docs/deployment.md`); per-account
+Per-client limits key on the client IP. Behind a proxy (`BEHIND_PROXY=true`)
+that is the rightmost `X-Forwarded-For` entry, the one the proxy next to the
+server appended, or the entry `TRUSTED_PROXY_HOPS` from the right when several
+proxies append (`docs/deployment.md`). `X-Real-IP` and entries further left
+can come from the client and are ignored. Per-account
 limits (login, prelogin, device registration by email) additionally throttle
 guessing spread across many IPs. Account deletion is limited to 5 attempts a
 minute per account and is keyed by account, not by the login buckets, so

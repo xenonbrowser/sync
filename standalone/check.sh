@@ -3,10 +3,10 @@
 # (`docker buildx bake`) on throwaway volumes: refused volumes and settings,
 # first start and health, an encrypted bookmark that survives recreation and
 # an upgrade, closed registration, a missing key, backup and restore into a
-# fresh volume, a WebSocket through an HTTPS proxy, the dashboard's assets
-# with every other host unreachable, and no managed service anywhere in the
-# image. Needs Docker, curl, jq and the pnpm workspace installed (for the
-# browser). Leaves nothing behind.
+# fresh volume, a WebSocket and the client address through an HTTPS proxy,
+# the dashboard's assets with every other host unreachable, and no managed
+# service anywhere in the image. Needs Docker, curl, jq and the pnpm
+# workspace installed (for the browser). Leaves nothing behind.
 #
 #   standalone/check.sh [screenshot directory]
 #
@@ -243,6 +243,16 @@ socket.onmessage = (event) => { clearTimeout(timer); console.log(event.data); pr
 socket.onerror = (event) => { console.error(event.message ?? "error"); process.exit(1); };
 ' "wss://localhost:$((port + 2))/api/xenon/v1/ws" "$token" >/dev/null 2>&1 || die "WebSocket through the proxy"
 pass "the HTTPS proxy forwards the WebSocket and the HSTS header"
+# Caddy sets no X-Real-IP, so a client's own one reaches the server. The server
+# must key on the address Caddy appended to X-Forwarded-For instead.
+limited=
+for i in $(seq 8); do
+    status=$(curl -ks -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+        -H "x-real-ip: 198.51.100.$i" -X POST "$proxy/api/xenon/v1/auth/register" -d "${register/owner@/proxy$i@}")
+    if [ "$status" = 429 ]; then limited=1; fi
+done
+[ -n "$limited" ] || die "registrations with a rotating X-Real-IP were never rate limited"
+pass "the rate limiter ignores a client's X-Real-IP behind the proxy"
 
 # --- dashboard assets ------------------------------------------------------------------
 node "$root/standalone/check-assets.mjs" "$base" "$shots" >/dev/null || die "dashboard assets"
