@@ -946,8 +946,12 @@ client receives one: the account API has no refresh route, so a session
 ends at its 15-minute expiry. Recheck access live against
 `components.auth.public.getSession` on every use. A bounded
 sweep removes expired proofs, ceremonies, and the service-wide minute
-counter. Account deletion revokes all sessions and calls `deleteUser` across
-every mounted auth component. The service retains the aggregate number
+counter. Account deletion revokes all sessions and calls `deleteUser` on the
+passkey component and the three provider components. The session core
+(`auth`) has no user-deletion function in `@convex-dev/auth` 2.1.0, so its
+`createdUserIds` table keeps one row holding the deleted account's internal
+document ID. That ID is random, is not the public account ID, and refers to
+a row that no longer exists. The service retains the aggregate number
 of public enrollments to enforce the deployment allowance. No source address or per-person request
 history is needed. Account access creates a device grant only by claiming
 an empty vault. Every later reader needs a trusted device's approval or a

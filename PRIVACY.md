@@ -123,7 +123,7 @@ named as in [`hosted/convex/schema.ts`](hosted/convex/schema.ts):
 
 | Record | What it holds | Readable by the service | Kept until |
 | --- | --- | --- | --- |
-| `accounts` | A random account ID, usage counters, linked social sign-in provider names (never OAuth profile data or tokens), the encrypted account profile and recovery kit wrap, earlier keys sealed under the current one | Counters, IDs and provider names only | You delete the account |
+| `accounts` | A random account ID, usage counters, linked social sign-in provider names (never OAuth profile data or tokens), the encrypted account profile and recovery kit wrap, earlier keys sealed under the current one | Counters, IDs and provider names only | You delete the account. The sign-in component's `createdUserIds` keeps the account's internal record ID, which is random and not your account ID, and never removes it; after deletion it points to nothing |
 | `sessionProofs` | Session freshness metadata (sign-in method and proof timestamp) paired with `@convex-dev/auth` sessions | Yes | 15 minutes, or sign-out |
 | `passkeyCeremonies` | A hash of a one-time passkey challenge bound to the relying party | Yes | 2 minutes |
 | `emails` | A keyed fingerprint of your verified email address, never the address | Only whether an address matches | You remove email or delete the account |
@@ -163,7 +163,10 @@ no links. Open and click tracking are off. Removing the address clears the
 account lookup. Resend keeps its own records as described below.
 
 **Deleting your account.** Deletion ends sign-in and device access immediately.
-Background jobs remove account records and encrypted files. Daily production
+Background jobs remove account records and encrypted files. One row is not
+removed: the sign-in component's `createdUserIds` keeps the deleted account's
+internal record ID, which is random, is not your account ID and points to a
+record that no longer exists, so it identifies nothing. Daily production
 backups include File Storage and expire after 7 days. A copy made before
 deletion can contain the encrypted data and readable metadata listed above
 until it expires. Restricted records of deletions and revocations contain
