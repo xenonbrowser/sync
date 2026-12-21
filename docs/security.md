@@ -470,10 +470,23 @@ tokens is `401`.
 ## 12. Software Supply Chain and Releases
 
 - Dependencies are locked (`Cargo.lock`, `pnpm-lock.yaml`; CI builds with
-  `--locked` and `pnpm install --frozen-lockfile`) and scanned on every pull
-  request (`cargo audit`, `pnpm audit --prod`). No advisory is ignored.
-  Dependabot (`.github/dependabot.yml`) proposes weekly updates for the pnpm
-  workspace, the server's Cargo lockfile, both Dockerfiles' base-image
+  `--locked` and `pnpm install --frozen-lockfile`) and audited on every CI
+  run, whatever the change touches: every pull request and every push to
+  `main`. `cargo audit` scans every crate in `server/Cargo.lock` and
+  `pnpm audit --audit-level moderate` every npm dependency, development
+  dependencies included. Any vulnerability advisory fails `cargo audit`; a
+  moderate, high or critical one fails `pnpm audit`, and a low one is
+  reported. Neither audit has an ignore list. An "unmaintained" or "yanked"
+  warning fails nothing: `cargo audit` reports it in the job log, and it is
+  reviewed and replaced when a maintained release exists. `chrono` and
+  `basic-toml` carry such warnings today.
+- Between changes, Dependabot alerts check `server/Cargo.lock` and
+  `pnpm-lock.yaml` on `main` whenever an advisory is published, and
+  Dependabot security updates open a pull request with the fix. Both are
+  repository settings. That pull request passes the same CI as any other.
+- Dependabot version updates (`.github/dependabot.yml`) propose weekly
+  updates for the pnpm workspace, the server's Cargo lockfile, both
+  Dockerfiles' base-image
   digests, the Compose images and the pinned GitHub Actions; each update
   arrives as a pull request and passes the same CI before it merges.
   `@xenonbrowser/design` is pinned to a release's source commit instead, and
@@ -483,7 +496,10 @@ tokens is `401`.
 - The release workflow runs the same checks first, and nothing is tagged,
   pushed or published until they pass. Every third-party GitHub Action is
   pinned to a full commit SHA, none runs in a job that can write to the
-  repository, and no workflow expression is interpolated into a shell script.
+  repository, and no workflow expression is interpolated into a shell script:
+  a `run:` step reads a value such as a step output only from `env:`. Every
+  checkout sets `persist-credentials: false`, so no later step in its job
+  can push with the workflow token.
 - The Chrome Web Store publish is a separate job in a protected
   `chrome-web-store` environment (required reviewers recommended). It receives
   the already-built zip and installs and builds nothing, so no package install
