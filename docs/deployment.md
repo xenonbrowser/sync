@@ -35,8 +35,9 @@ of the web build, tests and repository.
 | `XENON_SIGNUP_ALLOWANCE` | 100 cumulative public enrollments. Keep below account capacity to reserve headroom. |
 | `XENON_MAX_DEVICES` | 8 enrolled devices per account, maximum 100. Grant expiry stops access. Removing the enrollment releases the slot. |
 | `XENON_REQUESTS_PER_MINUTE` | 120 account POSTs per shared window, maximum 1,000. |
-| `XENON_ACCOUNT_BYTES`, `XENON_GLOBAL_BYTES` | 10 MiB per account and 1 GiB total for charged resources. These include the 256-byte cleanup reservation per live replicated object and exclude provider overhead. |
-| `XENON_ACCOUNT_RECEIPTS`, `XENON_GLOBAL_RECEIPTS` | 100,000 receipt slots per account and 10,000,000 across the deployment, including one cleanup slot per live object. |
+| `XENON_ACCOUNT_BYTES`, `XENON_GLOBAL_BYTES` | 10 MiB per account and 1 GiB total for charged resources. These include the 256-byte cleanup reservation per live replicated object and exclude provider overhead. Accounts lease global bytes in 32 KiB slabs and keep at most two slabs unspent. |
+| `XENON_ACCOUNT_RECEIPTS`, `XENON_GLOBAL_RECEIPTS` | 100,000 receipt slots per account and 10,000,000 across the deployment, including one cleanup slot per live object. Accounts lease global receipts 256 at a time. |
+| `XENON_DEVICE_BURST`, `XENON_DEVICE_REFILL_PER_SECOND` | 120 calls, maximum 100,000, refilled at 2 a second, maximum 1,000: one token bucket per account for its devices' `sync:append`, `sync:compact` and `points:begin`, `points:chunk` and `points:publish`. A call over the limit is refused with `rate_limited`. |
 | `XENON_ACCOUNT_POINT_BYTES`, `XENON_ACCOUNT_POINTS`, `XENON_PINNED_POINTS` | 10 MiB, 50 points and 5 pinned points per account for restore points, a budget apart from replication. Their bytes, open uploads and bytes awaiting removal also count toward `XENON_GLOBAL_BYTES`. |
 | `XENON_POINT_RETENTION_DAYS` | 90. Unpinned restore points older than this are removed, never an account's newest. |
 | `XENON_CHUNK_BYTES` | 1 MiB per uploaded chunk, maximum 4 MiB. A point has at most 64 chunks. |

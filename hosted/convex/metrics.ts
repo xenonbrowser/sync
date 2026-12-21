@@ -122,17 +122,24 @@ export const dictionary = new Map<string, Unit>([
 
 const dayOf = (time: number) => Math.floor(time / dayMs) * dayMs;
 
-// ponytail: one row per name and day; every caller of a name contends on
-// it. Shard rows by a random suffix if contention shows in Convex insights.
-export async function count(db: DatabaseWriter, name: string, by = 1) {
-  if (!dictionary.has(name) || !Number.isSafeInteger(by) || by <= 0) return;
-  const day = dayOf(Date.now());
+// Each count lands on one of `shards` rows per name and day, picked at
+// random, so callers of one name rarely write the same row. Gauges use shard 0.
+const shards = 16;
+// Every row one day can hold, with room for rows outside the dictionary.
+const dayRows = dictionary.size * shards + 100;
+
+async function store(db: DatabaseWriter, day: number, name: string, shard: number, value: (old: number) => number) {
   const row = await db
     .query("metrics")
-    .withIndex("by_day", (q) => q.eq("day", day).eq("name", name))
+    .withIndex("by_day", (q) => q.eq("day", day).eq("name", name).eq("shard", shard))
     .unique();
-  if (row) await db.patch(row._id, { value: row.value + by });
-  else await db.insert("metrics", { day, name, value: by });
+  if (row) await db.patch(row._id, { value: value(row.value) });
+  else await db.insert("metrics", { day, name, shard, value: value(0) });
+}
+
+export async function count(db: DatabaseWriter, name: string, by = 1) {
+  if (!dictionary.has(name) || !Number.isSafeInteger(by) || by <= 0) return;
+  await store(db, dayOf(Date.now()), name, Math.floor(Math.random() * shards), (old) => old + by);
 }
 
 const counts = v.array(v.object({ name: v.string(), by: v.number() }));
@@ -177,10 +184,13 @@ export const census = internalQuery({
   handler: async ({ db }, { cursor }) => {
     const page = await db.query("accounts").paginate({ cursor, numItems: 32 });
     const gauges: Record<string, number> = {};
-    const add = (name: string) => (gauges[name] = (gauges[name] ?? 0) + 1);
+    const add = (name: string, by = 1) => (gauges[name] = (gauges[name] ?? 0) + by);
     for (const account of page.page) {
       if (account.deleting) continue;
       const devices = await deviceCount(db, account.accountId);
+      add("storage.used_mib", account.usedBytes + (account.fileBytes ?? 0));
+      add("storage.reserved_mib", account.reservedBytes ?? 0);
+      add("storage.receipt_slots", account.receiptSlots ?? 0);
       add("accounts.total");
       add((await findEmail(db, account.accountId)) ? "accounts.with_email" : "accounts.without_email");
       add("accounts.devices." + (bands.find(([most]) => devices <= most)?.[1] ?? "9_plus"));
@@ -216,21 +226,9 @@ export const seal = internalMutation({
         .unique()
     )
       return null;
-    const capacity = await db.query("capacity").unique();
-    const values = gauges && {
-      ...gauges,
-      "storage.used_mib": capacity?.usedBytes ?? 0,
-      "storage.reserved_mib": capacity?.reservedBytes ?? 0,
-      "storage.receipt_slots": capacity?.receiptSlots ?? 0,
-    };
-    for (const [name, value] of Object.entries(values ?? {})) {
+    for (const [name, value] of Object.entries(gauges ?? {})) {
       if (!dictionary.has(name) || !Number.isSafeInteger(value) || value <= 0) continue;
-      const row = await db
-        .query("metrics")
-        .withIndex("by_day", (q) => q.eq("day", day).eq("name", name))
-        .unique();
-      if (row) await db.patch(row._id, { value });
-      else await db.insert("metrics", { day, name, value });
+      await store(db, day, name, 0, () => value);
     }
     await db.insert("reports", { day, accounts: await living(db) });
     return null;
@@ -263,7 +261,7 @@ export const next = internalQuery({
     const rows = await db
       .query("metrics")
       .withIndex("by_day", (q) => q.eq("day", day))
-      .take(dictionary.size + 100);
+      .take(dayRows);
     return { day, sealed, totals: rows.map(({ name, value }) => ({ name, value })) };
   },
 });
@@ -276,7 +274,7 @@ export const finish = internalMutation({
     const rows = await db
       .query("metrics")
       .withIndex("by_day", (q) => (day === undefined ? q.lt("day", Date.now() - keepMs) : q.eq("day", day)))
-      .take(1000);
+      .take(dayRows);
     const reports = await db
       .query("reports")
       .withIndex("by_day", (q) => (day === undefined ? q.lt("day", Date.now() - keepMs) : q.eq("day", day)))
@@ -301,7 +299,8 @@ const fixed = { $process_person_profile: false, $geoip_disable: true, period: "d
 // value nor the difference between related ones (accounts and accounts with
 // email, requests and their latency bands) can be read exactly.
 export async function build(day: number, totals: Array<{ name: string; value: number }>): Promise<Report> {
-  const sum = new Map(totals.map(({ name, value }) => [name, value]));
+  const sum = new Map<string, number>();
+  for (const { name, value } of totals) sum.set(name, (sum.get(name) ?? 0) + value);
   const properties: Report["properties"] = { ...fixed };
   for (const [name, unit] of dictionary) {
     const value = Math.floor((sum.get(name) ?? 0) / (unit === "MiB" ? 1024 * 1024 : 1) / minimum) * minimum;

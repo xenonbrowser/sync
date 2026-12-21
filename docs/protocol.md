@@ -1880,6 +1880,12 @@ The public functions never issue grants.
   old listener and discard in-flight pages when selection changes.
   On expansion rebuild from the snapshot and replay the retained log,
   since old acknowledgements include deliberately skipped records.
+- `sync:append`, `sync:compact`, `points:begin`, `points:chunk` and
+  `points:publish` share one token bucket per account: by default a burst of
+  120 calls, refilled at two a second. Over the limit, an authenticated call
+  returns `{error: "rate_limited", retryAfterMs}` before anything else is
+  checked and changes nothing. Keep the operations pending and retry the
+  identical call after `retryAfterMs`.
 - `sync:append` takes 1–16 `operations` in §10.2 order and returns that
   section's receipt. Use canonical lowercase UUIDs, UUIDv7 object IDs,
   positive safe integer sequence and Lamport values, `encryptionVersion: 1`
@@ -1919,7 +1925,9 @@ The public functions never issue grants.
   write returns `restore_required`. Keep the local candidate and require
   an explicit, higher-order full restore before editing again.
 - `sync:usage` returns `used` (compact JSON envelope bytes), `reserved`,
-  account `limit`, `remaining` under both caps, `pageSize` and `batchSize`.
+  account `limit`, `remaining`, `pageSize` and `batchSize`. `remaining` is
+  the smaller of the account's headroom and what the global limit can still
+  give it: its unspent lease plus the bytes no account has leased.
   Each live object reserves 256 bytes under both limits for its next
   winning `delete` or `close`. Keep the entire encrypted cleanup envelope
   within 256 encoded bytes to guarantee admission at quota. Only the
@@ -1930,6 +1938,12 @@ The public functions never issue grants.
   and reserve one additional receipt per live object for cleanup.
   Compaction does not release receipts. At either limit reject new
   work with `storage_quota_exceeded` and keep identical retries available.
+  Accounts lease global capacity in slabs of 32 KiB and 256 receipts, so a
+  write within its lease touches no shared row. A free that leaves more
+  than two slabs unspent returns all but one; erasure returns the whole
+  lease, and removed restore point bytes return once they are gone. Near
+  the global limit an account can therefore get `storage_quota_exceeded`
+  while other accounts still hold up to two slabs each unspent.
 - Start `sync:readSnapshot` without a page key. Each page scans four
   objects. Each non-null `nextId` is an opaque page key independent of
   the object UUID. Continue with that key as `afterId` and
@@ -1982,8 +1996,8 @@ every call, including each chunk.
 | Function | Arguments | Result |
 | --- | --- | --- |
 | `points:begin` | Proof, `id` (UUIDv7), `kind`, `bookmarkCount`, `encryptionVersion: 1`, optional `codec`, `size` and lowercase hexadecimal `sha256` of the whole envelope | `{published, chunkBytes, missing}`: the chunk size this upload uses and the indexes still to send. A refusal (below). |
-| `points:chunk` (action) | Proof, `id`, `index` and the chunk's `bytes` | `stored`, also for a repeat of the same bytes. `conflict` for other bytes at that index, `invalid` for a wrong length, `expired` without a live stage, `interrupted` when storage failed. |
-| `points:publish` (action) | Proof and `id` | `published`, also on a retry. `incomplete` while a chunk is missing or failed its check (begin again for the list), `corrupt` when the chunks do not add up to the declared digest (the stage is discarded), `expired`, `restore_point_limit`. |
+| `points:chunk` (action) | Proof, `id`, `index` and the chunk's `bytes` | `stored`, also for a repeat of the same bytes. `conflict` for other bytes at that index, `invalid` for a wrong length, `expired` without a live stage, `interrupted` when storage failed. `rate_limited` (§18.3). |
+| `points:publish` (action) | Proof and `id` | `published`, also on a retry. `incomplete` while a chunk is missing or failed its check (begin again for the list), `corrupt` when the chunks do not add up to the declared digest (the stage is discarded), `expired`, `restore_point_limit`, `rate_limited` (§18.3). |
 | `points:list` (query) | Proof | `points` newest first with §16.2 metadata (`id`, `deviceId`, `sizeBytes`, `kind`, `bookmarkCount`, `encryptionVersion`, `codec`, `pinned`, `createdAt`, `lastRestoredAt`), and `usedBytes`, `reservedBytes` and `limitBytes` of the restore point budget. |
 | `points:read` (action) | Proof, `id` and `index` | `{bytes, chunks, size, sha256}` for one chunk. `missing` for an unknown point, `unavailable` when its bytes are gone or fail their recorded length and SHA-256. |
 | `points:pin` | Proof, `id` and `pinned` | `accepted`, `missing` or `restore_point_pin_limit`. |
@@ -1998,8 +2012,9 @@ upload, `rotation_required` while a removal awaits rotation,
 published or still uploading,
 `restore_point_limit` when the point cannot fit even after evicting every
 unpinned point, `upload_pending` when two uploads are already open or the
-budget is held by open uploads, and `storage_quota_exceeded` at the
-deployment's capacity. A stage reserves its declared size for one hour. An
+budget is held by open uploads, `storage_quota_exceeded` at the
+deployment's capacity (with the §18.3 lease bound), and `rate_limited` as
+in §18.3. A stage reserves its declared size for one hour. An
 expired stage reserves nothing and cannot publish. Retry with the same `id`
 to resume: `missing` lists what is left. A stage opened before a rotation is retired
 and the same `id` starts over at the new generation. Publishing rechecks the grant and

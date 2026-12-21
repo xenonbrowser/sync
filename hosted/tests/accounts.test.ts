@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   backend,
   encode,
+  expectBalanced,
   handlers,
   hash,
   ok,
@@ -362,7 +363,8 @@ test("shared rollback and retry charges commit once through the last byte", asyn
     results.push(result);
   }
   expect(results).toHaveLength(5);
-  expect((await t.run(({ db }) => db.query("capacity").unique()))?.usedBytes).toBe(limit);
+  expect((await t.run(({ db }) => db.query("accounts").unique()))?.usedBytes).toBe(limit);
+  await expectBalanced(t);
 });
 
 test("shared hosted grant checks reject management credentials and stale generations", async () => {
@@ -439,7 +441,8 @@ test("simultaneous account charges respect the deployment ceiling", async () => 
   for (const proof of proofs) expect(await enroll(t, proof)).toBe("accepted");
   const results = await Promise.all(proofs.map((proof) => t.run(({ db }) => charge(db, proof, "create", 40))));
   expect(results.sort()).toEqual(["accepted", "quota"]);
-  expect((await t.run(({ db }) => db.query("capacity").unique()))?.usedBytes).toBe(40);
+  expect((await t.run(({ db }) => db.query("capacity").unique()))?.leasedBytes).toBe(40);
+  await expectBalanced(t);
 });
 
 test("closing registration preserves login and the session limit frees a slot on logout", async () => {

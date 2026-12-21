@@ -143,6 +143,11 @@ export default defineSchema({
     deleting: v.optional(v.boolean()),
     // Published restore point bytes, a budget separate from replication.
     fileBytes: v.optional(v.number()),
+    // Global capacity leased to this account and not yet spent (access.ts lease).
+    leaseBytes: v.optional(v.number()),
+    leaseReceipts: v.optional(v.number()),
+    // The device call token bucket (access.ts throttle).
+    bucket: v.optional(v.object({ tokens: v.number(), at: v.number() })),
   })
     .index("by_account", ["accountId"])
     .index("by_erasing", ["erasing"]),
@@ -208,7 +213,14 @@ export default defineSchema({
     .index("by_account", ["accountId", "expiresAt"])
     .index("by_expiry", ["expiresAt"]),
   windows: defineTable({ count: v.number(), ...expiry }),
-  capacity: defineTable({ accounts: v.number(), publicSignups: v.optional(v.number()), ...usage }),
+  // Global bytes and receipts leased to accounts, or held by the cleanup of a
+  // deleted account's files. Written only to lease, return, sign up or delete.
+  capacity: defineTable({
+    accounts: v.number(),
+    publicSignups: v.optional(v.number()),
+    leasedBytes: v.optional(v.number()),
+    leasedReceipts: v.optional(v.number()),
+  }),
   charges: defineTable({ ...account, resourceId: v.string(), bytes: v.number(), deviceId: v.string() }).index(
     "by_account_resource",
     ["accountId", "resourceId"],
@@ -256,8 +268,14 @@ export default defineSchema({
     .index("by_file", ["accountId", "fileId", "index"])
     .index("by_storage", ["storageId"]),
   // Bytes whose reference is gone, removed once due and retried until gone.
-  // Their bytes still count toward global capacity.
-  cleanup: defineTable({ storageId: v.id("_storage"), bytes: v.number(), dueAt: v.number(), attempts: v.number() })
+  // Their bytes stay in the account's lease, or in capacity once it is gone.
+  cleanup: defineTable({
+    ...account,
+    storageId: v.id("_storage"),
+    bytes: v.number(),
+    dueAt: v.number(),
+    attempts: v.number(),
+  })
     .index("by_due", ["dueAt"])
     .index("by_storage", ["storageId"]),
   // What an operator backup taken earlier must not bring back: an erased
@@ -266,7 +284,12 @@ export default defineSchema({
   fences: fenceTable(),
   // Allowlisted per-day totals (metrics.ts) and the days sealed for export.
   // No account, device or request identity, and no time finer than the day.
-  metrics: defineTable({ day: v.number(), name: v.string(), value: v.number() }).index("by_day", ["day", "name"]),
+  // Each counter is spread over shard rows (metrics.ts count); a report sums them.
+  metrics: defineTable({ day: v.number(), name: v.string(), shard: v.number(), value: v.number() }).index("by_day", [
+    "day",
+    "name",
+    "shard",
+  ]),
   // `accounts` is the population when the day was sealed, the export gate.
   reports: defineTable({ day: v.number(), accounts: v.number() }).index("by_day", ["day"]),
   // Progress of the sweep's bounded passes over stored bytes and old points.

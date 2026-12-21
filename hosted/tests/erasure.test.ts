@@ -5,10 +5,12 @@ import { api, internal } from "../convex/_generated/api";
 import { graceMs, stageMs } from "../convex/points";
 import schema from "../convex/schema";
 import {
+  appended,
   backend,
   blobCount,
   device,
   download,
+  expectBalanced,
   failStorage,
   hexOf,
   ok,
@@ -72,7 +74,7 @@ const bookmark = (deviceSequence: number, bytes = 48) => ({
 async function append(t: Backend, proof: Proof, count: number) {
   await t.mutation(api.sync.select, { ...proof, collections: ["bookmarks"] });
   const operations = Array.from({ length: count }, (_, i) => bookmark(i + 1));
-  expect((await t.mutation(api.sync.append, { ...proof, operations }))?.accepted).toHaveLength(count);
+  expect((await appended(t, { ...proof, operations }))?.accepted).toHaveLength(count);
   return operations;
 }
 
@@ -83,7 +85,7 @@ test("an export holds only the requester's records and encrypted files", async (
   const early = await append(t, a, 3);
   await t.mutation(api.sync.acknowledge, { ...a, cursor: 3 });
   expect(await t.mutation(api.sync.compact, a)).toBe(3);
-  await t.mutation(api.sync.append, { ...a, operations: [bookmark(4)] });
+  await appended(t, { ...a, operations: [bookmark(4)] });
   await append(t, foreign, 2);
   const [mine, theirs] = [v7(), v7()];
   await upload(t, a, randomBytes(40), mine);
@@ -184,11 +186,13 @@ test("erasure removes records, files and orphaned bytes through failures and rep
     ),
   }));
   expect(left.rows.flat()).toEqual([]);
-  expect(left.capacity).toMatchObject({ usedBytes: 100, reservedBytes: 0, receiptSlots: 0 });
+  expect(left.capacity).toMatchObject({ leasedReceipts: 0 });
+  await expectBalanced(t);
 });
 
 test("erasure stays within one transaction's read limit when a raised quota holds many full snapshots", async () => {
   vi.stubEnv("XENON_ACCOUNT_BYTES", String(64 * 1024 * 1024));
+  vi.stubEnv("XENON_DEVICE_BURST", "1000");
   const t = backend();
   const owner = await signup(t);
   const a = await device(t, owner.accountId);
@@ -204,7 +208,7 @@ test("erasure stays within one transaction's read limit when a raised quota hold
   );
   for (let i = 0; i < operations.length; i += 16) {
     const batch = operations.slice(i, i + 16);
-    expect((await t.mutation(api.sync.append, { ...a, operations: batch }))?.accepted).toHaveLength(batch.length);
+    expect((await appended(t, { ...a, operations: batch }))?.accepted).toHaveLength(batch.length);
   }
   await t.mutation(api.sync.acknowledge, { ...a, cursor: operations.length });
   while ((await t.mutation(api.sync.compact, a)) !== operations.length);

@@ -135,6 +135,12 @@ Storage faults are injected at the File Storage syscalls of `convex-test`.
 [Erasure tests](../hosted/tests/erasure.test.ts) cover the encrypted export,
 deletion, erasure through storage failures and repeated passes, and an
 operator backup restored into a fresh deployment and reconciled.
+[Capacity tests](../hosted/tests/capacity.test.ts) show that a write inside
+its account's lease needs no shared row, that each account's device calls
+share one token bucket whose refusal writes nothing, that two accounts
+competing for the last global bytes or receipts get one acceptance and one
+`storage_quota_exceeded`, and that returned slack keeps every lease plus the
+unleased pool equal to the global limits.
 [Metrics tests](../hosted/tests/metrics.test.ts) replace PostHog with a
 fake capture endpoint at `fetch` and compare its payloads with expected
 totals. They cover retries, refusals, an unreachable provider, a lost reply,

@@ -125,38 +125,128 @@ export async function authenticate(db: DatabaseReader, { token, ...identity }: O
 }
 
 export const globalBytes = () => limit("GLOBAL_BYTES", 1024 ** 3);
+const accountReceipts = () => limit("ACCOUNT_RECEIPTS", 100_000);
+export const globalReceipts = () => limit("GLOBAL_RECEIPTS", 10_000_000);
 
-export function available(row: Doc<"accounts"> | Doc<"capacity">, limit: number) {
+export function available(row: Doc<"accounts">, limit: number) {
   return Math.max(0, limit - row.usedBytes - (row.reservedBytes ?? 0));
 }
 
-export function receiptBudget(account: Doc<"accounts">, capacity: Doc<"capacity">) {
-  const receiptLimit = limit("ACCOUNT_RECEIPTS", 100_000);
+// Global capacity is leased to accounts in slabs, so a write that fits its
+// account's lease reads and writes no shared row (protocol §18.3, Hosted
+// replication API). Near the global limit an account can be refused while
+// others hold up to two slabs of slack each.
+const pools = [
+  { slack: "leaseBytes", leased: "leasedBytes", slab: 32 * 1024, limit: globalBytes },
+  { slack: "leaseReceipts", leased: "leasedReceipts", slab: 256, limit: globalReceipts },
+] as const;
+type Lease = Pick<Doc<"accounts">, "leaseBytes" | "leaseReceipts">;
+
+const capacityOf = async (db: DatabaseReader) => {
+  const capacity = await db.query("capacity").unique();
+  if (!capacity) throw Error("Missing usage");
+  return capacity;
+};
+// What the shared pool has not leased, under each global limit.
+export const unleased = (capacity: Doc<"capacity">) =>
+  pools.map((p) => Math.max(0, p.limit() - (capacity[p.leased] ?? 0)));
+
+// Spend `need` bytes and receipts of the account's lease, or return them
+// when negative. A short lease takes whole slabs from the pool, or the
+// exact shortfall once less than that is left; slack above two slabs goes
+// back down to one. `force` takes the shortfall even past the global limit,
+// for bytes that are already stored. Returns the account's new lease, or
+// null when the pool cannot cover it. Patches only `capacity`.
+async function lease(db: DatabaseWriter, account: Lease, need: readonly number[], force = false) {
+  let capacity: Doc<"capacity"> | undefined;
+  const next: Lease = {},
+    pooled: Partial<Doc<"capacity">> = {};
+  for (const [i, { slack, leased, slab, limit }] of pools.entries()) {
+    const left = (account[slack] ?? 0) - need[i];
+    let take = 0;
+    if (left < 0) {
+      capacity ??= await capacityOf(db);
+      const pool = limit() - (capacity[leased] ?? 0),
+        whole = Math.ceil(-left / slab) * slab;
+      if (whole <= pool) take = whole;
+      else if (-left <= pool || force) take = -left;
+      else return null;
+    } else if (left > 2 * slab) {
+      capacity ??= await capacityOf(db);
+      take = slab - left;
+    }
+    if (take) pooled[leased] = (capacity![leased] ?? 0) + take;
+    next[slack] = left + take;
+  }
+  if (capacity) await db.patch(capacity._id, pooled);
+  return next;
+}
+
+// Restore point bytes held against global capacity (points.ts): staged,
+// published or awaiting removal. Once the account is gone, its last bytes
+// are returned to capacity directly.
+export async function shift(db: DatabaseWriter, accountId: string, bytes: number, force = false) {
+  const account = await findAccount(db, accountId);
+  if (!account) {
+    const capacity = await capacityOf(db);
+    await db.patch(capacity._id, { leasedBytes: (capacity.leasedBytes ?? 0) + bytes });
+    return true;
+  }
+  const next = await lease(db, account, [bytes, 0], force);
+  if (next) await db.patch(account._id, next);
+  return !!next;
+}
+
+// Return the whole lease, once an erasure has spent nothing of it.
+export async function release(db: DatabaseWriter, accountId: string) {
+  const account = await findAccount(db, accountId);
+  const capacity = await capacityOf(db);
+  if (!account) throw Error("Missing usage");
+  await db.patch(capacity._id, {
+    leasedBytes: (capacity.leasedBytes ?? 0) - (account.leaseBytes ?? 0),
+    leasedReceipts: (capacity.leasedReceipts ?? 0) - (account.leaseReceipts ?? 0),
+  });
+  await db.patch(account._id, { leaseBytes: 0, leaseReceipts: 0 });
+}
+
+// Pass `capacity` for what the shared pool adds; without it, the account cap alone.
+export function receiptBudget(account: Doc<"accounts">, capacity?: Doc<"capacity">) {
+  const receiptLimit = accountReceipts();
   const receiptSlots = account.receiptSlots ?? 0;
-  const remainingReceipts = Math.max(
-    0,
-    Math.min(receiptLimit - receiptSlots, limit("GLOBAL_RECEIPTS", 10_000_000) - (capacity.receiptSlots ?? 0)),
-  );
+  const pooled = capacity ? (account.leaseReceipts ?? 0) + unleased(capacity)[1] : Infinity;
+  const remainingReceipts = Math.max(0, Math.min(receiptLimit - receiptSlots, pooled));
   return { receiptLimit, receiptSlots, remainingReceipts };
 }
 
 export async function adjustUsage(db: DatabaseWriter, accountId: string, delta: number, reserve = 0, slots = 0) {
   const account = await findAccount(db, accountId);
-  const capacity = await db.query("capacity").unique();
-  if (!account || !capacity) throw Error("Missing usage");
-  const change = (row: typeof account | typeof capacity) => {
-    const usedBytes = row.usedBytes + delta,
-      reservedBytes = (row.reservedBytes ?? 0) + reserve;
-    if (!Number.isSafeInteger(usedBytes) || !Number.isSafeInteger(reservedBytes) || usedBytes < 0 || reservedBytes < 0)
-      throw Error("Invalid usage");
-    return { usedBytes, reservedBytes, receiptSlots: (row.receiptSlots ?? 0) + slots };
-  };
-  if (slots > 0 && slots > receiptBudget(account, capacity).remainingReceipts) return false;
+  if (!account) throw Error("Missing usage");
+  const usedBytes = account.usedBytes + delta,
+    reservedBytes = (account.reservedBytes ?? 0) + reserve;
+  if (!Number.isSafeInteger(usedBytes) || !Number.isSafeInteger(reservedBytes) || usedBytes < 0 || reservedBytes < 0)
+    throw Error("Invalid usage");
+  if (slots > 0 && slots > receiptBudget(account).remainingReceipts) return false;
   const required = delta + reserve;
-  if (required > available(account, accountBytes()) || required > available(capacity, globalBytes())) return false;
-  await db.patch(account._id, change(account));
-  await db.patch(capacity._id, change(capacity));
+  if (required > available(account, accountBytes())) return false;
+  const next = await lease(db, account, [required, slots]);
+  if (!next) return false;
+  await db.patch(account._id, { usedBytes, reservedBytes, receiptSlots: (account.receiptSlots ?? 0) + slots, ...next });
   return true;
+}
+
+export const limited = v.object({ error: v.literal("rate_limited"), retryAfterMs: v.number() });
+
+// One token bucket per account for the device calls that write, checked
+// before anything else is: a refusal writes nothing, not even a metric.
+export async function throttle(db: DatabaseWriter, account: Doc<"accounts">) {
+  const burst = limit("DEVICE_BURST", 120, 100_000),
+    rate = limit("DEVICE_REFILL_PER_SECOND", 2, 1000);
+  const now = Date.now();
+  const { tokens, at } = account.bucket ?? { tokens: burst, at: now };
+  const level = Math.min(burst, tokens + ((now - at) * rate) / 1000);
+  if (level < 1) return { error: "rate_limited" as const, retryAfterMs: Math.ceil(((1 - level) * 1000) / rate) };
+  await db.patch(account._id, { bucket: { tokens: level - 1, at: now } });
+  return null;
 }
 
 // The caller supplies the canonical resource identity and measured size, and

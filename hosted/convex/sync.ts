@@ -11,7 +11,9 @@ import {
   adjustUsage,
   receiptBudget,
   authenticate,
-  globalBytes,
+  limited,
+  throttle,
+  unleased,
 } from "./access";
 import { count, type Rejection } from "./metrics";
 import { positive, uuid, validEnvelope } from "./policy";
@@ -91,11 +93,14 @@ export const append = mutation({
       rejected: v.array(v.object({ operationId: v.string(), reason: v.string() })),
       serverCursor: v.number(),
     }),
+    limited,
   ),
   handler: async ({ db }, { operations, ...args }) => {
     if (!operations.length || operations.length > batchSize) return null;
     const auth = await authenticate(db, args);
     if (!auth) return null;
+    const refused = await throttle(db, auth.account);
+    if (refused) return refused;
     const { account, device } = auth;
     const { accountId, deviceId, generation } = args;
     const accepted: string[] = [],
@@ -300,7 +305,8 @@ export const usage = query({
     const limit = accountBytes(),
       used = auth.account.usedBytes;
     if (!capacity) return null;
-    const remaining = Math.min(available(auth.account, limit), available(capacity, globalBytes()));
+    // The account's headroom, or what its lease and the shared pool still cover.
+    const remaining = Math.min(available(auth.account, limit), (auth.account.leaseBytes ?? 0) + unleased(capacity)[0]);
     return {
       ...receiptBudget(auth.account, capacity),
       limit,
@@ -373,10 +379,12 @@ function snapshotFor(db: DatabaseReader, accountId: string, objectId: string) {
 
 export const compact = mutation({
   args: proof,
-  returns: v.union(v.null(), v.number()),
+  returns: v.union(v.null(), v.number(), limited),
   handler: async ({ db }, args) => {
     const auth = await authenticate(db, args);
     if (!auth) return null;
+    const refused = await throttle(db, auth.account);
+    if (refused) return refused;
     const { accountId, generation } = args;
     const devices = await db
       .query("devices")
