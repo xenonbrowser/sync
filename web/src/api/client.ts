@@ -76,6 +76,13 @@ export function setCsrfToken(token: string): void {
   csrfToken = token;
 }
 
+/** Takes the CSRF token from the `xenonsync_csrf` cookie in `cookies` (a
+ * `document.cookie` string), when there is one. */
+export function setCsrfTokenFromCookies(cookies: string): void {
+  const match = cookies.match(/(?:^|;\s*)xenonsync_csrf=([^;]+)/);
+  if (match) setCsrfToken(decodeURIComponent(match[1]));
+}
+
 async function request<T>(path: string, init: RequestInit = {}, schema?: z.ZodType<T>): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers: Record<string, string> = {

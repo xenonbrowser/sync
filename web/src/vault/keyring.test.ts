@@ -20,12 +20,18 @@ describe("keyring", () => {
     const key = new Uint8Array(32).fill(7);
     setAccountKey(key);
     expect(isUnlocked()).toBe(true);
-    expect(getAccountKey()).toBe(key);
+    const copy = getAccountKey()!;
+    expect(copy).not.toBe(key);
+    expect(getAccountKey()).not.toBe(copy);
+    expect([...copy]).toEqual(Array(32).fill(7));
 
     lockVault();
     expect(isUnlocked()).toBe(false);
     expect(getAccountKey()).toBeNull();
     expect([...key].every((b) => b === 0)).toBe(true);
+    // A copy handed out earlier keeps the key, so a save already in flight
+    // doesn't finish under 32 zero bytes.
+    expect([...copy]).toEqual(Array(32).fill(7));
   });
 
   it("zeroes the previous key when another is set", () => {

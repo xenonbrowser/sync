@@ -24,6 +24,7 @@ async function load() {
     service: await import("./service"),
     codec: await import("./codec"),
     client: await import("../api/client"),
+    keyring: await import("../vault/keyring"),
   };
 }
 
@@ -92,6 +93,34 @@ describe("saving", () => {
     await expect(codec.decryptRuleset(accountKey, "rid", 5, envelope)).resolves.toMatchObject({ name: "Work" });
     await expect(codec.decryptRuleset(accountKey, "rid", 4, envelope)).rejects.toThrow();
   });
+
+  it.each(["save", "create"] as const)(
+    "%s finishes under the real key when the vault locks while it waits for the key version",
+    async (op) => {
+      const { service, codec, keyring } = await load();
+      let answerMe!: (r: Response) => void;
+      fetchMock
+        .mockReturnValueOnce(new Promise<Response>((resolve) => (answerMe = resolve)))
+        .mockResolvedValueOnce(json({}, op === "save" ? 200 : 201));
+      keyring.setAccountKey(accountKey.slice());
+      const plaintext = { v: 1 as const, name: "Work", rules: [] };
+      const done =
+        op === "save"
+          ? service.saveRuleset(keyring.getAccountKey()!, { id: "rid", revision: 4 }, plaintext)
+          : service.createRuleset(keyring.getAccountKey()!, plaintext);
+
+      keyring.lockVault();
+      answerMe(json({ accountKeyVersion: 1 }));
+      await done;
+
+      const body = JSON.parse(fetchMock.mock.calls[1][1].body);
+      const [id, revision] = op === "save" ? ["rid", 5] : [body.id, 1];
+      await expect(codec.decryptRuleset(accountKey, id, revision, body.envelope)).resolves.toMatchObject({
+        name: "Work",
+      });
+      await expect(codec.decryptRuleset(new Uint8Array(32), id, revision, body.envelope)).rejects.toThrow();
+    },
+  );
 
   it("surfaces a revision conflict from the server", async () => {
     const { service } = await load();

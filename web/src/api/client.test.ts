@@ -127,6 +127,16 @@ describe("CSRF header", () => {
     expect(call(1).headers["X-CSRF-Token"]).toBe("tok-123");
   }, 30_000);
 
+  it("is read from the xenonsync_csrf cookie, not one whose name only ends in it", async () => {
+    const c = await client();
+    c.setCsrfTokenFromCookies("evil_xenonsync_csrf=bad; xenonsync_csrf=good");
+    fetchMock.mockResolvedValueOnce(jsonResponse(DEVICE_FIXTURE));
+
+    await c.revokeDevice("d-1");
+
+    expect(call(0).headers["X-CSRF-Token"]).toBe("good");
+  });
+
   it("is left off when no token is held yet (e.g. the first login)", async () => {
     const { revokeDevice } = await client();
     fetchMock.mockResolvedValueOnce(jsonResponse(DEVICE_FIXTURE));
