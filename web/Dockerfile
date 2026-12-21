@@ -33,6 +33,7 @@ FROM nginx:1.30-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a
 COPY --from=builder /build/web/dist /usr/share/nginx/html
 COPY web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY web/security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY web/api-proxy.conf /etc/nginx/snippets/api-proxy.conf
 COPY web/docker-entrypoint.d/10-real-ip.sh /docker-entrypoint.d/10-real-ip.sh
 RUN chmod +x /docker-entrypoint.d/10-real-ip.sh
 
