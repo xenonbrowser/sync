@@ -191,7 +191,7 @@ account deletion, password change, password recovery,
 recovery-code regeneration,
 login-with-device requests and polling, sync upload, sync download,
 restore point upload, download, listing and changes,
-sending a tab to a device,
+sending a tab to a device, unknown session cookies,
 rulesets (dashboard reads and writes, a device's own read),
 WebSocket connection attempts
 ```
@@ -206,6 +206,23 @@ failed deletes can't lock the owner out of signing in. Password recovery
 Creating a login-with-device request is limited to 3 per 10 minutes per
 email, which also caps how many approval prompts anyone can push to an
 account's extensions.
+
+A session cookie with no cached answer costs a database lookup. Each IP gets
+60 lookups a minute that find no session; after that, an uncached cookie from
+it gets `429` without a lookup until the allowance refills. A cookie that
+resolves gives its lookup back, and an answer cached within the last 30
+seconds costs nothing, so valid sessions don't spend the allowance. A valid
+session whose cached answer has lapsed is refused while its IP's allowance is
+spent.
+
+The limiter keeps at most 25,000 keys in each of three tables: client IPs
+and presented tokens, per-account email keys, and signed-in users and
+devices. When a table is full, a new key takes the slot of an idle key or of
+the least recently used one, so a flood of new keys never locks anyone out.
+An evicted key only gets its full allowance back; a key that has spent its
+allowance and is still held stays limited. The email keys have their own
+table so a flood of IP or token keys can't evict them and reset an account's
+limit.
 
 Sending a tab to another device (`docs/protocol.md` §12.5) is limited to 30 a
 minute per sending device, and the receiving extension opens at most 10 a
