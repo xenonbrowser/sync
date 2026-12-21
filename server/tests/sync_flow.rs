@@ -1155,6 +1155,57 @@ async fn compaction_recounts_rewritten_object(pool: PgPool) {
     uploads::compaction_recounts_rewritten_object(&state, || usage(&pool), forget).await;
 }
 
+/// `/snapshot` and compaction both build from the one memory budget: while
+/// it is spent, neither runs.
+#[sqlx::test(migrations = "./migrations")]
+async fn snapshot_and_compaction_wait_for_the_memory_budget(pool: PgPool) {
+    let state = AppState::new(
+        pool,
+        Config {
+            snapshot_memory_budget_mb: 2,
+            ..test_config()
+        },
+    );
+    let server = server_for_state(state.clone());
+    let email = "budget@example.com";
+    register_and_login(&server, email).await;
+    let (_, token) = register_device(&server, email, "Laptop").await;
+    server
+        .post("/api/xenon/v1/sync/operations")
+        .add_header("x-protocol-version", "1")
+        .authorization_bearer(&token)
+        .json(&json!({ "operations": [sample_bookmark_op(Uuid::now_v7(), Uuid::now_v7(), 1, 1)] }))
+        .await
+        .assert_status_ok();
+    sync_device(&server, &token).await;
+    let snapshot = || {
+        server
+            .get("/api/xenon/v1/sync/snapshot")
+            .authorization_bearer(&token)
+    };
+    let compact = || async { compaction::run_once(&state).await.unwrap() };
+    let briefly = std::time::Duration::from_millis(500);
+
+    let spent = state.snapshot_memory_budget.reserve(i64::MAX).await;
+    assert!(
+        tokio::time::timeout(briefly, snapshot()).await.is_err(),
+        "/snapshot built while the budget was spent"
+    );
+    assert!(
+        tokio::time::timeout(briefly, compact()).await.is_err(),
+        "compaction built while the budget was spent"
+    );
+    drop(spent);
+    snapshot().await.assert_status_ok();
+    compact().await;
+    // Compaction stored a snapshot and pruned the log it covers.
+    server
+        .get("/api/xenon/v1/sync/changes?cursor=0")
+        .authorization_bearer(&token)
+        .await
+        .assert_status(axum::http::StatusCode::CONFLICT);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn unparsable_payloads_read_back(pool: PgPool) {
     uploads::unparsable_payloads_read_back(&AppState::new(pool, test_config())).await;

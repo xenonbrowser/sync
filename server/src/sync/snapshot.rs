@@ -13,6 +13,46 @@ use super::conflict::OrderingKey;
 use super::model::{SnapshotLayer, SnapshotObject};
 use super::vocabulary;
 
+const MIB: u64 = 1024 * 1024;
+
+/// The memory every object build shares (`Config::snapshot_memory_budget_mb`),
+/// one permit per MiB. A build loads a whole account, so a count of builds
+/// would let that many accounts at their quota run at once.
+pub struct MemoryBudget {
+    permits: tokio::sync::Semaphore,
+    mib: u32,
+}
+
+/// A build's share of [`MemoryBudget`], returned to it when dropped. Building
+/// objects requires one.
+pub struct Reservation<'a>(
+    #[expect(dead_code, reason = "held for its drop")] tokio::sync::SemaphorePermit<'a>,
+);
+
+impl MemoryBudget {
+    pub fn new(mib: u32) -> Self {
+        Self {
+            permits: tokio::sync::Semaphore::new(mib as usize),
+            mib,
+        }
+    }
+
+    /// Waits for room for an account storing `storage_bytes`: its size in
+    /// MiB, at least 1 and at most the whole budget, so an account larger
+    /// than the budget builds alone. Waiters are served in order.
+    pub async fn reserve(&self, storage_bytes: i64) -> Reservation<'_> {
+        let mib = u32::try_from(u64::try_from(storage_bytes).unwrap_or(0).div_ceil(MIB))
+            .unwrap_or(u32::MAX)
+            .clamp(1, self.mib);
+        Reservation(
+            self.permits
+                .acquire_many(mib)
+                .await
+                .expect("the memory budget is never closed"),
+        )
+    }
+}
+
 /// Max size a stored snapshot may decompress to. Real snapshots are
 /// 30-50MB; this leaves room while stopping a gzip bomb.
 const MAX_DECOMPRESSED_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
@@ -976,5 +1016,50 @@ mod build_memory_tests {
             peak < 3 * stored_bytes,
             "building {stored_bytes} stored bytes held {peak} bytes"
         );
+    }
+}
+
+#[cfg(test)]
+mod memory_budget_tests {
+    use super::*;
+    use futures::FutureExt;
+
+    const MB: i64 = 1024 * 1024;
+
+    #[test]
+    fn builds_share_the_budget_by_the_bytes_their_accounts_store() {
+        let budget = MemoryBudget::new(4);
+        let large = budget.reserve(3 * MB).now_or_never().expect("3 MiB of 4");
+        let small = budget
+            .reserve(1)
+            .now_or_never()
+            .expect("an account takes at least 1 MiB, and 1 is left");
+        assert!(
+            budget.reserve(0).now_or_never().is_none(),
+            "a third build waits while the budget is spent"
+        );
+        drop(large);
+        let _next = budget
+            .reserve(2 * MB + 1)
+            .now_or_never()
+            .expect("3 MiB came back");
+        drop(small);
+    }
+
+    #[test]
+    fn an_account_larger_than_the_budget_builds_alone() {
+        let budget = MemoryBudget::new(4);
+        let other = budget.reserve(MB).now_or_never().unwrap();
+        let mut whole = Box::pin(budget.reserve(40 * MB));
+        assert!((&mut whole).now_or_never().is_none());
+        assert!(
+            budget.reserve(0).now_or_never().is_none(),
+            "a later build queues behind it instead of starving it"
+        );
+        drop(other);
+        let whole = whole.now_or_never().expect("the whole budget, once free");
+        assert!(budget.reserve(0).now_or_never().is_none());
+        drop(whole);
+        assert!(budget.reserve(0).now_or_never().is_some());
     }
 }

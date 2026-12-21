@@ -27,9 +27,6 @@ const MAX_DOWNLOAD_LIMIT: i64 = 1000;
 /// Max payload bytes per `/changes` page, on top of the row limit. A page
 /// always has at least one row, so paging never gets stuck.
 const MAX_DOWNLOAD_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
-/// Max `/snapshot` builds running at once across the process. Each loads a
-/// whole account into memory, and the per-device rate limit doesn't cap the total.
-pub const SNAPSHOT_CONCURRENCY_LIMIT: usize = 8;
 pub const PROTOCOL_VERSION_HEADER: &str = "x-protocol-version";
 
 /// Body limit for `/operations`. Axum's 2MB default is far below what a full
@@ -205,13 +202,10 @@ async fn snapshot(
         crate::devices::touch_last_seen_background(&state, device_id);
     }
 
-    // Limit concurrent snapshot builds across the process (see
-    // `SNAPSHOT_CONCURRENCY_LIMIT`). Held until the response is built.
-    let _snapshot_permit = state
-        .snapshot_semaphore
-        .acquire()
-        .await
-        .expect("snapshot semaphore is never closed");
-
-    Ok(Json(state.db.snapshot(caller.user_id).await?))
+    Ok(Json(
+        state
+            .db
+            .snapshot(caller.user_id, &state.snapshot_memory_budget)
+            .await?,
+    ))
 }

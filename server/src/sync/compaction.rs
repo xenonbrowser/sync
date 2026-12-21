@@ -42,7 +42,11 @@ pub async fn run_once(state: &AppState) -> AppResult<()> {
 
     futures::stream::iter(user_ids)
         .for_each_concurrent(COMPACTION_CONCURRENCY, |user_id| async move {
-            if let Err(e) = state.db.compact_user(&state.config, user_id).await {
+            if let Err(e) = state
+                .db
+                .compact_user(&state.config, &state.snapshot_memory_budget, user_id)
+                .await
+            {
                 tracing::error!(error = %e, %user_id, "compaction failed for user");
             }
         })

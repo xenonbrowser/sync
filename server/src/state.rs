@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::middleware::rate_limit::RateLimiter;
 use crate::middleware::upload_gate::UploadGate;
+use crate::sync::snapshot::MemoryBudget;
 use crate::websocket::ConnectionRegistry;
 
 /// `(as_of, is_active)` per device id. See `AppState::device_revocation_cache`.
@@ -52,9 +53,8 @@ pub struct AppState {
     /// Admission for the restore-point upload
     /// (see `restore_points::routes::MAX_CONCURRENT_UPLOADS`).
     pub restore_point_upload_gate: Arc<UploadGate>,
-    /// Limits concurrent `/snapshot` builds across the process to cap memory
-    /// (see `sync::routes::SNAPSHOT_CONCURRENCY_LIMIT`).
-    pub snapshot_semaphore: Arc<Semaphore>,
+    /// Memory shared by `/snapshot` and compaction builds.
+    pub snapshot_memory_budget: Arc<MemoryBudget>,
     /// Limits concurrent Argon2 jobs across the process
     /// (see `crypto::ARGON2_CONCURRENCY_LIMIT`).
     pub argon2_semaphore: Arc<Semaphore>,
@@ -67,6 +67,7 @@ impl AppState {
 
     pub fn new(db: impl Into<Database>, config: Config) -> Self {
         Self {
+            snapshot_memory_budget: Arc::new(MemoryBudget::new(config.snapshot_memory_budget_mb)),
             db: db.into(),
             config: Arc::new(config),
             rate_limiter: Arc::new(RateLimiter::new()),
@@ -80,9 +81,6 @@ impl AppState {
             )),
             restore_point_upload_gate: Arc::new(UploadGate::new(
                 crate::restore_points::routes::MAX_CONCURRENT_UPLOADS,
-            )),
-            snapshot_semaphore: Arc::new(Semaphore::new(
-                crate::sync::routes::SNAPSHOT_CONCURRENCY_LIMIT,
             )),
             argon2_semaphore: Arc::new(Semaphore::new(crate::crypto::ARGON2_CONCURRENCY_LIMIT)),
         }

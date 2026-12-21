@@ -40,6 +40,7 @@ fn test_config() -> Config {
         websocket_ping_interval_secs: 30,
         max_devices_per_account: 25,
         max_account_storage_bytes: 2 * 1024 * 1024 * 1024,
+        snapshot_memory_budget_mb: 1024,
         request_timeout_secs: 30,
         websocket_send_timeout_secs: 10,
         upload_semaphore_acquire_timeout_secs: 20,

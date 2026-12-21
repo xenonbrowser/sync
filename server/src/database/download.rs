@@ -1,5 +1,5 @@
 use super::{
-    snapshot::{compute_objects, history_retention_cutoff, load_active_tombstones},
+    snapshot::{compute_objects, history_retention_cutoff, load_active_tombstones, reserve_build},
     Database,
 };
 use crate::{
@@ -7,7 +7,7 @@ use crate::{
     error::{AppError, AppResult},
     sync::{
         model::{DownloadResponse, OperationOut, SnapshotResponse, SnapshotTombstone},
-        snapshot::filter_tombstoned,
+        snapshot::{filter_tombstoned, MemoryBudget},
     },
 };
 use uuid::Uuid;
@@ -204,9 +204,14 @@ impl Database {
         })
     }
 
-    pub(crate) async fn snapshot(&self, user_id: Uuid) -> AppResult<SnapshotResponse> {
+    pub(crate) async fn snapshot(
+        &self,
+        user_id: Uuid,
+        budget: &MemoryBudget,
+    ) -> AppResult<SnapshotResponse> {
         // Read settings before opening the transaction, to keep it short.
         let history_cutoff = history_retention_cutoff(&self.pool, user_id).await?;
+        let reserved = reserve_build(&self.pool, budget, user_id).await?;
 
         // Objects and tombstones are read in one REPEATABLE READ transaction so
         // they match (docs/protocol.md §10.3). Committed right after to keep it short.
@@ -214,8 +219,15 @@ impl Database {
             .pool
             .begin_with(dialect!(super::sync::SNAPSHOT_TX_ISOLATION, "BEGIN"))
             .await?;
-        let (snapshot_cursor, objects_map) =
-            compute_objects(&mut tx, &self.files, user_id, None, history_cutoff).await?;
+        let (snapshot_cursor, objects_map) = compute_objects(
+            &mut tx,
+            &self.files,
+            &reserved,
+            user_id,
+            None,
+            history_cutoff,
+        )
+        .await?;
         let tombstones = load_active_tombstones(&mut *tx, user_id, None).await?;
         let cursor_generation = dialect!(
             None,

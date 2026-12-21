@@ -69,6 +69,10 @@ pub struct Config {
     /// §10.2). Tracked in `sync_stats.storage_bytes`; checked before an
     /// upload is accepted.
     pub max_account_storage_bytes: i64,
+    /// MiB of memory the snapshot and compaction builds share. Each build
+    /// loads a whole account and reserves its `storage_bytes` first (see
+    /// `sync::snapshot::MemoryBudget`).
+    pub snapshot_memory_budget_mb: u32,
     /// Max time a single HTTP request may run (see `lib.rs::app`).
     pub request_timeout_secs: u64,
     /// Max time for one websocket send. A client that stops reading could
@@ -632,6 +636,9 @@ impl Config {
             parse_positive_i64,
         )?;
 
+        let snapshot_memory_budget_mb =
+            env_parse("SNAPSHOT_MEMORY_BUDGET_MB", 1024, parse_positive_u32)?;
+
         // Timeouts must also be positive; zero would fail everything at once.
         let request_timeout_secs =
             env_parse("REQUEST_TIMEOUT_SECS", 30, parse_positive_interval_secs)?;
@@ -715,6 +722,7 @@ impl Config {
             websocket_ping_interval_secs,
             max_devices_per_account,
             max_account_storage_bytes,
+            snapshot_memory_budget_mb,
             request_timeout_secs,
             websocket_send_timeout_secs,
             upload_semaphore_acquire_timeout_secs,
