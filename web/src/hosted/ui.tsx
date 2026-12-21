@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { AppWindow, Eraser, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import { PageHeader } from "@/components/PageHeader";
 import { Alert } from "@/components/ui/alert";
 import { Button, IconActionButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,7 +33,7 @@ export function Section({
     <h2 className={`m-0 text-base font-semibold ${danger ? "text-xn-danger" : "text-xn-text"}`}>{title}</h2>
   );
   return (
-    <section data-xn-section="">
+    <section data-xn-section="" className="max-w-3xl">
       {actions ? (
         <div data-xn-section-header="">
           {heading}
@@ -75,7 +76,7 @@ export function Row({
       <div data-xn-row-main="">
         <div data-xn-row-title="" className="flex flex-wrap items-center gap-2">
           {title}
-          {status && <span>{status}</span>}
+          {status && <span className="font-normal text-xn-text-secondary">{status}</span>}
         </div>
         {meta && <div data-xn-row-meta="">{meta}</div>}
       </div>
@@ -84,9 +85,9 @@ export function Row({
   );
 }
 
-/** Renders the account inventory, or the honest state of fetching it: loading,
- * unavailable, or stale with the time of the last confirmed reply. */
-export function InventoryView({ children }: { children: (inventory: Inventory) => ReactNode }) {
+/** Renders the page header with a refresh action and the account inventory,
+ * showing loading, unavailable, or stale state honestly. */
+export function InventoryView({ title, children }: { title: string; children: (inventory: Inventory) => ReactNode }) {
   const { t } = useTranslation();
   const query = useInventory();
   const refresh = (
@@ -94,6 +95,7 @@ export function InventoryView({ children }: { children: (inventory: Inventory) =
       label={t("hosted.state.refresh")}
       tone="ghost"
       size="icon-sm"
+      tooltipAlign="end"
       disabled={query.isFetching}
       aria-busy={query.isFetching || undefined}
       onClick={() => void query.refetch()}
@@ -101,36 +103,39 @@ export function InventoryView({ children }: { children: (inventory: Inventory) =
       <RefreshCw aria-hidden="true" className={query.isFetching ? "animate-spin" : undefined} />
     </IconActionButton>
   );
+  const header = (
+    <section data-xn-section="" className="max-w-3xl">
+      <PageHeader title={title} actions={refresh} />
+    </section>
+  );
   if (!query.data) {
     if (query.error)
       return (
-        <Alert role="alert" tone="error" className="max-w-3xl">
-          <span className="flex flex-wrap items-center gap-2">
+        <div>
+          {header}
+          <Alert role="alert" tone="error" className="max-w-3xl">
             {t("hosted.state.unavailable", { reason: errorText(query.error) })}
-            {refresh}
-          </span>
-        </Alert>
+          </Alert>
+        </div>
       );
-    return <LoadingSkeleton label={t("common.loading")} rows={3} className="max-w-3xl" />;
+    return (
+      <div>
+        {header}
+        <LoadingSkeleton label={t("common.loading")} rows={3} className="max-w-3xl" />
+      </div>
+    );
   }
   const updated = formatDateTime(new Date(query.dataUpdatedAt));
   return (
-    <>
-      {query.error ? (
+    <div>
+      {header}
+      {query.error && (
         <Alert as="output" tone="warning" className="max-w-3xl">
-          <span className="flex flex-wrap items-center gap-2">
-            {t("hosted.state.stale", { time: updated, reason: errorText(query.error) })}
-            {refresh}
-          </span>
+          {t("hosted.state.stale", { time: updated, reason: errorText(query.error) })}
         </Alert>
-      ) : (
-        <p className="m-0 flex items-center gap-2 text-xs text-xn-text-muted">
-          {t("hosted.state.updated", { time: updated })}
-          {refresh}
-        </p>
       )}
       {children(query.data)}
-    </>
+    </div>
   );
 }
 
@@ -167,11 +172,15 @@ export function EmailCodeForm({
   requestLabel,
   request,
   verify,
+  className = "max-w-sm",
+  fullWidth = false,
 }: {
   idPrefix: string;
   requestLabel: string;
   request: (email: string) => Promise<string>;
   verify: (challenge: string, code: string) => Promise<void>;
+  className?: string;
+  fullWidth?: boolean;
 }) {
   const { t } = useTranslation();
   const [email, setEmail] = useState("");
@@ -195,7 +204,7 @@ export function EmailCodeForm({
   return (
     <form
       data-xn-form=""
-      className="max-w-sm"
+      className={className}
       onSubmit={(e) => {
         e.preventDefault();
         void run(async () => {
@@ -245,8 +254,14 @@ export function EmailCodeForm({
           {error}
         </Alert>
       )}
-      <div data-xn-form-actions="">
-        <Button type="submit" variant="primary" disabled={busy} aria-busy={busy || undefined}>
+      <div data-xn-form-actions={fullWidth ? undefined : ""} className={fullWidth ? "flex flex-col gap-2" : undefined}>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={busy}
+          aria-busy={busy || undefined}
+          className={fullWidth ? "w-full" : undefined}
+        >
           {challenge ? t("hosted.email.verify") : requestLabel}
         </Button>
         {challenge && (
@@ -254,6 +269,7 @@ export function EmailCodeForm({
             type="button"
             variant="ghost"
             disabled={busy}
+            className={fullWidth ? "w-full" : undefined}
             onClick={() => {
               setChallenge(null);
               setCode("");

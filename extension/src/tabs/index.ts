@@ -199,12 +199,18 @@ export function setTabGroupsCaptureEnabled(enabled: boolean): void {
   tabGroupsCaptureEnabled = enabled;
 }
 
-async function readCaptureToggles(): Promise<{ tabsOn: boolean; groupsOn: boolean }> {
+export async function readCaptureToggles(
+  fallback = true,
+): Promise<{ bookmarksOn: boolean; tabsOn: boolean; groupsOn: boolean }> {
   try {
     const settings = await fetchSettings();
-    return { tabsOn: settings.syncTabs !== false, groupsOn: settings.syncTabGroups !== false };
+    return {
+      bookmarksOn: settings.syncBookmarks !== false,
+      tabsOn: settings.syncTabs !== false,
+      groupsOn: settings.syncTabGroups !== false,
+    };
   } catch {
-    return { tabsOn: true, groupsOn: true };
+    return { bookmarksOn: fallback, tabsOn: fallback, groupsOn: fallback };
   }
 }
 

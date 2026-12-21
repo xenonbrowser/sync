@@ -88,11 +88,16 @@ slot, a minute or a MiB. None counts people.
 
 | Name | Kind | Unit | Meaning |
 | --- | --- | --- | --- |
-| `accounts.created` | counter | accounts | Passkey registrations that created an account. Each enrolls the account's first passkey; passkeys added later are not counted. |
+| `accounts.created` | counter | accounts | Registrations (passkey or social login) that created an account. |
 | `accounts.deleted` | counter | accounts | Account deletions whose erasure finished. |
 | `accounts.reset` | counter | accounts | Vaults started over (erased, account kept). |
 | `sessions.passkey` | counter | sessions | Management sessions opened with a passkey, registration included. |
+| `sessions.apple` | counter | sessions | Management sessions opened with Sign in with Apple. |
+| `sessions.google` | counter | sessions | Management sessions opened with Google. |
+| `sessions.github` | counter | sessions | Management sessions opened with GitHub. |
 | `sessions.email` | counter | sessions | Management sessions opened with an email code. |
+| `oauth.linked` | counter | accounts | Social sign-in providers linked onto an account. |
+| `oauth.removed` | counter | accounts | Social sign-in providers unlinked from an account. |
 | `email.linked` | counter | accounts | Addresses verified onto an account, at signup or later. |
 | `email.removed` | counter | accounts | Addresses removed from an account. |
 | `accounts.total` | gauge | accounts | Accounts, excluding those being deleted. |
@@ -162,8 +167,9 @@ clear text. Object content, titles and URLs stay encrypted.
 | `requests.limited_minutes` | counter | minutes | Rate windows that filled. Requests refused in a full window are not counted individually. |
 | `service.heartbeat_minutes` | counter | minutes | Minutes in which the scheduled account sweep ran. |
 
-`<route>` is one of `begin`, `finish`, `inventory`, `logout`, `email_begin`,
-`email_finish`, `email_remove`, `passkeys_begin`, `passkeys_remove`, `vault_initialize`, `recovery_begin`,
+`<route>` is one of `begin`, `finish`, `inventory`, `logout`, `refresh`, `email_begin`,
+`email_finish`, `email_remove`, `passkeys_begin`, `passkeys_remove`, `oauth_begin`,
+`oauth_finish`, `oauth_remove`, `vault_initialize`, `recovery_begin`,
 `recovery_finish`, `pairing_begin`, `devices_revoke`, `reset_begin`,
 `reset_finish`, `delete_begin` and `delete_finish`. `<outcome>` is the status
 class: `ok` (2xx), `denied` (401), `limited` (429), `unavailable` (503),
@@ -181,7 +187,7 @@ property means a value below 10.
 | Adoption | Accounts | `accounts.total`, `accounts.with_email`, `accounts.without_email` |
 | Adoption | Signups and deletions | `accounts.created`, `accounts.deleted`, `accounts.reset` |
 | Adoption | Connected devices | `accounts.devices.0` through `accounts.devices.9_plus`, as a stacked bar |
-| Adoption | Sign-in by method | `sessions.passkey`, `sessions.email` |
+| Adoption | Sign-in by method | `sessions.passkey`, `sessions.apple`, `sessions.google`, `sessions.github`, `sessions.email` |
 | Feature usage | Operations by collection | `operations.accepted.bookmarks`, `operations.accepted.tabs`, `operations.accepted.settings`, `operations.accepted.rules` |
 | Feature usage | Restore points | `points.published.*`, `points.restored` |
 | Feature usage | Pairing and recovery | `pairing.requested`, `pairing.collected`, `pairing.denied`, `pairing.expired`, `recovery.completed`, `recovery.refused` |

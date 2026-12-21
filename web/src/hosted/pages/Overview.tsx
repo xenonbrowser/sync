@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { Archive, ArrowRight, HardDrive, KeyRound, Laptop, Lock, Mail, RefreshCw, X } from "lucide-react";
-import { PageHeader } from "@/components/PageHeader";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { IconActionButton } from "@/components/ui/button";
@@ -25,7 +24,6 @@ function AttachEmail() {
         </IconActionButton>
       }
     >
-      <p className="m-0 max-w-3xl text-sm text-xn-text-secondary">{t("hosted.overview.addEmailMeta")}</p>
       <EmailCodeForm
         idPrefix="attach"
         requestLabel={t("hosted.email.send")}
@@ -53,13 +51,12 @@ function Status({ inventory }: { inventory: Inventory }) {
           icon={RefreshCw}
           title={t("hosted.overview.sync")}
           status={<Badge tone="neutral">{t("hosted.overview.syncUnknown")}</Badge>}
-          meta={t("hosted.overview.syncMeta")}
         />
         <Row
           icon={Lock}
           title={t("hosted.overview.encryption")}
           status={<Badge tone={VAULT_TONE[vault]}>{t(`hosted.vault.${vault}`)}</Badge>}
-          meta={t(`hosted.vault.${vault}Meta`)}
+          meta={vault === "ready" ? undefined : t(`hosted.vault.${vault}Meta`)}
           actions={
             (vault === "empty" || vault === "rotate") && (
               <HandoffButton action="setup" label={t("hosted.handoff.setup")} />
@@ -70,7 +67,13 @@ function Status({ inventory }: { inventory: Inventory }) {
           icon={KeyRound}
           title={t("hosted.overview.kit")}
           status={<Badge tone={KIT_TONE[kit]}>{t(`hosted.kit.${kit}`)}</Badge>}
-          meta={t(lastDeviceLost ? "hosted.kit.recoverMeta" : `hosted.kit.${kit}Meta`)}
+          meta={
+            lastDeviceLost
+              ? t("hosted.kit.recoverMeta")
+              : kit === "unconfirmed"
+                ? t("hosted.kit.unconfirmedMeta")
+                : undefined
+          }
           actions={
             lastDeviceLost ? (
               <HandoffButton action="recover" label={t("hosted.handoff.recover")} />
@@ -86,7 +89,6 @@ function Status({ inventory }: { inventory: Inventory }) {
             n: formatNumber(inventory.devices),
             limit: formatNumber(inventory.deviceLimit),
           })}
-          meta={t("hosted.overview.devicesMeta")}
           actions={
             <LinkIconButton to="/devices" label={t("hosted.overview.openDevices")}>
               <ArrowRight aria-hidden="true" className="rtl:rotate-180" />
@@ -97,7 +99,6 @@ function Status({ inventory }: { inventory: Inventory }) {
           icon={HardDrive}
           title={t("hosted.overview.storage")}
           status={t("hosted.overview.left", { size: formatBytes(inventory.remainingBytes) })}
-          meta={t("hosted.overview.storageMeta")}
         />
         <Row
           icon={Archive}
@@ -118,7 +119,6 @@ function Status({ inventory }: { inventory: Inventory }) {
               {t(inventory.email ? "hosted.email.attached" : "hosted.email.none")}
             </Badge>
           }
-          meta={t("hosted.recovery.emailShort")}
           actions={
             <LinkIconButton to="/security" label={t("hosted.overview.openSecurity")}>
               <ArrowRight aria-hidden="true" className="rtl:rotate-180" />
@@ -134,20 +134,15 @@ export default function Overview() {
   const { t } = useTranslation();
   const { emailPending } = useHostedSession();
   return (
-    <div>
-      <section data-xn-section="">
-        <PageHeader title={t("hosted.nav.overview")} />
-      </section>
-      <InventoryView>
-        {(inventory) => (
-          <>
-            {emailPending && !inventory.email && <AttachEmail />}
-            <Section title={t("hosted.overview.statusHeading")}>
-              <Status inventory={inventory} />
-            </Section>
-          </>
-        )}
-      </InventoryView>
-    </div>
+    <InventoryView title={t("hosted.nav.overview")}>
+      {(inventory) => (
+        <>
+          {emailPending && !inventory.email && <AttachEmail />}
+          <section data-xn-section="">
+            <Status inventory={inventory} />
+          </section>
+        </>
+      )}
+    </InventoryView>
   );
 }

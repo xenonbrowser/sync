@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { Archive, CalendarClock, HardDrive, ServerCog } from "lucide-react";
-import { PageHeader } from "@/components/PageHeader";
 import { formatNumber } from "@/i18n/format";
 import { formatBytes } from "@/util/format-bytes";
 import { HandoffButton, InventoryView, Row, Rows, Section } from "../ui";
@@ -9,47 +8,38 @@ import { HandoffButton, InventoryView, Row, Rows, Section } from "../ui";
 export default function Backups() {
   const { t } = useTranslation();
   return (
-    <div>
-      <section data-xn-section="">
-        <PageHeader title={t("hosted.nav.backups")} description={t("hosted.backups.intro")} />
-      </section>
-      <InventoryView>
-        {(inventory) => (
-          <>
-            <Section
-              title={t("hosted.backups.points")}
-              actions={<HandoffButton action="restore" label={t("hosted.handoff.restore")} />}
-            >
-              <Rows label={t("hosted.backups.points")}>
-                <Row
-                  icon={Archive}
-                  title={t("hosted.overview.pointsCount", { n: formatNumber(inventory.restorePoints) })}
-                  meta={t("hosted.backups.pointsMeta")}
-                />
-                <Row
-                  icon={HardDrive}
-                  title={t("hosted.overview.left", { size: formatBytes(inventory.remainingPointBytes) })}
-                  meta={t("hosted.backups.budgetMeta")}
-                />
-                <Row
-                  icon={CalendarClock}
-                  title={t("hosted.backups.retention")}
-                  meta={t("hosted.backups.retentionMeta")}
-                />
-              </Rows>
-            </Section>
-            <Section title={t("hosted.backups.operator")}>
-              <Rows label={t("hosted.backups.operator")}>
-                <Row
-                  icon={ServerCog}
-                  title={t("hosted.backups.operatorTitle")}
-                  meta={t("hosted.backups.operatorMeta")}
-                />
-              </Rows>
-            </Section>
-          </>
-        )}
-      </InventoryView>
-    </div>
+    <InventoryView title={t("hosted.nav.backups")}>
+      {(inventory) => (
+        <>
+          <Section
+            title={t("hosted.backups.points")}
+            actions={<HandoffButton action="restore" label={t("hosted.handoff.restore")} />}
+          >
+            <Rows label={t("hosted.backups.points")}>
+              <Row icon={Archive} title={t("hosted.backups.points")} status={formatNumber(inventory.restorePoints)} />
+              <Row
+                icon={HardDrive}
+                title={t("hosted.backups.storage")}
+                status={t("hosted.overview.left", { size: formatBytes(inventory.remainingPointBytes) })}
+              />
+              <Row
+                icon={CalendarClock}
+                title={t("hosted.backups.retention")}
+                status={t("hosted.backups.retentionValue")}
+              />
+            </Rows>
+          </Section>
+          <Section title={t("hosted.backups.operator")}>
+            <Rows label={t("hosted.backups.operator")}>
+              <Row
+                icon={ServerCog}
+                title={t("hosted.backups.operatorTitle")}
+                status={t("hosted.backups.operatorValue")}
+              />
+            </Rows>
+          </Section>
+        </>
+      )}
+    </InventoryView>
   );
 }

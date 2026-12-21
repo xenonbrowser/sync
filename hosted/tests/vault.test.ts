@@ -11,7 +11,6 @@ import {
 import { beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import { backend, ok, post, rp, signup, stored, trace, type Backend } from "./backend";
-import { sessionDigest } from "../convex/policy";
 import { pairingTraces, record } from "./conformance";
 
 // Synthetic installed clients. Every key, phrase, code and wrap below exists
@@ -207,6 +206,7 @@ test.each(["qr", "manual"])(
       remainingPointBytes: expect.any(Number),
       email: false,
       passkeys: [{ id: expect.any(String), createdAt: expect.any(Number) }],
+      providers: [],
     });
   },
 );
@@ -372,17 +372,11 @@ test("revocation ends a device's access and holds new writes until a fresh root"
   const d = await fixture.join();
   const listener = (await t.mutation(api.live.open, b.proof))!;
   // An email-code session cannot remove a device.
-  const emailToken = secret();
-  await t.run(async ({ db }) => {
-    await db.insert("sessions", {
-      accountId,
-      digest: await sessionDigest(accountId, emailToken),
-      scope: "manage",
-      method: "email",
-      expiresAt: Date.now() + 60_000,
-    });
-  });
-  expect((await post(t, "devices/revoke", { accountId, deviceId: c.proof.deviceId }, emailToken)).status).toBe(401);
+  const emailSession = await t.mutation(internal.auth.openEmailSession, { accountId });
+  if (typeof emailSession === "string") throw Error("Expected email session");
+  expect((await post(t, "devices/revoke", { accountId, deviceId: c.proof.deviceId }, emailSession.token)).status).toBe(
+    401,
+  );
   expect(await ok(post(t, "devices/revoke", { accountId, deviceId: c.proof.deviceId }, session))).toEqual({});
   expect(await t.mutation(api.vault.revoke, { ...a.proof, target: b.proof.deviceId })).toBe(true);
   expect(await t.query(api.live.watch, { ...b.proof, listener })).toBeNull();

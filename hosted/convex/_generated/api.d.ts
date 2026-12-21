@@ -11,6 +11,7 @@
 import type * as access from "../access.js";
 import type * as accounts from "../accounts.js";
 import type * as archive from "../archive.js";
+import type * as auth from "../auth.js";
 import type * as crons from "../crons.js";
 import type * as email from "../email.js";
 import type * as http from "../http.js";
@@ -28,11 +29,17 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type { ComponentApi as AuthComponentApi } from "@convex-dev/auth/_generated/component.js";
+import type { ComponentApi as AuthAppleComponentApi } from "@convex-dev/auth/components/apple/_generated/component.js";
+import type { ComponentApi as AuthGithubComponentApi } from "@convex-dev/auth/components/github/_generated/component.js";
+import type { ComponentApi as AuthGoogleComponentApi } from "@convex-dev/auth/components/google/_generated/component.js";
+import type { ComponentApi as AuthPasskeyComponentApi } from "@convex-dev/auth/components/passkey/_generated/component.js";
 
 declare const fullApi: ApiFromModules<{
   access: typeof access;
   accounts: typeof accounts;
   archive: typeof archive;
+  auth: typeof auth;
   crons: typeof crons;
   email: typeof email;
   http: typeof http;
@@ -72,4 +79,10 @@ export declare const internal: FilterApi<
   FunctionReference<any, "internal">
 >;
 
-export declare const components: {};
+export declare const components: {
+  auth: AuthComponentApi<"auth">;
+  authPasskey: AuthPasskeyComponentApi<"authPasskey">;
+  authApple: AuthAppleComponentApi<"authApple">;
+  authGoogle: AuthGoogleComponentApi<"authGoogle">;
+  authGithub: AuthGithubComponentApi<"authGithub">;
+};

@@ -47,6 +47,10 @@ export interface PendingOperationRecord {
 export interface DeviceRecord {
   id: "self";
   serverUrl: string;
+  // Which account backend this device is enrolled with. Self-hosted installs
+  // leave this unset (or "custom"); hosted enrollment (XSYNC-1) sets "hosted".
+  // Only a hosted-enrolled device answers the hosted account portal bridge.
+  profile?: "hosted" | "custom";
   deviceId: string;
   userId: string;
   email: string;

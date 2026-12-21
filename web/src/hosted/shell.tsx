@@ -1,4 +1,4 @@
-import { Archive, Eye, Laptop, LayoutDashboard, ShieldCheck } from "lucide-react";
+import { Archive, Eye, FolderLock, Laptop, LayoutDashboard, ShieldCheck } from "lucide-react";
 import type { ShellConfig } from "@/components/shell";
 import { useHostedSession } from "./session";
 
@@ -17,6 +17,7 @@ export const hostedShell: ShellConfig = {
       label: "hosted.nav.group",
       items: [
         { to: "/", key: "hosted.nav.overview", exact: true, icon: LayoutDashboard },
+        { to: "/vault", key: "hosted.nav.vault", icon: FolderLock },
         { to: "/devices", key: "hosted.nav.devices", icon: Laptop },
         { to: "/security", key: "hosted.nav.security", icon: ShieldCheck },
         { to: "/backups", key: "hosted.nav.backups", icon: Archive },

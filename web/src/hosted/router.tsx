@@ -9,6 +9,7 @@ import Overview from "./pages/Overview";
 import Privacy from "./pages/Privacy";
 import Security from "./pages/Security";
 import SignIn from "./pages/SignIn";
+import HostedVault from "./pages/Vault";
 import { useHostedSession } from "./session";
 
 const rootRoute = createRootRoute({
@@ -48,6 +49,7 @@ const routeTree = rootRoute.addChildren([
   signInRoute,
   accountRoute.addChildren([
     page("/", Overview),
+    page("/vault", HostedVault),
     page("/devices", Devices),
     page("/security", Security),
     page("/backups", Backups),

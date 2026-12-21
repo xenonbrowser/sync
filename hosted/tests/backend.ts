@@ -1,5 +1,10 @@
-import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify } from "node:crypto";
 import { isoCBOR } from "@simplewebauthn/server/helpers";
+import { registerCore } from "@convex-dev/auth/test";
+import { registerPasskey } from "@convex-dev/auth/components/passkey/test";
+import { registerAppleOauth } from "@convex-dev/auth/components/apple/test";
+import { registerGoogleOauth } from "@convex-dev/auth/components/google/test";
+import { registerGithubOauth } from "@convex-dev/auth/components/github/test";
 import vectors from "../../web/src/vault/fixtures/protocol-v1.json";
 import { convexTest } from "convex-test";
 import { beforeEach, afterEach, expect, vi } from "vitest";
@@ -7,13 +12,23 @@ import { api, internal } from "../convex/_generated/api";
 import schema from "../convex/schema";
 import fixture from "./relying-party.json";
 
-export const backend = () => convexTest(schema, import.meta.glob("../convex/**/*.ts", { exhaustive: true }));
+export function backend() {
+  const t = convexTest(schema, import.meta.glob("../convex/**/*.ts", { exhaustive: true }));
+  registerCore(t, "auth");
+  registerPasskey(t, "authPasskey");
+  registerAppleOauth(t, "authApple");
+  registerGoogleOauth(t, "authGoogle");
+  registerGithubOauth(t, "authGithub");
+  return t;
+}
 export type Backend = ReturnType<typeof backend>;
 
 beforeEach(() => {
   for (const name of Object.keys(process.env)) {
-    if (name.startsWith("XENON_")) vi.stubEnv(name, undefined);
+    if (name.startsWith("XENON_") || name.startsWith("AUTH_")) vi.stubEnv(name, undefined);
   }
+  vi.stubEnv("CONVEX_CLOUD_URL", "https://xenon-test.convex.cloud");
+  vi.stubEnv("CONVEX_SITE_URL", "https://xenon-test.convex.site");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -52,8 +67,51 @@ export const rp = new URL(origin).hostname;
 export const hash = (data: string | Buffer) => createHash("sha256").update(data).digest();
 export const encode = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
 
-export function post(t: Backend, path: string, body: unknown, token?: string, headers: Record<string, string> = {}) {
-  return t.fetch("/api/xenon/v1/accounts/" + path, {
+// Mirrors Convex Cloud's auth.config.ts verification: cryptographically verifies
+// the Bearer ES256 JWT against the test deployment's JWKS before attaching the
+// verified session subject to ctx.auth.getUserIdentity(). Forged, expired, or
+// wrong-audience tokens receive no identity and are rejected by the HTTP action.
+async function verifyAccessToken(t: Backend, token: string): Promise<string | null> {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8")) as { alg?: string; kid?: string };
+  const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as {
+    sub?: unknown;
+    aud?: unknown;
+    exp?: unknown;
+  };
+  if (header.alg !== "ES256" || typeof payload.sub !== "string" || payload.aud !== "convex-auth") return null;
+  if (typeof payload.exp === "number" && payload.exp * 1000 <= Date.now()) return null;
+  const { keys } = await t.jwks();
+  const jwk = keys.find((k) => !header.kid || k.kid === header.kid);
+  if (!jwk) return null;
+  const key = createPublicKey({ key: jwk as JsonWebKey, format: "jwk" });
+  const okSig = verify(
+    "sha256",
+    Buffer.from(`${parts[0]}.${parts[1]}`, "utf8"),
+    { key, dsaEncoding: "ieee-p1363" },
+    Buffer.from(parts[2], "base64url"),
+  );
+  return okSig ? payload.sub : null;
+}
+
+export async function post(
+  t: Backend,
+  path: string,
+  body: unknown,
+  token?: string,
+  headers: Record<string, string> = {},
+) {
+  let target = t;
+  if (token) {
+    try {
+      const sub = await verifyAccessToken(t, token);
+      if (sub) target = t.withIdentity({ subject: sub }) as Backend;
+    } catch {
+      // Invalid or expired JWT: leave caller unauthenticated so the endpoint returns 401.
+    }
+  }
+  return target.fetch("/api/xenon/v1/accounts/" + path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -115,9 +173,11 @@ export async function signup(t: Backend, respond = passkey()) {
   const session = await ok(post(t, "finish", respond(start.challenge)));
   return {
     respond,
+    userHandle: start.user.id as string,
     expiresAt: session.expiresAt as number,
     accountId: session.accountId as string,
     token: session.token as string,
+    refreshToken: session.refreshToken as string,
   };
 }
 

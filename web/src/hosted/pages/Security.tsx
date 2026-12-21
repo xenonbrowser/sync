@@ -1,24 +1,40 @@
-import { useState } from "react";
+import { useState, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
-import { Clock, KeyRound, Mail, MailX, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { Clock, KeyRound, Link2, Mail, MailX, Plus, ShieldAlert, Trash2, Unlink } from "lucide-react";
 import { toast } from "sonner";
 import ConfirmDialog from "@/components/ConfirmDialog";
-import { PageHeader } from "@/components/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { IconActionButton } from "@/components/ui/button";
 import { errorText } from "@/i18n/errors";
 import { formatDate, formatDateTime, formatNumber } from "@/i18n/format";
-import type { Inventory } from "../api";
+import { OAUTH_PROVIDERS, type Inventory, type OAuthProvider } from "../api";
+import { ProviderIcon } from "../ProviderIcon";
 import { useHostedSession } from "../session";
 import { EmailCodeForm, EraseRow, HandoffButton, InventoryView, Row, Rows, Section } from "../ui";
 
-type Pending = { kind: "passkey"; id: string; alias: string } | { kind: "email" };
+type Pending =
+  | { kind: "passkey"; id: string; alias: string }
+  | { kind: "provider"; provider: OAuthProvider; name: string }
+  | { kind: "email" };
 
-function Passkeys({ inventory, onRemove }: { inventory: Inventory; onRemove: (target: Pending) => void }) {
+const PROVIDER_ICONS: Record<OAuthProvider, ComponentType<{ className?: string }>> = {
+  apple: ({ className }) => <ProviderIcon provider="apple" className={className} />,
+  google: ({ className }) => <ProviderIcon provider="google" className={className} />,
+  github: ({ className }) => <ProviderIcon provider="github" className={className} />,
+};
+
+function Passkeys({
+  inventory,
+  only,
+  onRemove,
+}: {
+  inventory: Inventory;
+  only: boolean;
+  onRemove: (target: Pending) => void;
+}) {
   const { t } = useTranslation();
   const { addPasskey } = useHostedSession();
   const [busy, setBusy] = useState(false);
-  const only = inventory.passkeys.length <= 1;
   return (
     <Section
       title={t("hosted.security.passkeys")}
@@ -41,28 +57,101 @@ function Passkeys({ inventory, onRemove }: { inventory: Inventory; onRemove: (ta
       }
     >
       <Rows label={t("hosted.security.passkeys")}>
-        {inventory.passkeys.map((passkey, index) => {
-          const alias = t("hosted.security.passkeyAlias", { number: formatNumber(index + 1) });
+        {inventory.passkeys.length === 0 ? (
+          <Row icon={KeyRound} title={t("hosted.security.noPasskeys")} />
+        ) : (
+          inventory.passkeys.map((passkey, index) => {
+            const alias = t("hosted.security.passkeyAlias", { number: formatNumber(index + 1) });
+            return (
+              <Row
+                key={passkey.id}
+                icon={KeyRound}
+                title={alias}
+                meta={
+                  only
+                    ? t("hosted.security.onlyMethod")
+                    : t("hosted.security.passkeyAddedOn", { date: formatDate(new Date(passkey.createdAt)) })
+                }
+                actions={
+                  !only && (
+                    <IconActionButton
+                      label={t("hosted.security.removePasskey", { alias })}
+                      tone="danger"
+                      size="icon-sm"
+                      tooltipAlign="end"
+                      onClick={() => onRemove({ kind: "passkey", id: passkey.id, alias })}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </IconActionButton>
+                  )
+                }
+              />
+            );
+          })
+        )}
+      </Rows>
+    </Section>
+  );
+}
+
+function ConnectedAccounts({
+  inventory,
+  only,
+  onRemove,
+}: {
+  inventory: Inventory;
+  only: boolean;
+  onRemove: (target: Pending) => void;
+}) {
+  const { t } = useTranslation();
+  const { linkProvider } = useHostedSession();
+  const [busyProvider, setBusyProvider] = useState<OAuthProvider | null>(null);
+  return (
+    <Section title={t("hosted.security.social")}>
+      <Rows label={t("hosted.security.social")}>
+        {OAUTH_PROVIDERS.map((provider) => {
+          const linked = inventory.providers.includes(provider);
+          const name = t(`hosted.providers.${provider}`);
           return (
             <Row
-              key={passkey.id}
-              icon={KeyRound}
-              title={alias}
-              meta={
-                only
-                  ? t("hosted.security.onlyPasskey")
-                  : t("hosted.security.passkeyAddedOn", { date: formatDate(new Date(passkey.createdAt)) })
+              key={provider}
+              icon={PROVIDER_ICONS[provider]}
+              title={name}
+              status={
+                <Badge tone={linked ? "success" : "neutral"}>
+                  {t(linked ? "hosted.security.connected" : "hosted.security.notConnected")}
+                </Badge>
               }
+              meta={linked && only ? t("hosted.security.onlyMethod") : undefined}
               actions={
-                !only && (
+                linked ? (
+                  !only && (
+                    <IconActionButton
+                      label={t("hosted.security.disconnectProvider", { provider: name })}
+                      tone="danger"
+                      size="icon-sm"
+                      tooltipAlign="end"
+                      onClick={() => onRemove({ kind: "provider", provider, name })}
+                    >
+                      <Unlink aria-hidden="true" />
+                    </IconActionButton>
+                  )
+                ) : (
                   <IconActionButton
-                    label={t("hosted.security.removePasskey", { alias })}
-                    tone="danger"
+                    label={t("hosted.security.connectProvider", { provider: name })}
                     size="icon-sm"
                     tooltipAlign="end"
-                    onClick={() => onRemove({ kind: "passkey", id: passkey.id, alias })}
+                    disabled={busyProvider !== null}
+                    aria-busy={busyProvider === provider || undefined}
+                    onClick={() => {
+                      setBusyProvider(provider);
+                      void linkProvider(provider)
+                        .then(() => toast.success(t("hosted.security.providerConnected", { provider: name })))
+                        .catch((err: unknown) => toast.error(errorText(err)))
+                        .finally(() => setBusyProvider(null));
+                    }}
                   >
-                    <Trash2 aria-hidden="true" />
+                    <Link2 aria-hidden="true" />
                   </IconActionButton>
                 )
               }
@@ -89,7 +178,6 @@ function Email({ inventory, onRemove }: { inventory: Inventory; onRemove: (targe
               {t(inventory.email ? "hosted.email.attached" : "hosted.email.none")}
             </Badge>
           }
-          meta={t("hosted.security.emailMeta")}
           actions={
             <>
               <IconActionButton
@@ -134,7 +222,7 @@ function Email({ inventory, onRemove }: { inventory: Inventory; onRemove: (targe
 
 export default function Security() {
   const { t } = useTranslation();
-  const { session, sensitive } = useHostedSession();
+  const { session, sensitive, unlinkProvider } = useHostedSession();
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -142,9 +230,16 @@ export default function Security() {
     if (!pending) return;
     setBusy(true);
     try {
-      if (pending.kind === "passkey") await sensitive("passkeys/remove", { passkeyId: pending.id });
-      else await sensitive("email/remove");
-      toast.success(t(pending.kind === "passkey" ? "hosted.security.passkeyRemoved" : "hosted.security.emailRemoved"));
+      if (pending.kind === "passkey") {
+        await sensitive("passkeys/remove", { passkeyId: pending.id });
+        toast.success(t("hosted.security.passkeyRemoved"));
+      } else if (pending.kind === "provider") {
+        await unlinkProvider(pending.provider);
+        toast.success(t("hosted.security.providerDisconnected", { provider: pending.name }));
+      } else {
+        await sensitive("email/remove");
+        toast.success(t("hosted.security.emailRemoved"));
+      }
       setPending(null);
     } catch (err) {
       toast.error(errorText(err));
@@ -153,61 +248,67 @@ export default function Security() {
     }
   }
 
+  const dialogTitle =
+    pending?.kind === "passkey"
+      ? t("hosted.security.removePasskeyTitle", { alias: pending.alias })
+      : pending?.kind === "provider"
+        ? t("hosted.security.disconnectProviderTitle", { provider: pending.name })
+        : t("hosted.security.removeEmailTitle");
+  const dialogMessage =
+    pending?.kind === "passkey"
+      ? t("hosted.security.removePasskeyMessage")
+      : pending?.kind === "provider"
+        ? t("hosted.security.disconnectProviderMessage", { provider: pending.name })
+        : t("hosted.security.removeEmailMessage");
+
   return (
-    <div>
-      <section data-xn-section="">
-        <PageHeader title={t("hosted.nav.security")} description={t("hosted.security.intro")} />
-      </section>
-      <InventoryView>
-        {(inventory) => (
-          <>
-            <Passkeys inventory={inventory} onRemove={setPending} />
-            <Email inventory={inventory} onRemove={setPending} />
-            <Section title={t("hosted.security.session")}>
-              <Rows label={t("hosted.security.session")}>
-                <Row
-                  icon={Clock}
-                  title={t(`hosted.security.sessionMethod.${session?.method ?? "passkey"}`)}
-                  meta={t("hosted.security.sessionEnds", {
-                    time: session ? formatDateTime(new Date(session.expiresAt)) : "",
-                  })}
-                />
-              </Rows>
-            </Section>
-            <Section title={t("hosted.recovery.heading")}>
-              <Rows label={t("hosted.recovery.heading")}>
-                <Row
-                  icon={ShieldAlert}
-                  title={t("hosted.recovery.kit")}
-                  meta={t("hosted.recovery.kitMeta")}
-                  actions={<HandoffButton action="recover" label={t("hosted.handoff.recover")} />}
-                />
-                <Row icon={Mail} title={t("hosted.recovery.emailHeading")} meta={t("hosted.recovery.emailExplained")} />
-              </Rows>
-            </Section>
-            <Section title={t("hosted.erase.heading")} danger>
-              <Rows label={t("hosted.erase.heading")}>
-                <EraseRow kind="reset" />
-              </Rows>
-            </Section>
-          </>
-        )}
+    <>
+      <InventoryView title={t("hosted.nav.security")}>
+        {(inventory) => {
+          const only = inventory.passkeys.length + inventory.providers.length <= 1;
+          return (
+            <>
+              <Passkeys inventory={inventory} only={only} onRemove={setPending} />
+              <ConnectedAccounts inventory={inventory} only={only} onRemove={setPending} />
+              <Email inventory={inventory} onRemove={setPending} />
+              <Section title={t("hosted.security.session")}>
+                <Rows label={t("hosted.security.session")}>
+                  <Row
+                    icon={Clock}
+                    title={t(`hosted.security.sessionMethod.${session?.method ?? "passkey"}`)}
+                    meta={t("hosted.security.sessionEnds", {
+                      time: session ? formatDateTime(new Date(session.expiresAt)) : "",
+                    })}
+                  />
+                </Rows>
+              </Section>
+              <Section title={t("hosted.recovery.heading")}>
+                <Rows label={t("hosted.recovery.heading")}>
+                  <Row
+                    icon={ShieldAlert}
+                    title={t("hosted.recovery.kit")}
+                    actions={<HandoffButton action="recover" label={t("hosted.handoff.recover")} />}
+                  />
+                </Rows>
+              </Section>
+              <Section title={t("hosted.erase.heading")} danger>
+                <Rows label={t("hosted.erase.heading")}>
+                  <EraseRow kind="reset" />
+                </Rows>
+              </Section>
+            </>
+          );
+        }}
       </InventoryView>
       <ConfirmDialog
         open={!!pending}
-        title={
-          pending?.kind === "passkey"
-            ? t("hosted.security.removePasskeyTitle", { alias: pending.alias })
-            : t("hosted.security.removeEmailTitle")
-        }
-        message={t(
-          pending?.kind === "passkey" ? "hosted.security.removePasskeyMessage" : "hosted.security.removeEmailMessage",
-        )}
+        title={dialogTitle}
+        message={dialogMessage}
         confirmLabel={t("hosted.security.removeConfirm")}
         busy={busy}
         onConfirm={() => void confirmRemoval()}
         onCancel={() => setPending(null)}
       />
-    </div>
+    </>
   );
 }

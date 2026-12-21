@@ -378,7 +378,11 @@ export default function Layout({ variant = "app", title, children }: LayoutProps
         <a data-xn-skip-link="" href="#main-content">
           {t("layout.skipToContent")}
         </a>
-        <header data-xn-header="" data-xn-container="" className="flex-wrap gap-x-3 gap-y-2">
+        <header
+          data-xn-header=""
+          data-xn-container=""
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2"
+        >
           <BrandMark to={signIn} />
           <div data-xn-actions="" className="ms-auto">
             <LanguageSelect placement="bottom" className="w-auto sm:w-40" />

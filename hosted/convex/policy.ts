@@ -3,6 +3,9 @@ import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import type { envelope } from "./schema";
 import type { DatabaseReader } from "./_generated/server";
 
+export const oauthProviders = ["apple", "google", "github"] as const;
+export type OAuthProvider = (typeof oauthProviders)[number];
+
 export const vaultPaths = [
   "vault/initialize",
   "recovery/begin",
@@ -20,18 +23,24 @@ export const routes = [
   "finish",
   "inventory",
   "logout",
+  "refresh",
   "email/begin",
   "email/finish",
   "email/remove",
   "passkeys/begin",
   "passkeys/remove",
+  "oauth/begin",
+  "oauth/finish",
+  "oauth/remove",
   ...vaultPaths,
 ];
 
 export const challengeMs = 120_000;
 export const sessionMs = 900_000;
+export const accessTokenTtlSeconds = 900;
+export const sessionMaxLifetimeSeconds = 901;
 export const sessionLimit = 8;
-// Sensitive changes need a passkey session issued within the last five minutes.
+// Sensitive changes need a strong session (passkey or OAuth) proved within the last five minutes.
 export const freshMs = 300_000;
 // Passkeys per account. Deletion removes them in one transaction.
 export const maxPasskeys = 10;
@@ -39,7 +48,10 @@ export const maxPasskeys = 10;
 export const random = () => isoBase64URL.fromBuffer(crypto.getRandomValues(new Uint8Array(32)));
 export const digest = async (text: string) =>
   isoBase64URL.fromBuffer(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
-export const sessionDigest = (accountId: string, token: string) => digest(accountId + ":" + token);
+
+export function isOAuthProvider(value: unknown): value is OAuthProvider {
+  return typeof value === "string" && (oauthProviders as readonly string[]).includes(value);
+}
 
 // Keep a cumulative public allowance separate from live account capacity.
 // Neither a fresh rate window nor toggling signup renews this allowance.
