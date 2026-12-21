@@ -1156,6 +1156,11 @@ async fn compaction_recounts_rewritten_object(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn unparsable_payloads_read_back(pool: PgPool) {
+    uploads::unparsable_payloads_read_back(&AppState::new(pool, test_config())).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn batch_upload_rejects_payload_too_large(pool: PgPool) {
     let server = server_for(pool);
     register_and_login(&server, "oversize@example.com").await;

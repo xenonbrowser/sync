@@ -636,6 +636,13 @@ async fn compaction_recounts_rewritten_object() {
 }
 
 #[tokio::test]
+async fn unparsable_payloads_read_back() {
+    let dir = Installation::new();
+    dir.init();
+    uploads::unparsable_payloads_read_back(&dir.start().await).await;
+}
+
+#[tokio::test]
 async fn independent_installations_cannot_share_backup_retention() {
     let one = Installation::new();
     let two = Installation::new();

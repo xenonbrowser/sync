@@ -907,7 +907,7 @@ async fn snapshot_route_falls_back_to_uncompressed_legacy_data(pool: PgPool) {
         object_id,
         operation_type: "create".to_string(),
         encryption_version: 0,
-        payload: json!({ "title": "Legacy bookmark", "url": "https://example.com", "parent": null, "position": "a0" }),
+        payload: serde_json::value::to_raw_value(&json!({ "title": "Legacy bookmark", "url": "https://example.com", "parent": null, "position": "a0" })).unwrap(),
         created_at: Utc::now(),
         visit_count: None,
         lamport_timestamp: 0,
@@ -973,7 +973,7 @@ async fn expired_history_visit_baked_into_base_snapshot_is_pruned(pool: PgPool) 
             object_id: old_visit_id,
             operation_type: "visit".to_string(),
             encryption_version: 0,
-            payload: json!({ "url": "https://old.example.com" }),
+            payload: serde_json::value::to_raw_value(&json!({ "url": "https://old.example.com" })).unwrap(),
             // Outside the 7-day window.
             created_at: Utc::now() - chrono::Duration::days(30),
             visit_count: None,
@@ -987,7 +987,7 @@ async fn expired_history_visit_baked_into_base_snapshot_is_pruned(pool: PgPool) 
             object_id: recent_visit_id,
             operation_type: "visit".to_string(),
             encryption_version: 0,
-            payload: json!({ "url": "https://recent.example.com" }),
+            payload: serde_json::value::to_raw_value(&json!({ "url": "https://recent.example.com" })).unwrap(),
             // Inside the window.
             created_at: Utc::now() - chrono::Duration::days(1),
             visit_count: None,
@@ -1001,7 +1001,7 @@ async fn expired_history_visit_baked_into_base_snapshot_is_pruned(pool: PgPool) 
             object_id: bookmark_id,
             operation_type: "create".to_string(),
             encryption_version: 0,
-            payload: json!({ "title": "Old bookmark", "url": "https://example.com", "parent": null, "position": "a0" }),
+            payload: serde_json::value::to_raw_value(&json!({ "title": "Old bookmark", "url": "https://example.com", "parent": null, "position": "a0" })).unwrap(),
             // Also old, but kept: retention only applies to historyVisit.
             created_at: Utc::now() - chrono::Duration::days(30),
             visit_count: None,

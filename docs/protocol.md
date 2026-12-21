@@ -967,7 +967,11 @@ updates any `last_seen_at`.
 ```
 
 Snapshot creation is atomic (a consistent point-in-time view keyed to one
-`server_cursor`, `snapshotCursor`). The server can't merge ciphertext, so for
+`server_cursor`, `snapshotCursor`). Like `/changes`, it returns each payload
+as JSON equal to the one uploaded; the server parses one only to merge the
+plaintext bookmark fields of §8.2, and when a payload of that object does
+not parse (nested too deep, or a number outside a double's range), the
+latest operation's payload applies whole. The server can't merge ciphertext, so for
 an encrypted `bookmark`, `bookmarkFolder`, `tab`, `window` or `tabGroup` the
 object's own fields are those of its latest operation, which after a partial
 `update`, `move` or `activate` holds only some fields. Such an object also

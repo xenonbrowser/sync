@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-
+use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use crate::error::AppResult;
@@ -23,7 +23,8 @@ pub(crate) struct SnapshotSourceRow {
     pub(crate) object_id: Uuid,
     pub(crate) operation_type: String,
     pub(crate) encryption_version: i32,
-    pub(crate) payload: serde_json::Value,
+    #[sqlx(json)]
+    pub(crate) payload: Box<RawValue>,
     // Not in the output; used to rebuild each op's `OrderingKey` in Rust.
     pub(crate) lamport_timestamp: i64,
     pub(crate) device_id: Uuid,
@@ -73,12 +74,19 @@ fn combine_object(
         && base_plaintext
         && FIELD_MERGE_OBJECT_TYPES.contains(&object_type.as_str())
     {
-        let mut payloads: Vec<serde_json::Value> = Vec::with_capacity(new_ops_ascending.len() + 1);
-        if let Some(b) = &base {
-            payloads.push(b.payload.clone());
-        }
-        payloads.extend(new_ops_ascending.iter().map(|op| op.payload.clone()));
-        if let Some(merged) = super::conflict::merge_bookmark_fields(&payloads) {
+        // The only place the server reads inside a payload. One it cannot
+        // parse falls back to last-writer-wins below.
+        let payloads: Option<Vec<serde_json::Value>> = base
+            .iter()
+            .map(|b| &b.payload)
+            .chain(new_ops_ascending.iter().map(|op| &op.payload))
+            .map(|payload| serde_json::from_str(payload.get()).ok())
+            .collect();
+        let merged = payloads
+            .as_deref()
+            .and_then(super::conflict::merge_bookmark_fields)
+            .and_then(|merged| serde_json::value::to_raw_value(&merged).ok());
+        if let Some(merged) = merged {
             // Not subject to history retention, but still needs a
             // `created_at`; use the latest op's upload time.
             let created_at = new_ops_ascending
@@ -166,7 +174,7 @@ const MAX_LAYERS_PER_OPERATION_TYPE: usize = 8;
 struct Link {
     operation_type: String,
     encryption_version: i32,
-    payload: serde_json::Value,
+    payload: Box<RawValue>,
     created_at: DateTime<Utc>,
     visit_count: Option<i64>,
     key: OrderingKey,
@@ -477,7 +485,10 @@ mod decompress_snapshot_data_tests {
                 object_id: Uuid::new_v4(),
                 operation_type: "upsert".to_string(),
                 encryption_version: 1,
-                payload: serde_json::json!({ "index": i, "body": "hello world" }),
+                payload: serde_json::value::to_raw_value(
+                    &serde_json::json!({ "index": i, "body": "hello world" }),
+                )
+                .unwrap(),
                 created_at: Utc::now(),
                 visit_count: None,
                 lamport_timestamp: 0,
@@ -533,7 +544,10 @@ mod decompress_snapshot_data_tests {
         // Over the read cap, so the writer must refuse it.
         let oversized_len = (MAX_DECOMPRESSED_SNAPSHOT_BYTES + 1024) as usize;
         let mut objects = sample_objects(1);
-        objects[0].payload = serde_json::json!({ "body": "a".repeat(oversized_len) });
+        objects[0].payload = serde_json::value::to_raw_value(
+            &serde_json::json!({ "body": "a".repeat(oversized_len) }),
+        )
+        .unwrap();
 
         let result = compress_snapshot_data(&objects);
         assert!(
@@ -559,13 +573,20 @@ mod combine_layered_tests {
             object_id: Uuid::nil(),
             operation_type: operation_type.to_string(),
             encryption_version: i32::from(encrypted),
-            payload: json!({ "op": operation_type, "n": lamport }),
+            payload: serde_json::value::to_raw_value(
+                &json!({ "op": operation_type, "n": lamport }),
+            )
+            .unwrap(),
             lamport_timestamp: lamport,
             device_id: Uuid::nil(),
             operation_id: Uuid::from_u128(lamport as u128),
             created_at: Utc::now(),
             visit_count: None,
         }
+    }
+
+    fn parsed(payload: &RawValue) -> serde_json::Value {
+        serde_json::from_str(payload.get()).unwrap()
     }
 
     fn combine(object_type: &str, ops: Vec<SnapshotSourceRow>) -> SnapshotObject {
@@ -619,7 +640,7 @@ mod combine_layered_tests {
             ],
         );
         assert_eq!(object.operation_type, "move");
-        assert_eq!(object.payload["n"], 3);
+        assert_eq!(parsed(&object.payload)["n"], 3);
         assert_eq!(layer_ops(&object), vec![("create", 1), ("update", 2)]);
     }
 
@@ -756,7 +777,7 @@ mod combine_layered_tests {
             ],
         );
         // What a client that ignores `layers` has always seen.
-        assert_eq!(object.payload, json!({ "op": "update", "n": 2 }));
+        assert_eq!(parsed(&object.payload), json!({ "op": "update", "n": 2 }));
         assert_eq!(object.lamport_timestamp, 2);
         assert_eq!(object.operation_id, Uuid::from_u128(2));
     }
@@ -786,13 +807,69 @@ mod combine_layered_tests {
     }
 
     #[test]
+    fn a_plaintext_payload_the_merge_cannot_parse_falls_back_to_last_writer_wins() {
+        let raw = |text: &str| RawValue::from_string(text.to_string()).unwrap();
+        let mut create = row("bookmark", "create", 1, false);
+        create.payload = raw(r#"{"title":"a","url":"u","parent":null,"position":"a0"}"#);
+        let mut update = row("bookmark", "update", 2, false);
+        update.payload = raw(r#"{"title":"b","position":1e999}"#);
+        let object = combine("bookmark", vec![create, update]);
+        assert_eq!(object.operation_type, "update");
+        assert_eq!(object.payload.get(), r#"{"title":"b","position":1e999}"#);
+    }
+
+    #[test]
+    fn a_stored_snapshot_reads_back_and_is_written_with_the_same_json() {
+        // As the server wrote it before payloads stayed raw.
+        let stored = json!([{
+            "objectType": "bookmark",
+            "objectId": Uuid::from_u128(1),
+            "operationType": "move",
+            "encryptionVersion": 1,
+            "payload": { "ciphertext": "c2", "nonce": "n2", "v": 2 },
+            "createdAt": "2026-01-01T00:00:00Z",
+            "visitCount": null,
+            "lamportTimestamp": 2,
+            "deviceId": Uuid::nil(),
+            "operationId": Uuid::from_u128(2),
+            "layers": [{
+                "operationType": "create",
+                "payload": { "ciphertext": "c1", "nonce": "n1", "v": 2 },
+                "lamportTimestamp": 1,
+                "deviceId": Uuid::nil(),
+                "operationId": Uuid::from_u128(1),
+            }],
+        }]);
+        for bytes in [
+            stored.to_string().into_bytes(),
+            compress_json(stored.to_string().as_bytes()).unwrap(),
+        ] {
+            let objects = decompress_snapshot_data(&bytes).unwrap();
+            let written: serde_json::Value = serde_json::from_slice(
+                &compress_snapshot_data(&objects)
+                    .map(|gz| {
+                        use std::io::Read as _;
+                        let mut json = Vec::new();
+                        flate2::read::GzDecoder::new(gz.as_slice())
+                            .read_to_end(&mut json)
+                            .unwrap();
+                        json
+                    })
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(written, stored);
+        }
+    }
+
+    #[test]
     fn layers_are_left_out_of_the_json_when_empty_and_old_snapshots_still_parse() {
         let object = combine("historyVisit", vec![row("historyVisit", "visit", 1, true)]);
         let json = serde_json::to_value(&object).unwrap();
         assert!(json.get("layers").is_none());
 
         // A snapshot stored before `layers` existed.
-        let old: SnapshotObject = serde_json::from_value(json).unwrap();
+        let old: SnapshotObject = serde_json::from_str(&json.to_string()).unwrap();
         assert!(old.layers.is_empty());
 
         let layered = combine(
@@ -805,5 +882,99 @@ mod combine_layered_tests {
         let json = serde_json::to_value(&layered).unwrap();
         assert_eq!(json["layers"][0]["operationType"], "create");
         assert_eq!(json["layers"][0]["lamportTimestamp"], 1);
+    }
+}
+
+/// Counts the bytes each thread holds, so a test can measure what one
+/// build allocates.
+#[cfg(test)]
+mod counting_allocator {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Counting;
+
+    thread_local! {
+        static HELD: Cell<usize> = const { Cell::new(0) };
+        static PEAK: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn change(grow: usize, shrink: usize) {
+        let _ = HELD.try_with(|held| {
+            let now = (held.get() + grow).saturating_sub(shrink);
+            held.set(now);
+            let _ = PEAK.try_with(|peak| peak.set(peak.get().max(now)));
+        });
+    }
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            change(layout.size(), 0);
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            change(0, layout.size());
+            unsafe { System.dealloc(ptr, layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            change(new_size, layout.size());
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    /// The most this thread held above its current holding while `work` ran.
+    pub(crate) fn peak_during<T>(work: impl FnOnce() -> T) -> (T, usize) {
+        let start = HELD.with(Cell::get);
+        PEAK.with(|peak| peak.set(start));
+        let out = work();
+        (out, PEAK.with(Cell::get) - start)
+    }
+}
+
+#[cfg(test)]
+mod build_memory_tests {
+    use super::*;
+
+    #[test]
+    fn a_build_from_dense_payloads_holds_about_the_stored_bytes() {
+        // Just under the upload's density check: one JSON node per 2 bytes.
+        let dense = format!("[{}0]", "0,".repeat(32 * 1024 - 2));
+        assert!(dense.len() <= 64 * 1024);
+        let stored: Vec<String> = (0..64).map(|_| dense.clone()).collect();
+        let stored_bytes: usize = stored.iter().map(String::len).sum();
+
+        let (objects, peak) = counting_allocator::peak_during(|| {
+            let mut objects = HashMap::new();
+            for (n, text) in stored.iter().enumerate() {
+                let row = SnapshotSourceRow {
+                    object_type: "extensionStorageEntry".to_string(),
+                    object_id: Uuid::from_u128(n as u128),
+                    operation_type: "set".to_string(),
+                    encryption_version: 1,
+                    // Decoded as the database adapters decode the column.
+                    payload: serde_json::from_str(text).unwrap(),
+                    lamport_timestamp: 1,
+                    device_id: Uuid::nil(),
+                    operation_id: Uuid::from_u128(n as u128),
+                    created_at: Utc::now(),
+                    visit_count: None,
+                };
+                flush_object_group(
+                    row.object_type.clone(),
+                    row.object_id,
+                    vec![row],
+                    &mut objects,
+                );
+            }
+            objects
+        });
+        assert_eq!(objects.len(), stored.len());
+        assert!(
+            peak < 3 * stored_bytes,
+            "building {stored_bytes} stored bytes held {peak} bytes"
+        );
     }
 }

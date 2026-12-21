@@ -63,7 +63,9 @@ pub struct OperationOut {
     pub object_id: Uuid,
     pub operation_type: String,
     pub encryption_version: i32,
-    pub payload: serde_json::Value,
+    /// Raw JSON, as uploaded: see [`SnapshotObject::payload`].
+    #[sqlx(json)]
+    pub payload: Box<RawValue>,
     pub server_cursor: i64,
     pub created_at: DateTime<Utc>,
 }
@@ -104,7 +106,12 @@ pub struct SnapshotObject {
     pub object_id: Uuid,
     pub operation_type: String,
     pub encryption_version: i32,
-    pub payload: serde_json::Value,
+    /// Raw JSON, from the stored row to the response. A `Value` would cost
+    /// 32 bytes per JSON node, and would refuse payloads the upload accepts
+    /// (nesting past its depth limit, numbers past `f64`), making the
+    /// account unreadable (XSYNC-66). Only the plaintext bookmark merge
+    /// parses it.
+    pub payload: Box<RawValue>,
     /// Upload time of the op that produced this state. Used to apply history
     /// retention to `historyVisit` objects already stored in a snapshot;
     /// otherwise they'd never be pruned.
@@ -141,11 +148,11 @@ pub struct SnapshotObject {
 
 /// One earlier operation in `SnapshotObject::layers`: the same fields a
 /// snapshot object carries for its latest operation.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotLayer {
     pub operation_type: String,
-    pub payload: serde_json::Value,
+    pub payload: Box<RawValue>,
     pub lamport_timestamp: i64,
     pub device_id: Uuid,
     pub operation_id: Uuid,
