@@ -448,7 +448,10 @@ export const removePasskey = internalMutation({
       userId: account._id,
       passkeyId,
     });
-    return removed.success ? ("removed" as const) : ("denied" as const);
+    if (!removed.success) return "denied" as const;
+    // A proof records the method, not which passkey, so no other session can be shown not to use it.
+    await revokeAccountSessions(ctx, account, sessionId);
+    return "removed" as const;
   },
 });
 
@@ -613,6 +616,7 @@ export const removeOauth = internalMutation({
     await ctx.runMutation(providerConfig[provider].component.provider.deleteUser, { userId: account._id });
     const next = providers.filter((p) => p !== provider);
     await ctx.db.patch(account._id, { providers: next.length ? next : undefined });
+    await revokeAccountSessions(ctx, account, sessionId);
     await count(ctx.db, "oauth.removed");
     return "removed" as const;
   },
@@ -666,8 +670,11 @@ export const refreshToken = internalMutation({
   },
 });
 
-export async function revokeAccountSessions(ctx: MutationCtx, account: Doc<"accounts">) {
-  const live = await ctx.runQuery(components.auth.public.listSessions, { userId: account._id });
+// Ends every session of the account except `keep`, the caller's own when it changes a sign-in method.
+export async function revokeAccountSessions(ctx: MutationCtx, account: Doc<"accounts">, keep?: string) {
+  const live = (await ctx.runQuery(components.auth.public.listSessions, { userId: account._id })).filter(
+    (s) => s.sessionId !== keep,
+  );
   if (live.length > 0) {
     await ctx.runMutation(components.auth.public.revokeSessions, {
       sessionIds: live.map((s) => s.sessionId),
@@ -677,7 +684,7 @@ export async function revokeAccountSessions(ctx: MutationCtx, account: Doc<"acco
     .query("sessionProofs")
     .withIndex("by_account", (q) => q.eq("accountId", account.accountId))
     .take(100);
-  for (const row of proofs) await ctx.db.delete(row._id);
+  for (const row of proofs) if (row.sessionId !== keep) await ctx.db.delete(row._id);
 }
 
 // Called inside startOver(..., deleting = true) to erase every credential and

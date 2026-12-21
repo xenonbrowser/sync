@@ -288,6 +288,24 @@ test("linking, conflict rejection, unlinking, and last-method protection across 
   expect((await ok(post(t, "inventory", { accountId: first.accountId }, first.token))).providers).toEqual([]);
 });
 
+test("disconnecting a provider ends every other session of the account and keeps the caller's", async () => {
+  const t = backend();
+  const owner = await ok(socialSignIn(t, "google", "g-1"));
+  const { accountId } = owner;
+  const state = randomBytes(32).toString("base64url");
+  const code = await issueTicket(t, "github", state, "777");
+  await ok(post(t, "oauth/finish", { provider: "github", code, state, mode: "link", accountId }, owner.token));
+  const viaGithub = await ok(socialSignIn(t, "github", "777"));
+  const email = await emailSession(t, accountId);
+  if (typeof email === "string") throw Error(email);
+
+  expect(await ok(post(t, "oauth/remove", { accountId, provider: "github" }, owner.token))).toEqual({});
+  expect((await post(t, "inventory", { accountId }, viaGithub.token)).status).toBe(401);
+  expect((await post(t, "delete/begin", { accountId }, viaGithub.token)).status).toBe(401);
+  expect((await post(t, "inventory", { accountId }, email.token)).status).toBe(401);
+  await ok(post(t, "delete/begin", { accountId }, owner.token));
+});
+
 test("deleting a social account removes its provider links from @convex-dev/auth components", async () => {
   const t = backend();
   const session = await ok(socialSignIn(t, "apple", "apple-sub-1"));
