@@ -1742,7 +1742,12 @@ For `vault`, only clients enrolled with the hosted service answer `hello` or
 serve the bridge; self-hosted and unconfigured clients stay silent. The portal
 never auto-unlocks on page load. `vault.unlock` MUST open an approval prompt in
 the installed client's own trusted UI (never in the page) and wait for explicit
-user approval bound to that approval window. Approved sessions live only in
+user approval bound to that approval window. The client opens that prompt only
+for a `vault.unlock` sent while the page has transient user activation (right
+after a click), and not within 10 seconds of a declined or timed-out unlock
+prompt from the same tab; otherwise it answers `vault.denied` with `declined`
+at once. Its approve button stays disabled for 500 ms after a prompt opens,
+while cancelling works immediately. Approved sessions live only in
 client memory, are bound to the requesting tab and exact portal origin, expire
 after 15 minutes of inactivity or 60 minutes total, and are revoked immediately
 on `vault.lock`, tab close, off-origin navigation, or portal sign-out.

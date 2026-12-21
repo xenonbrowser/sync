@@ -1,0 +1,74 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+interface FakeElement {
+  textContent: string;
+  disabled: boolean;
+  listeners: Map<string, () => void>;
+  addEventListener: (type: string, listener: () => void) => void;
+}
+
+function fakeElement(): FakeElement {
+  const listeners = new Map<string, () => void>();
+  return { textContent: "", disabled: false, listeners, addEventListener: (t, l) => listeners.set(t, l) };
+}
+
+async function loadApprovePage(kind: string) {
+  const elements = new Map(["title", "description", "origin", "approve", "deny"].map((id) => [id, fakeElement()]));
+  const windowListeners = new Map<string, (event: unknown) => void>();
+  const sendMessage = vi.fn();
+  vi.stubGlobal("document", { getElementById: (id: string) => elements.get(id) ?? null });
+  vi.stubGlobal("window", {
+    location: { search: `?req=r-1&kind=${kind}&folder=Projects&items=3` },
+    addEventListener: (type: string, listener: (event: unknown) => void) => windowListeners.set(type, listener),
+    close: vi.fn(),
+  });
+  vi.stubGlobal("chrome", { runtime: { sendMessage } });
+  vi.resetModules();
+  await import("./approve");
+  windowListeners.get("load")?.({});
+  return {
+    approve: elements.get("approve") as FakeElement,
+    deny: elements.get("deny") as FakeElement,
+    keydown: (key: string) => windowListeners.get("keydown")?.({ key }),
+    sendMessage,
+  };
+}
+
+const declined = { type: "PORTAL_APPROVE", requestId: "r-1", approved: false };
+
+describe("portal approval window", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["vault.unlock", "folder.delete"])("keeps %s Approve disabled for 500 ms after load", async (kind) => {
+    const { approve } = await loadApprovePage(kind);
+
+    expect(approve.disabled).toBe(true);
+    vi.advanceTimersByTime(499);
+    expect(approve.disabled).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(approve.disabled).toBe(false);
+  });
+
+  it("answers Cancel at once", async () => {
+    const { deny, sendMessage } = await loadApprovePage("vault.unlock");
+
+    deny.listeners.get("click")?.();
+
+    expect(sendMessage).toHaveBeenCalledWith(declined, expect.any(Function));
+  });
+
+  it("answers Escape at once", async () => {
+    const { keydown, sendMessage } = await loadApprovePage("folder.delete");
+
+    keydown("Escape");
+
+    expect(sendMessage).toHaveBeenCalledWith(declined, expect.any(Function));
+  });
+});

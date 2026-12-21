@@ -444,6 +444,8 @@ describe("portal Vault bridge", () => {
     await vi.advanceTimersByTimeAsync(APPROVAL_TIMEOUT_MS);
     expect(await timedOut).toEqual({ type: "vault.denied", reason: "timeout" });
     expect(closePrompt).toHaveBeenCalledWith(99);
+    // Wait out the pause that follows a refused unlock prompt.
+    clock += APPROVAL_TIMEOUT_MS + 10_000;
 
     // Idle expiry locks an approved session.
     const unlock1 = bridge.handleRequest({ type: "vault.unlock" }, sender);
@@ -466,6 +468,66 @@ describe("portal Vault bridge", () => {
       type: "vault.error",
       code: "locked",
     });
+    vi.useRealTimers();
+  });
+
+  it("answers vault.unlock without a prompt for 10 seconds after a decline or a timeout", async () => {
+    vi.useFakeTimers();
+    let clock = 1_700_000_000_000;
+    const requestIds: string[] = [];
+    const openPrompt = vi.fn(async (requestId: string) => {
+      requestIds.push(requestId);
+      return { windowId: 99 };
+    });
+    const bridge = createPortalBridge({
+      now: () => clock,
+      isHostedEnrolled: async () => true,
+      openApprovalPrompt: openPrompt,
+      readSnapshot: async () => sampleSnapshot(),
+      applyMutation: async () => "ok",
+    });
+    const sender = { tabId: 3, origin: PORTAL_ORIGIN };
+    const otherTab = { tabId: 4, origin: PORTAL_ORIGIN };
+    const denied = { type: "vault.denied", reason: "declined" };
+    const flush = async () => {
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    };
+
+    const declinedP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await vi.waitFor(() => expect(openPrompt).toHaveBeenCalledTimes(1));
+    bridge.resolveApproval(requestIds[0], false, 99);
+    expect(await declinedP).toEqual(denied);
+
+    clock += 9_999;
+    const pausedP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await flush();
+    expect(openPrompt).toHaveBeenCalledTimes(1);
+    expect(await pausedP).toEqual(denied);
+
+    // The pause is per tab.
+    const otherP = bridge.handleRequest({ type: "vault.unlock" }, otherTab);
+    await vi.waitFor(() => expect(openPrompt).toHaveBeenCalledTimes(2));
+    bridge.resolveApproval(requestIds[1], false, 99);
+    await otherP;
+
+    clock += 1;
+    const timedOutP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await vi.waitFor(() => expect(openPrompt).toHaveBeenCalledTimes(3));
+    clock += APPROVAL_TIMEOUT_MS;
+    await vi.advanceTimersByTimeAsync(APPROVAL_TIMEOUT_MS);
+    expect(await timedOutP).toEqual({ type: "vault.denied", reason: "timeout" });
+
+    clock += 9_999;
+    const pausedAgainP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await flush();
+    expect(openPrompt).toHaveBeenCalledTimes(3);
+    expect(await pausedAgainP).toEqual(denied);
+
+    clock += 1;
+    const approvedP = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await vi.waitFor(() => expect(openPrompt).toHaveBeenCalledTimes(4));
+    bridge.resolveApproval(requestIds[3], true, 99);
+    expect((await approvedP)?.type).toBe("vault.unlocked");
     vi.useRealTimers();
   });
 
