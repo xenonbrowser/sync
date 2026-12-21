@@ -14,8 +14,13 @@ use axum::http::HeaderMap;
 /// client as the outermost trusted proxy saw it. Entries left of it, and
 /// `X-Real-IP`, may come from the client. Without a usable entry the peer
 /// address is used.
+///
+/// An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) comes back as its IPv4
+/// address, so it is keyed, stored and shown like one.
 pub fn client_ip(headers: &HeaderMap, addr: SocketAddr, trusted_proxy_hops: u32) -> IpAddr {
-    forwarded_ip(headers, trusted_proxy_hops).unwrap_or_else(|| addr.ip())
+    forwarded_ip(headers, trusted_proxy_hops)
+        .unwrap_or_else(|| addr.ip())
+        .to_canonical()
 }
 
 fn forwarded_ip(headers: &HeaderMap, trusted_proxy_hops: u32) -> Option<IpAddr> {
@@ -120,6 +125,19 @@ mod tests {
     fn behind_proxy_falls_back_to_connect_info_when_header_unparseable() {
         let headers = headers(&[("x-forwarded-for", "not-an-ip")]);
         assert_eq!(client_ip(&headers, addr(), 1), addr().ip());
+    }
+
+    #[test]
+    fn ipv4_mapped_addresses_are_keyed_as_ipv4() {
+        let key = |peer: &str, forwarded: &str| {
+            let headers = headers(&[("x-forwarded-for", forwarded)]);
+            rate_limit_ip_key(client_ip(&headers, peer.parse().unwrap(), 1))
+        };
+        let mapped = key("10.0.0.1:1", "::ffff:203.0.113.5");
+        assert_eq!(mapped, rate_limit_ip_key(ip("203.0.113.5")));
+        assert_ne!(mapped, key("10.0.0.1:1", "::ffff:203.0.113.6"));
+        // A dual-stack listener reports an IPv4 peer in mapped form too.
+        assert_eq!(key("[::ffff:203.0.113.5]:1", "bogus"), "203.0.113.5");
     }
 
     #[test]
