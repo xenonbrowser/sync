@@ -111,35 +111,25 @@ async fn healthz() -> &'static str {
 const READYZ_DB_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Readiness checks let a load balancer skip an instance
-/// whose database is unreachable.
+/// whose database is unreachable. The endpoint needs no sign-in, so the
+/// pool counts go to the debug log, not the body.
 async fn readyz(State(state): State<AppState>) -> Response {
     let (size, idle) = state.db.pool_usage();
-    let pool = json!({ "size": size, "idle": idle });
+    tracing::debug!(size, idle, "readyz: pool usage");
     let query = state.db.ping();
 
-    match tokio::time::timeout(READYZ_DB_TIMEOUT, query).await {
-        Ok(Ok(_)) => (
-            StatusCode::OK,
-            Json(json!({ "status": "ok", "pool": pool })),
-        )
-            .into_response(),
+    let (status, body) = match tokio::time::timeout(READYZ_DB_TIMEOUT, query).await {
+        Ok(Ok(_)) => (StatusCode::OK, "ok"),
         Ok(Err(err)) => {
             tracing::error!(error = %err, "readyz: database query failed");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "status": "error", "pool": pool })),
-            )
-                .into_response()
+            (StatusCode::SERVICE_UNAVAILABLE, "error")
         }
         Err(_) => {
             tracing::error!(timeout = ?READYZ_DB_TIMEOUT, "readyz: database query timed out");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "status": "timeout", "pool": pool })),
-            )
-                .into_response()
+            (StatusCode::SERVICE_UNAVAILABLE, "timeout")
         }
-    }
+    };
+    (status, Json(json!({ "status": body }))).into_response()
 }
 
 async fn version(State(state): State<AppState>) -> Json<serde_json::Value> {

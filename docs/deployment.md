@@ -1447,9 +1447,12 @@ else — it's pure liveness, so it never reports unhealthy for a reason a
 process restart can't fix.
 
 `GET /readyz` additionally runs `SELECT 1` against the connection pool with
-a 2s timeout, and reports pool size/idle counts in the response body. It
-returns `503` if the database is unreachable or the query times out, so an
-orchestrator can detect (and restart or stop routing to) an instance whose
+a 2s timeout. It answers `200 {"status":"ok"}`, or `503` with
+`{"status":"error"}` or `{"status":"timeout"}` if the database is unreachable
+or the query times out. The body carries nothing else, since the endpoint
+needs no sign-in; the pool's size and idle counts are logged at `debug` level
+on each check (see [Logs](#logs)). The `503` lets an orchestrator detect
+(and restart or stop routing to) an instance whose
 pool can no longer reach Postgres, rather than that going unnoticed while
 every real endpoint 500s. The Dockerfile's `HEALTHCHECK` (and Docker
 Compose's container health status) uses this endpoint.

@@ -69,9 +69,8 @@ async fn readyz_reports_ok_when_the_database_is_reachable(pool: PgPool) {
     let res = server.get("/readyz").await;
 
     res.assert_status_ok();
-    let body: serde_json::Value = res.json();
-    assert_eq!(body["status"], "ok");
-    assert!(body["pool"]["size"].is_number());
+    // Unauthenticated, so it names no pool counts.
+    res.assert_json(&serde_json::json!({ "status": "ok" }));
 }
 
 /// `/readyz` must fail when the database is unreachable.
@@ -83,8 +82,7 @@ async fn readyz_reports_service_unavailable_when_the_database_is_unreachable(poo
     let res = server.get("/readyz").await;
 
     res.assert_status_service_unavailable();
-    let body: serde_json::Value = res.json();
-    assert_eq!(body["status"], "error");
+    res.assert_json(&serde_json::json!({ "status": "error" }));
 }
 
 #[sqlx::test(migrations = "./migrations")]
