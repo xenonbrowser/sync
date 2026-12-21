@@ -496,7 +496,10 @@ fn require_key_material(
 /// Approves a `reset` request. The first device's approval is only recorded
 /// and must carry no key material; the request stays `pending`. A second,
 /// different device's approval must carry the account key and makes the
-/// request `approved`. One device approving twice is a `409`. Locking the
+/// request `approved`. One device approving twice is a `409`, and so is a
+/// second device that does not count together with the first
+/// (docs/encryption.md §9.4): that refusal is audited and leaves the request
+/// `pending` for another browser. Locking the
 /// request row makes two simultaneous approvals take turns, so exactly one
 /// of them is the second.
 async fn approve_reset(
@@ -523,8 +526,19 @@ async fn approve_reset(
             )
             .map(Some)
         })
-        .await?;
-    if first {
+        .await;
+    if let Err(AppError::Conflict(code)) = &first {
+        if code == APPROVERS_NOT_INDEPENDENT {
+            crate::audit::log(
+                state,
+                Some(device.user_id),
+                Some(device.device_id),
+                "password_reset_approval_refused",
+            )
+            .await;
+        }
+    }
+    if first? {
         // The approver's other extensions now show "1 of 2" instead.
         state.notifications().notify_auth_request(device.user_id);
         crate::audit::log(
@@ -624,6 +638,16 @@ pub(crate) async fn complete_reset(
     crate::audit::log(&state, Some(user_id), None, "password_reset_by_devices").await;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
+
+/// A second reset approval from a device that does not count together with
+/// the first (`409`).
+pub(crate) const APPROVERS_NOT_INDEPENDENT: &str = "approvers_not_independent";
+
+/// How long before a reset request two devices of one enrolment root must
+/// both have been created to count as its two approvers (docs/encryption.md
+/// §9.4): the time the owner has to notice an unknown browser.
+pub(crate) const RESET_APPROVER_MIN_AGE: std::time::Duration =
+    std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
 pub(crate) struct NewRequest {
     pub kind: &'static str,

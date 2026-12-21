@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 /// Inserts a device for `user_id` and issues its first credentials inside
 /// `tx`. Shared by `register_device` and an approved login-with-device
-/// request (`auth::requests`). Returns `None`, with nothing written, when the
+/// request (`auth::requests`), which passes the approving device as
+/// `enrolled_by`: the new device then shares its approver's enrolment root
+/// (docs/encryption.md §9.4). Returns `None`, with nothing written, when the
 /// account already has `max_devices_per_account` active devices; the caller
 /// rolls back.
 pub(super) async fn insert_device(
@@ -15,6 +17,7 @@ pub(super) async fn insert_device(
     tx: &mut sqlx::Transaction<'_, super::Engine>,
     user_id: Uuid,
     device: NewDevice,
+    enrolled_by: Option<Uuid>,
 ) -> AppResult<Option<IssuedDevice>> {
     // Count and insert under a per-user advisory lock (tag 2), so concurrent
     // registrations can't exceed the device cap.
@@ -42,8 +45,12 @@ pub(super) async fn insert_device(
 
     let device_id = sqlx::query_scalar(
         r#"
-        INSERT INTO devices (user_id, name, browser, browser_version, platform, extension_version)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO devices
+            (user_id, name, browser, browser_version, platform, extension_version,
+             enrolled_root_device_id)
+        VALUES ($1, $2, $3, $4, $5, $6, (
+            SELECT COALESCE(enrolled_root_device_id, id) FROM devices WHERE id = $7
+        ))
         RETURNING id
         "#,
     )
@@ -53,6 +60,7 @@ pub(super) async fn insert_device(
     .bind(device.browser_version)
     .bind(device.platform)
     .bind(device.extension_version)
+    .bind(enrolled_by)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -100,7 +108,7 @@ impl Database {
         config: &Config,
     ) -> AppResult<Option<IssuedDevice>> {
         let mut tx = self.pool.begin_with(super::BEGIN_WRITE).await?;
-        let issued = insert_device(config, &mut tx, user_id, device).await?;
+        let issued = insert_device(config, &mut tx, user_id, device, None).await?;
         if issued.is_some() {
             tx.commit().await?;
         } else {

@@ -428,8 +428,13 @@ connected devices must approve through the same `respond` route:
   otherwise); the request stays `pending`; `200 { ok, approvals: 1 }`;
 - the second, from a different device, must carry `encryptedAccountKey` and
   `approverPublicKey`; the request becomes `approved`; `200 { ok, approvals: 2 }`;
-- the same device approving again is `409 already_approved`; a denial from
-  any device denies the request.
+- the same device approving again is `409 already_approved`;
+- a second device that does not count together with the first is
+  `409 approvers_not_independent`, and the request stays `pending`. Two
+  devices count when both are active and either their enrolment roots differ
+  or both were created at least 7 days before the request
+  (docs/encryption.md §9.4);
+- a denial from any device denies the request.
 
 Polling a `reset` request returns, once approved, `{ status: "approved",
 encryptedAccountKey, approverPublicKey }` **without consuming it**.
@@ -443,8 +448,8 @@ POST /api/xenon/v1/auth/requests/{id}/reset
 `204` after consuming the request and, in one transaction, swapping in the
 new password and recovery code (left unconfirmed) and revoking every web
 session. `401` for an unknown id, a wrong secret, or a request that is not
-approved, is consumed or expired, or lacks two distinct active approving
-devices. `400` for malformed fields; `429` past 5 per minute per IP.
+approved, is consumed or expired, or lacks two approving devices that
+still count together. `400` for malformed fields; `429` past 5 per minute per IP.
 
 ### 7.5 Password recovery
 

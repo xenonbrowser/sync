@@ -27,6 +27,7 @@ can do.
 | Someone holding a database backup | The same metadata as above, plus each account's stored password hash and wrapped account key, which allow offline password guessing at the cost of the Argon2id parameters | Read synced data without the password |
 | Someone who knows the account password | Decrypt everything and connect any device ([`encryption.md`](encryption.md) §3) | n/a |
 | Someone with a stolen device access token | Act as that device on the sync API until it is revoked (§1.2): upload and download ciphertext, change sync settings | Decrypt anything (the account key is stored apart from the token), or reach account endpoints such as password change and deletion, which need a web session and the `authKey` |
+| Someone with one connected browser (a stolen token, or an unlocked PC) | Approve requests as that browser, including adding a new browser, which shares the first one's enrolment root ([`encryption.md`](encryption.md) §9.4) | Reset the password with two-device approval: two approvers count only with different roots, or once both are 7 days older than the request, time for the owner to notice and revoke an unknown browser |
 
 Everything the server is trusted with, and nothing more, is enforced on the
 server side (§3). Known limits of this model are listed in §10.
@@ -252,7 +253,9 @@ per-minute cap tuned for login-sized traffic.
   `password_recovery_failed`, `recovery_code_regenerated`,
   `recovery_code_regenerate_failed`), login with device
   (`auth_request_created`, `auth_request_approved`, `auth_request_denied`,
-  `login_with_device_succeeded`), restore points
+  `login_with_device_succeeded`), two-device password reset
+  (`password_reset_first_approval`, `password_reset_second_approval`,
+  `password_reset_approval_refused`, `password_reset_by_devices`), restore points
   (`restore_point_pinned`, `restore_point_unpinned`, `restore_point_deleted`,
   `restore_point_applied`), rulesets (`ruleset_created`, `ruleset_updated`,
   `ruleset_assigned`, `ruleset_deleted`), settings changes. Rows reference the account and device with `ON DELETE SET NULL`,

@@ -4,6 +4,7 @@
 
 The desktop extension, dashboard and server now use the Xenon Sync name.
 
+- A two-device password reset now needs two independent browsers. A browser added by approving its sign-in shares its approver's enrolment root, and two browsers of one root count only once both were connected at least 7 days before the reset request. Before, one connected browser could add a second and approve a reset with both. A refused second approval is `409 approvers_not_independent`, is audited, and leaves the request open for another browser. See docs/encryption.md §9.4.
 - Hosted Xenon Accounts now run on `@convex-dev/auth` with Apple, Google, and GitHub social sign-in alongside passkeys and fingerprint-only email codes, while keeping all Sync encryption keys client-only. The Xenon Account portal trims explanatory prose and adds an extension-backed Vault view that unlocks only after explicit approval in a hosted-enrolled extension, enforces the device's sync toggles and effective rulesets, scopes edits to the session's last snapshot, and confirms non-empty folder deletions in the extension's own window.
 - Hosted operators can copy deletion and revocation records to a separate Convex deployment for recovery. The portal and privacy policy now distinguish seven-day backups from 35-day deletion records and explain email and aggregate reporting retention.
 - The one-container quick start's restore now works on Linux hosts: give the backup copy to uid 10001 before restoring, as docs/installation.md now says. Docker Desktop needed no change.

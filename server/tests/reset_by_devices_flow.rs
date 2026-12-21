@@ -502,3 +502,301 @@ async fn a_reset_cannot_be_completed_with_a_malformed_body(pool: PgPool) {
         .await
         .assert_status(StatusCode::NO_CONTENT);
 }
+
+// ---------------------------------------------------------------------------
+// Which two approvers count (docs/encryption.md §9.4). A browser enrolled by
+// approval shares its approver's root; two devices of one root count only
+// once both were created at least 7 days before the request. Each case runs
+// on PostgreSQL and on SQLite.
+
+#[path = "common/installation.rs"]
+#[allow(dead_code, reason = "this suite initializes SQLite in process")]
+mod installation;
+
+use chrono::{DateTime, Duration, Utc};
+use sqlx::Connection;
+use xenon_sync_server::database;
+
+enum Db {
+    Postgres(PgPool),
+    Sqlite(installation::Installation),
+}
+
+impl Db {
+    async fn start(&self) -> AppState {
+        match self {
+            Db::Postgres(pool) => state_for(pool.clone(), test_config()),
+            Db::Sqlite(dir) => {
+                let config = Config {
+                    database_url: dir.url(),
+                    database_max_connections: 1,
+                    ..test_config()
+                };
+                database::initialize_sqlite(&config).await.unwrap();
+                AppState::new(database::connect(&config).await.unwrap(), config)
+            }
+        }
+    }
+
+    async fn sqlite(dir: &installation::Installation) -> sqlx::SqliteConnection {
+        sqlx::SqliteConnection::connect(&dir.url()).await.unwrap()
+    }
+
+    /// Sets a device's `created_at` behind the server's back.
+    async fn created(&self, device: Uuid, at: DateTime<Utc>) {
+        let sql = "UPDATE devices SET created_at = $1 WHERE id = $2";
+        match self {
+            Db::Postgres(pool) => {
+                sqlx::query(sql)
+                    .bind(at)
+                    .bind(device)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+            Db::Sqlite(dir) => {
+                let mut conn = Self::sqlite(dir).await;
+                sqlx::query(sql)
+                    .bind(at.format("%Y-%m-%dT%H:%M:%S%.3f+00:00").to_string())
+                    .bind(device)
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                conn.close().await.unwrap();
+            }
+        }
+    }
+
+    async fn root(&self, device: Uuid) -> Option<Uuid> {
+        let sql = "SELECT enrolled_root_device_id FROM devices WHERE id = $1";
+        match self {
+            Db::Postgres(pool) => sqlx::query_scalar(sql)
+                .bind(device)
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+            Db::Sqlite(dir) => {
+                let mut conn = Self::sqlite(dir).await;
+                let root = sqlx::query_scalar(sql)
+                    .bind(device)
+                    .fetch_one(&mut conn)
+                    .await
+                    .unwrap();
+                conn.close().await.unwrap();
+                root
+            }
+        }
+    }
+
+    async fn audit_count(&self, event_type: &str) -> i64 {
+        match self {
+            Db::Postgres(pool) => audit_count(pool, event_type).await,
+            Db::Sqlite(dir) => {
+                let mut conn = Self::sqlite(dir).await;
+                let count =
+                    sqlx::query_scalar("SELECT count(*) FROM audit_logs WHERE event_type = $1")
+                        .bind(event_type)
+                        .fetch_one(&mut conn)
+                        .await
+                        .unwrap();
+                conn.close().await.unwrap();
+                count
+            }
+        }
+    }
+}
+
+/// The device behind `approver` approves a new browser's login request.
+/// Returns the new browser's `(device_id, access_token)`.
+async fn enrol(server: &TestServer, approver: &str) -> (Uuid, String) {
+    let res = server
+        .post("/api/xenon/v1/auth/requests")
+        .json(&json!({
+            "email": EMAIL, "kind": "device", "publicKey": public_key(1), "deviceName": "Enrolled",
+        }))
+        .await;
+    res.assert_status_ok();
+    let body: serde_json::Value = res.json();
+    let (id, secret) = (
+        body["id"].as_str().unwrap(),
+        body["secret"].as_str().unwrap(),
+    );
+    respond(server, approver, id, key_material())
+        .await
+        .assert_status_ok();
+    let body = poll(server, id, secret).await;
+    assert_eq!(body["status"], "approved");
+    (
+        body["deviceId"].as_str().unwrap().parse().unwrap(),
+        body["accessToken"].as_str().unwrap().to_string(),
+    )
+}
+
+/// An account and a first device connected with the password.
+async fn account_with_one_device(state: &AppState) -> (TestServer, (Uuid, String)) {
+    let server = browser(state);
+    register(&server, EMAIL).await;
+    let first = register_device(&server, EMAIL, "Desktop").await;
+    (server, first)
+}
+
+fn assert_refused(res: axum_test::TestResponse) {
+    res.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        res.json::<serde_json::Value>()["error"],
+        "approvers_not_independent"
+    );
+}
+
+async fn enrolment_roots_follow_the_approver(db: Db) {
+    let state = db.start().await;
+    let (server, a) = account_with_one_device(&state).await;
+    let b = enrol(&server, &a.1).await;
+    let c = enrol(&server, &b.1).await;
+
+    assert_eq!(db.root(a.0).await, None);
+    assert_eq!(db.root(b.0).await, Some(a.0));
+    assert_eq!(db.root(c.0).await, Some(a.0));
+}
+
+/// One device enrols a second and approves a reset with both.
+async fn a_browser_and_one_it_enrolled_cannot_reset_together(db: Db) {
+    let state = db.start().await;
+    let (server, a) = account_with_one_device(&state).await;
+    let b = enrol(&server, &a.1).await;
+    let (id, secret) = create_reset(&browser(&state), EMAIL).await;
+
+    respond(&server, &a.1, &id, json!({ "approve": true }))
+        .await
+        .assert_status_ok();
+    assert_refused(respond(&server, &b.1, &id, key_material()).await);
+    assert_eq!(db.audit_count("password_reset_approval_refused").await, 1);
+    assert_eq!(poll(&server, &id, &secret).await["status"], "pending");
+    complete(&server, &id, reset_json(&secret))
+        .await
+        .assert_status_unauthorized();
+    assert_eq!(login_status(&server, PASSWORD).await, StatusCode::OK);
+
+    // The request stays pending, so an independent browser can still approve.
+    let d = register_device(&server, EMAIL, "Laptop").await;
+    respond(&server, &d.1, &id, key_material())
+        .await
+        .assert_status_ok();
+    complete(&server, &id, reset_json(&secret))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+}
+
+async fn two_browsers_enrolled_by_one_cannot_reset_together(db: Db) {
+    let state = db.start().await;
+    let (server, a) = account_with_one_device(&state).await;
+    let b = enrol(&server, &a.1).await;
+    let c = enrol(&server, &a.1).await;
+    let (id, _) = create_reset(&browser(&state), EMAIL).await;
+
+    respond(&server, &b.1, &id, json!({ "approve": true }))
+        .await
+        .assert_status_ok();
+    assert_refused(respond(&server, &c.1, &id, key_material()).await);
+}
+
+/// On PostgreSQL, `two_distinct_devices_approve_and_the_reset_completes_once`
+/// owns this.
+async fn devices_registered_with_the_password_reset_as_before(db: Db) {
+    let state = db.start().await;
+    let (server, a) = account_with_one_device(&state).await;
+    let b = register_device(&server, EMAIL, "Laptop").await;
+    let (id, secret) = create_reset(&browser(&state), EMAIL).await;
+
+    respond(&server, &a.1, &id, json!({ "approve": true }))
+        .await
+        .assert_status_ok();
+    respond(&server, &b.1, &id, key_material())
+        .await
+        .assert_status_ok();
+    complete(&server, &id, reset_json(&secret))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(
+        login_status(&browser(&state), NEW_PASSWORD).await,
+        StatusCode::OK
+    );
+}
+
+/// A and the browser it enrolled, both created 8 days ago, approve a reset.
+/// Returns the server, the enrolled browser's id and the request.
+async fn established_pair_approves(
+    db: &Db,
+    state: &AppState,
+) -> (TestServer, Uuid, String, String) {
+    let (server, a) = account_with_one_device(state).await;
+    let b = enrol(&server, &a.1).await;
+    let established = Utc::now() - Duration::days(8);
+    db.created(a.0, established).await;
+    db.created(b.0, established).await;
+    let (id, secret) = create_reset(&browser(state), EMAIL).await;
+
+    respond(&server, &a.1, &id, json!({ "approve": true }))
+        .await
+        .assert_status_ok();
+    respond(&server, &b.1, &id, key_material())
+        .await
+        .assert_status_ok();
+    (server, b.0, id, secret)
+}
+
+async fn established_browsers_of_one_root_can_reset(db: Db) {
+    let state = db.start().await;
+    let (server, _, id, secret) = established_pair_approves(&db, &state).await;
+
+    complete(&server, &id, reset_json(&secret))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+}
+
+/// Completing checks the approvers again, in the statement that consumes the
+/// request: approvals that stopped qualifying cannot complete it.
+async fn completion_rechecks_the_approvers(db: Db) {
+    let state = db.start().await;
+    let (server, b, id, secret) = established_pair_approves(&db, &state).await;
+    db.created(b, Utc::now()).await;
+
+    complete(&server, &id, reset_json(&secret))
+        .await
+        .assert_status_unauthorized();
+    assert_eq!(login_status(&server, PASSWORD).await, StatusCode::OK);
+}
+
+macro_rules! on_both_engines {
+    ($($case:ident),* $(,)?) => {$(
+        mod $case {
+            use super::*;
+
+            #[sqlx::test(migrations = "./migrations")]
+            async fn postgres(pool: PgPool) {
+                super::$case(Db::Postgres(pool)).await;
+            }
+
+            #[tokio::test]
+            async fn sqlite() {
+                super::$case(Db::Sqlite(installation::Installation::new())).await;
+            }
+        }
+    )*};
+}
+
+on_both_engines!(
+    enrolment_roots_follow_the_approver,
+    a_browser_and_one_it_enrolled_cannot_reset_together,
+    two_browsers_enrolled_by_one_cannot_reset_together,
+    established_browsers_of_one_root_can_reset,
+    completion_rechecks_the_approvers,
+);
+
+#[tokio::test]
+async fn devices_registered_with_the_password_reset_as_before_on_sqlite() {
+    devices_registered_with_the_password_reset_as_before(Db::Sqlite(
+        installation::Installation::new(),
+    ))
+    .await;
+}
