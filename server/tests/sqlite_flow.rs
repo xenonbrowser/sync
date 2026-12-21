@@ -643,6 +643,13 @@ async fn unparsable_payloads_read_back() {
 }
 
 #[tokio::test]
+async fn unsupported_json_is_refused() {
+    let dir = Installation::new();
+    dir.init();
+    uploads::unsupported_json_is_refused(&dir.start().await).await;
+}
+
+#[tokio::test]
 async fn independent_installations_cannot_share_backup_retention() {
     let one = Installation::new();
     let two = Installation::new();

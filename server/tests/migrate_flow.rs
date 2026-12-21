@@ -14,7 +14,7 @@ mod s3;
 #[path = "common/storage.rs"]
 mod storage;
 #[path = "common/uploads.rs"]
-#[allow(dead_code, reason = "this suite needs only the sample operation")]
+#[allow(dead_code, reason = "this suite needs only some of the shared uploads")]
 mod uploads;
 
 use std::path::PathBuf;
@@ -624,6 +624,52 @@ async fn a_sqlite_library_with_files_in_a_directory_moves_to_postgres_with_a_buc
     let source = sqlite.start().await;
     assert_eq!(observe(&source, &client).await, expected);
     source.db.close().await;
+    cluster.drop_all().await;
+}
+
+/// Payloads no `serde_json::Value` holds exactly move from SQLite to
+/// PostgreSQL and back, and read back as uploaded (XSYNC-79).
+#[sqlx::test(migrations = "./migrations")]
+async fn payloads_move_between_databases_as_uploaded(pool: PgPool) {
+    let mut cluster = Cluster::new(&pool);
+    let dir = Installation::new();
+    dir.init();
+    let sqlite = Place {
+        db: Db::Sqlite(dir.0.join("sync.db")),
+        store: None,
+    };
+    let state = sqlite.start().await;
+    let server = server_for(state.clone(), false);
+    let token = uploads::one_account(&server, EMAIL).await;
+    let mut payloads = uploads::unparsable_payloads();
+    // Past 2^64, so a `Value` keeps it only as a rounded `f64`.
+    payloads.push(r#"{"n":123456789012345678901234567890}"#.to_owned());
+    let (reply, sent) = uploads::upload_raw(&server, &token, &payloads).await;
+    reply.assert_status_ok();
+    assert_eq!(
+        reply.json::<Value>()["accepted"].as_array().unwrap().len(),
+        sent.len()
+    );
+    state.db.close().await;
+
+    let postgres = Place {
+        db: Db::Postgres(Box::new(cluster.empty().await)),
+        store: None,
+    };
+    let back = Place {
+        db: Db::Sqlite(dir.0.join("back.db")),
+        store: None,
+    };
+    for (from, to, label) in [
+        (&sqlite, &postgres, "SQLite to PostgreSQL"),
+        (&postgres, &back, "PostgreSQL to SQLite"),
+    ] {
+        copy(from, to).await;
+        let moved = to.start().await;
+        let server = server_for(moved.clone(), false);
+        uploads::assert_returned(&uploads::download_raw(&server, &token).await, &sent, label);
+        moved.db.close().await;
+    }
     cluster.drop_all().await;
 }
 

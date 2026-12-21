@@ -956,6 +956,12 @@ the server, in order, per operation:
    stores it written out, at a size quota and paging never charged. Clients
    never send one, since envelopes hold strings and small integers. The
    hosted backend checks envelope shape instead and never sees such a number.
+   A payload PostgreSQL's `jsonb` cannot hold is rejected
+   `payload_unsupported_json` on either database, so both accept the same
+   payloads: a `\u0000` escape, a `\uD800`–`\uDFFF` escape not in a valid
+   surrogate pair, a number with more than 131,072 digits before its decimal
+   point or more than 16,383 after it (counted once its exponent applies),
+   or arrays and objects nested more than 512 deep.
 6. Protocol version compatibility (§13).
 7. Object authorization: the referenced `objectId` must belong to the
    authenticated user (via prior operations or a fresh `create`).
