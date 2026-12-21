@@ -56,9 +56,12 @@ export function setAccountKey(key: Uint8Array): void {
   notify();
 }
 
-/** The held account key, or null when locked. Don't keep the result. */
+/** A copy of the held account key, or null when locked. Don't keep the
+ * result: a lock zeroes only the keyring's own array, so an operation already
+ * in flight finishes under the real key, and its copy is collected once that
+ * operation is done. */
 export function getAccountKey(): Uint8Array | null {
-  return accountKey;
+  return accountKey && accountKey.slice();
 }
 
 export function isUnlocked(): boolean {

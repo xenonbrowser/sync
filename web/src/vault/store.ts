@@ -74,8 +74,8 @@ export function loadVault(): void {
       }
     };
     worker.onerror = () => finish({ status: "error", error: new LocalizedError("errors.generic") });
-    // A copy: the worker zeroes its own, the keyring keeps (and later zeroes) this one.
-    const request: WorkerRequest = { accountKey: key.slice(), apiBase: API_BASE };
+    // `key` is already a copy (getAccountKey); the worker zeroes its own clone.
+    const request: WorkerRequest = { accountKey: key, apiBase: API_BASE };
     worker.postMessage(request);
   } catch (err) {
     finish({ status: "error", error: err });
