@@ -12,6 +12,7 @@ use xenon_sync_server::auth::extractors::{
     write_device_revocation_cache_entry, write_web_session_cache_entry, SESSION_COOKIE_NAME,
 };
 use xenon_sync_server::config::Config;
+use xenon_sync_server::crypto::hash_token;
 use xenon_sync_server::middleware::rate_limit::{
     RateLimitPartition, RateLimiter, LOGIN_EMAIL_LIMIT, TOKEN_REFRESH_IP_LIMIT, TOKEN_REFRESH_LIMIT,
 };
@@ -54,7 +55,10 @@ fn test_config() -> Config {
 }
 
 fn server_for_config(pool: PgPool, config: Config) -> TestServer {
-    let state = AppState::new(pool, config);
+    server_for_state(AppState::new(pool, config))
+}
+
+fn server_for_state(state: AppState) -> TestServer {
     let test_server_config = TestServerConfig {
         transport: Some(Transport::HttpRandomPort),
         save_cookies: true,
@@ -192,29 +196,42 @@ async fn logout_does_not_return_no_content_when_revoke_fails(pool: PgPool) {
 }
 
 /// Unknown session cookies cost a database lookup each, so one address gets
-/// 60 a minute before 429. Known sessions and cached misses cost nothing.
+/// 60 lookups a minute that find nothing. After that an uncached cookie gets
+/// 429 without a lookup; a cached miss is still answered from the cache.
 #[sqlx::test(migrations = "./migrations")]
 async fn unknown_session_cookies_are_limited_per_address(pool: PgPool) {
-    let server = server_for(pool);
-    let me_with_cookie = |value: String| {
+    let state = AppState::new(pool, test_config());
+    let server = server_for_state(state.clone());
+    let me_with_cookie = |value: &str| {
         server
             .get("/api/xenon/v1/auth/me")
             .add_header("cookie", format!("{SESSION_COOKIE_NAME}={value}"))
     };
 
     for i in 0..60 {
-        me_with_cookie(format!("unknown-{i}"))
+        me_with_cookie(&format!("unknown-{i}"))
             .await
             .assert_status_unauthorized();
     }
-    me_with_cookie("unknown-60".to_string())
+    me_with_cookie("unknown-60")
         .await
         .assert_status(axum::http::StatusCode::TOO_MANY_REQUESTS);
+    // Refused before the lookup, so nothing was learned or cached about it.
+    assert!(!state
+        .web_session_cache
+        .contains_key(&hash_token("unknown-60")));
 
-    // A miss already cached and a valid session are answered as before.
-    me_with_cookie("unknown-0".to_string())
+    me_with_cookie("unknown-0")
         .await
         .assert_status_unauthorized();
+}
+
+/// A session that resolves gives its lookup back, so a valid session whose
+/// cache entry has lapsed never spends the unknown-cookie allowance.
+#[sqlx::test(migrations = "./migrations")]
+async fn valid_session_lookups_do_not_spend_the_unknown_cookie_allowance(pool: PgPool) {
+    let state = AppState::new(pool, test_config());
+    let server = server_for_state(state.clone());
     server
         .post("/api/xenon/v1/auth/register")
         .json(&register_json(
@@ -223,7 +240,11 @@ async fn unknown_session_cookies_are_limited_per_address(pool: PgPool) {
         ))
         .await
         .assert_status_ok();
-    server.get("/api/xenon/v1/auth/me").await.assert_status_ok();
+
+    for _ in 0..61 {
+        state.web_session_cache.clear();
+        server.get("/api/xenon/v1/auth/me").await.assert_status_ok();
+    }
 }
 
 /// Login attempts on one email from many IPs must still hit the

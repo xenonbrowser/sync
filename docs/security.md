@@ -206,9 +206,13 @@ Creating a login-with-device request is limited to 3 per 10 minutes per
 email, which also caps how many approval prompts anyone can push to an
 account's extensions.
 
-A session cookie the server does not know costs a database lookup, so each IP
-gets 60 of those a minute before `429`. A valid session, and a repeat of a
-cookie already found unknown within 30 seconds, cost nothing.
+A session cookie with no cached answer costs a database lookup. Each IP gets
+60 lookups a minute that find no session; after that, an uncached cookie from
+it gets `429` without a lookup until the allowance refills. A cookie that
+resolves gives its lookup back, and an answer cached within the last 30
+seconds costs nothing, so valid sessions don't spend the allowance. A valid
+session whose cached answer has lapsed is refused while its IP's allowance is
+spent.
 
 The limiter keeps at most 25,000 keys for unauthenticated clients and 25,000
 for signed-in ones. When it is full, a new key takes the slot of an idle key

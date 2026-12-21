@@ -13,7 +13,7 @@ use crate::crypto::hash_token;
 use crate::error::AppError;
 use crate::middleware::client_ip::{client_ip, rate_limit_ip_key};
 use crate::middleware::deleted_account::record_request_user;
-use crate::middleware::rate_limit::{enforce, SESSION_MISS_LIMIT};
+use crate::middleware::rate_limit::{enforce, refund, SESSION_MISS_LIMIT};
 use crate::state::{AppState, DeviceRevocationCache, WebSessionCache};
 
 pub const SESSION_COOKIE_NAME: &str = "xenonsync_session";
@@ -124,33 +124,28 @@ impl FromRequestParts<AppState> for AuthenticatedUser {
             }
         }
 
+        // An uncached cookie costs a lookup. Take the token first so a spent
+        // IP gets 429 without one, and give it back if the session resolves.
+        let ConnectInfo(addr) = *parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .ok_or_else(|| anyhow::anyhow!("the server must provide ConnectInfo"))?;
+        let ip_key = rate_limit_ip_key(client_ip(&parts.headers, addr, state.config.behind_proxy));
+        enforce(&state.rate_limiter, SESSION_MISS_LIMIT, &ip_key)?;
+
         // Taken before the DB query so a racing revocation always wins.
         let read_started_at = Instant::now();
 
-        let row = state.db.session_user(&session_hash).await?;
-
-        let row = match row {
-            Some(row) => row,
-            None => {
-                write_web_session_cache_entry(
-                    &state.web_session_cache,
-                    session_hash,
-                    read_started_at,
-                    None,
-                );
-                let ConnectInfo(addr) = *parts
-                    .extensions
-                    .get::<ConnectInfo<SocketAddr>>()
-                    .ok_or_else(|| anyhow::anyhow!("the server must provide ConnectInfo"))?;
-                let ip = client_ip(&parts.headers, addr, state.config.behind_proxy);
-                enforce(
-                    &state.rate_limiter,
-                    SESSION_MISS_LIMIT,
-                    &rate_limit_ip_key(ip),
-                )?;
-                return Err(AppError::Unauthorized);
-            }
+        let Some(row) = state.db.session_user(&session_hash).await? else {
+            write_web_session_cache_entry(
+                &state.web_session_cache,
+                session_hash,
+                read_started_at,
+                None,
+            );
+            return Err(AppError::Unauthorized);
         };
+        refund(&state.rate_limiter, SESSION_MISS_LIMIT, &ip_key);
 
         write_web_session_cache_entry(
             &state.web_session_cache,
