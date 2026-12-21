@@ -1107,11 +1107,11 @@ key.
 The dashboard has a read-only **Backups** page: whether backups are on, the
 schedule and next run, the files in the folder, and the history of recent runs
 (completed, failed, restored). Xenon Sync has no admin role, so **every account
-on the server sees it**; it shows file names, sizes and times, never file
-contents or keys, and it can't start, change or restore anything. Failures show
-only that a run failed; the reason is in the server log. History comes from the
-audit log, so it goes back as far as `AUDIT_LOG_RETENTION_SECS` (90 days by
-default).
+on the server sees it**; it shows file names, sizes, times and row counts,
+never file contents or keys, and it can't start, change or restore anything.
+Failures show only that a run failed; the reason is in the server log. History
+comes from the audit log, so it goes back as far as `AUDIT_LOG_RETENTION_SECS`
+(90 days by default).
 
 ### Commands
 

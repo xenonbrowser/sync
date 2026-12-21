@@ -25,6 +25,7 @@ can do.
 | Network attacker | Nothing useful over HTTPS | Read or alter traffic, or learn credentials, when the deployment follows [`deployment.md`](deployment.md) |
 | Server operator, or anyone with database or process access | See account metadata: email, device names and platform, the IP address and user agent of dashboard sessions, object types and IDs, operation types, timestamps, payload sizes and hourly history-visit counts ([`protocol.md`](protocol.md) §8.3.2). Withhold or delete data. Serve a modified dashboard (§10) | Read bookmark, history or tab content; forge content that was never encrypted under the account key; relabel or splice ciphertexts undetected ([`encryption.md`](encryption.md) §6) |
 | Someone holding a database backup | The same metadata as above, plus each account's stored password hash and wrapped account key, which allow offline password guessing at the cost of the Argon2id parameters | Read synced data without the password |
+| Anyone with an account on the server (anyone at all while registration is open, §11) | Read the server's backup status: whether backups are on, the schedule, and each backup file's name, size and time, and the row counts of recent runs (`docs/deployment.md`, "Seeing them in the dashboard") | Read the contents of a backup, or any other account's data or metadata |
 | Someone who knows the account password | Decrypt everything and connect any device ([`encryption.md`](encryption.md) §3) | n/a |
 | Someone with a stolen device access token | Act as that device on the sync API until it is revoked (§1.2): upload and download ciphertext, change sync settings | Decrypt anything (the account key is stored apart from the token), or reach account endpoints such as password change and deletion, which need a web session and the `authKey` |
 | Someone with one connected browser (a stolen token, or an unlocked PC) | Approve requests as that browser, including adding a new browser, which shares the first one's enrolment root ([`encryption.md`](encryption.md) §9.4) | Reset the password with two-device approval: two approvers count only with different roots, or once both are 7 days older than the request, time for the owner to notice and revoke an unknown browser |
@@ -62,8 +63,10 @@ session cookie; it always authenticates with a device-bound bearer token.
 - Web session: HTTP-only, `Secure`, `SameSite=Lax` cookie carrying an opaque
   session identifier; the session row is server-side state (`web_sessions`)
   so it can be revoked (§ "Active sessions" UI).
-- Rotating refresh token for the web session, separate from the device
-  refresh token model.
+- A web session is that one cookie, valid for `WEB_SESSION_TTL_SECS`
+  (14 days by default) from login. It has no refresh token and is never
+  rotated or extended: when it expires, the user signs in again. Rotation
+  applies only to device credentials (§1.2).
 - A successful password change revokes every other active web session for
   the account in the same request (a stolen session cookie must not keep
   working after the password changes) — see `docs/encryption.md` §4.
@@ -109,20 +112,27 @@ The web UI's state-changing requests are protected by:
   dashboard's JavaScript, `Secure`, `SameSite=Lax`) whose value must be
   echoed in an `X-CSRF-Token` header on every mutating web-session-
   authenticated request (logout, password change, session and device
-  revocation, device rename, account deletion). The server compares the cookie
-  and the header; a missing or mismatched header is `403`.
+  revocation, device rename, sync settings, account deletion). The server
+  compares the cookie and the header; a missing or mismatched header is `403`.
 
 There is **no** `Origin`/`Referer` validation on mutating requests. CSRF
 protection is exactly the two layers above. Cross-origin browser requests are
 additionally constrained by the CORS allowlist (§4), which governs what a
 foreign origin can read, not what the server will accept.
 
-One sync route also accepts the web session: `GET /api/xenon/v1/sync/snapshot`,
-which the dashboard's read-only Vault page uses. It is a `GET` and the body is
-ciphertext, so it needs no CSRF token. A session cannot call `/sync/changes`
-(it writes the device's cursor) or `/sync/operations`, which still need a
-device credential, and a session call does not touch any device's
-`last_seen_at`. A device token is not needed or created for the web.
+Four sync routes also accept the web session, all under `/api/xenon/v1/sync`:
+
+| Route | Dashboard use | CSRF token |
+|-------|---------------|------------|
+| `GET /snapshot` | The read-only Vault page; the body is ciphertext | Not needed |
+| `GET /stats` | Storage usage and counts | Not needed |
+| `GET /settings` | Sync settings | Not needed |
+| `PATCH /settings` | Changing sync settings, such as history retention | Required; without it the request is `403` |
+
+A session cannot call `/sync/changes` (it writes the device's cursor) or
+`/sync/operations`, which still need a device credential, and a session call
+does not touch any device's `last_seen_at`. A device token is not needed or
+created for the web.
 
 Device-credential-authenticated API calls (the extension's sync traffic) are
 bearer-token authenticated, not cookie-authenticated, and are therefore not
@@ -277,8 +287,13 @@ per-minute cap tuned for login-sized traffic.
   `MAX_ACCOUNT_STORAGE_BYTES`, so a full restore point budget never blocks
   sync. A web session can list, pin and delete points but cannot download one.
   Another account's point is `404`.
-- All SQL is parameterized via `sqlx` compile-time-checked queries — no
-  string-built SQL.
+- Request data always reaches SQL as a bound parameter, through `sqlx`'s
+  compile-time-checked macros or its runtime `query` functions; no handler
+  builds SQL from request input. Only the operator tooling for backup,
+  restore and database migration formats statements (in
+  `server/src/database/`: `migrate.rs`, `postgres/restore.rs`,
+  `postgres/script.rs` and `sqlite/dump.rs`), and only from constants and
+  identifiers validated against the database catalog.
 
 ## 7. Logging and Auditing
 
@@ -389,6 +404,11 @@ discover them:
   More than ten login attempts a minute against one email, from anyone, get
   that email's logins throttled for a while. The alternative (no per-account limit) lets
   password guessing spread across many IPs go unthrottled.
+- **Registration reveals whether an email has an account.** `POST /auth/register`
+  answers `400` for an email that is already registered. The server sends no
+  email, so it has no way to answer the same in both cases. Close
+  registration once your accounts exist (`ALLOW_REGISTRATION=false`, §11);
+  the endpoint then answers `403` for every email before looking one up.
 - **Per-IP rate limits depend on a correctly configured proxy chain.** With the
   default trusted-proxy CIDRs (all private ranges), a client that reaches `web`
   from a private address, such as through Docker's userland proxy, rootless

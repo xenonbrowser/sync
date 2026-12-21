@@ -803,6 +803,11 @@ never block compaction indefinitely.
 
 ## 10. Sync HTTP API
 
+The sync routes take a device access token. A web session cookie reaches
+only `GET /sync/snapshot` (§10.3), `GET /sync/stats` and `GET`/`PATCH
+/sync/settings`; the `PATCH` also needs the CSRF token (`docs/security.md`
+§2). `/sync/changes` and `/sync/operations` accept a device only.
+
 ### 10.1 Download (cursor-based)
 
 ```http
