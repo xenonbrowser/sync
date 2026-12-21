@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { beforeEach, expect, test, vi } from "vitest";
 import { internal } from "../convex/_generated/api";
 import * as accounts from "../convex/accounts";
+import { digest } from "../convex/policy";
 import { backend, handlers, ok, post, rp, signup, stored, type Backend } from "./backend";
 
 type Session = { accountId: string; token: string };
@@ -292,6 +293,34 @@ test("deleting an account removes its lookup and invalidates its pending codes",
   expect(await rows(t)).toEqual([]);
   expect((await finish(t, pending.challenge, codes[0], owner)).status).toBe(401);
   expect((await finish(t, login.challenge, codes[1])).status).toBe(401);
+});
+
+// The route checks the code and opens the session in two transactions, so a
+// deletion can commit between them.
+test("a code checked while its account is deleted opens no session and leaves no lookup", async () => {
+  vi.useFakeTimers();
+  const t = backend();
+  const box = mailbox();
+  const owner = await signup(t);
+  await ok(attach(t, box, owner));
+  // A newer lookup key makes the check add a fingerprint for the account.
+  vi.stubEnv("XENON_EMAIL_KEYS", "2:" + key() + "," + process.env.XENON_EMAIL_KEYS);
+  const { challenge } = await ok(begin(t, alice));
+  const checked = await t.mutation(internal.email.verify, {
+    digest: await digest(challenge),
+    verifier: await digest(challenge + ":" + last(box)),
+  });
+  expect(checked).toEqual({ accountId: owner.accountId });
+  expect(await rows(t)).toHaveLength(2);
+  const { accountId, token } = owner;
+  const { confirmation } = await ok(post(t, "delete/begin", { accountId }, token));
+  await ok(post(t, "delete/finish", { accountId, confirmation }, token));
+  const open = () => t.mutation(internal.auth.openEmailSession, { accountId });
+  expect(await open()).toBe("denied");
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect(await open()).toBe("denied");
+  expect(await rows(t)).toEqual([]);
+  expect(await t.run(({ db }) => db.query("sessionProofs").collect())).toEqual([]);
 });
 
 test("rotation re-keys at email sign-in and retiring the old key purges what remains", async () => {

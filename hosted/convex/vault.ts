@@ -288,7 +288,12 @@ export const reset = internalMutation({
   },
 });
 
+// Rows per erasure pass, each pass deleting from one table. A snapshot keeps
+// up to 18 layers of up to 24 KiB ciphertext, about 450 KiB, so 64 of them
+// would read past Convex's 16 MiB per transaction once a raised account quota
+// holds that many; 16 stay near 7 MiB.
 const batch = 64;
+const snapshotBatch = 16;
 
 // The resumable erasure path: delete the account's encrypted records and
 // files in bounded passes, then release their usage. Retired bytes count
@@ -331,7 +336,7 @@ export const erase = internalMutation({
         db
           .query("snapshots")
           .withIndex("by_object", (q) => q.eq("accountId", accountId))
-          .take(batch),
+          .take(snapshotBatch),
       () =>
         db
           .query("earlierLayers")
@@ -346,7 +351,7 @@ export const erase = internalMutation({
     for (const scan of scans) {
       const rows = await scan();
       for (const row of rows) await db.delete(row._id);
-      if (rows.length === batch) {
+      if (rows.length) {
         await scheduler.runAfter(0, internal.vault.erase, { accountId, generation });
         return null;
       }

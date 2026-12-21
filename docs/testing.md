@@ -96,7 +96,8 @@ the ledger deployment and run `pnpm --dir hosted run typecheck` from the root.
 
 From the root run `pnpm --dir hosted test`. Vitest loads the real schema,
 HTTP router and internal mutations into a fresh `convex-test` deployment
-for each case. The synthetic authenticator signs with disposable P-256
+for each case. It enforces Convex's per-transaction limits, such as 16 MiB
+read, so a function that would fail in production fails the test. The synthetic authenticator signs with disposable P-256
 keys. The [relying-party fixture](../hosted/tests/relying-party.json)
 models Apple associated domains and the web origin. It does not exercise
 a signed application or live DNS.
