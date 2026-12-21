@@ -20,7 +20,7 @@ path = "src/main.rs"
 axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.12", features = ["cookie"] }
 tokio = { version = "1", features = ["full"] }
-tower = { version = "0.5", features = ["limit"] }
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["cors", "trace", "compression-full", "timeout", "fs"] }
 sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "sqlite", "uuid", "chrono", "json", "migrate"] }
 serde = { version = "1", features = ["derive"] }
@@ -56,6 +56,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 libc = "0.2"
 
 [dev-dependencies]
+# Paused clock for the upload idle timeout tests.
+tokio = { version = "1", features = ["test-util"] }
 axum-test = { version = "21", features = ["ws"] }
 # An S3-compatible service in the test process, so no test reaches a real bucket.
 s3s = "0.17"

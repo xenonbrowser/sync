@@ -1,11 +1,8 @@
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::value::RawValue;
-
-use tower::limit::ConcurrencyLimitLayer;
 use uuid::Uuid;
 
 use crate::auth::extractors::{AnyAuthenticatedUser, AnyAuthorizedMutator};
@@ -28,22 +25,11 @@ use super::model::{
 const BODY_OVERHEAD_BYTES: usize = 64 * 1024;
 
 /// Max uploads read at once across all users, like `/sync/operations`.
-const MAX_CONCURRENT_UPLOADS: usize = 4;
+pub const MAX_CONCURRENT_UPLOADS: usize = 4;
 
-pub fn router(max_point_bytes: i64) -> Router<AppState> {
-    let body_limit = usize::try_from(max_point_bytes)
-        .unwrap_or(usize::MAX - BODY_OVERHEAD_BYTES)
-        .saturating_add(BODY_OVERHEAD_BYTES);
-    // Only the upload route gets the large body limit; the rest keep 2MB.
-    let upload_route = Router::new()
-        .route("/", post(upload))
-        .layer(DefaultBodyLimit::max(body_limit))
-        // Added last so it runs first, before any body bytes are read.
-        .layer(ConcurrencyLimitLayer::new(MAX_CONCURRENT_UPLOADS));
-
+pub fn router() -> Router<AppState> {
     Router::new()
-        .merge(upload_route)
-        .route("/", get(list))
+        .route("/", post(upload).get(list))
         .route(
             "/{id}",
             get(download).patch(set_pinned).delete(delete_point),
@@ -52,19 +38,26 @@ pub fn router(max_point_bytes: i64) -> Router<AppState> {
 }
 
 async fn upload(
-    device: AuthenticatedDevice,
     State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
+    request: Request,
 ) -> AppResult<Json<RestorePointMeta>> {
-    reject_if_protocol_too_old(&headers, &state)?;
+    // The route's own body limit: the per-point cap plus the JSON wrapper.
+    let body_limit = usize::try_from(state.config.restore_points.max_bytes)
+        .unwrap_or(usize::MAX - BODY_OVERHEAD_BYTES)
+        .saturating_add(BODY_OVERHEAD_BYTES);
+    let upload = state
+        .restore_point_upload_gate
+        .receive(&state, request, body_limit)
+        .await?;
+    let device = &upload.device;
+    reject_if_protocol_too_old(&upload.headers, &state)?;
     enforce(
         &state.rate_limiter,
         RESTORE_POINT_UPLOAD_LIMIT,
         &device.device_id.to_string(),
     )?;
 
-    let req: UploadRequest = serde_json::from_slice(&body)
+    let req: UploadRequest = serde_json::from_slice(&upload.body)
         .map_err(|e| AppError::Validation(format!("invalid request body: {e}")))?;
     let limits = &state.config.restore_points;
 
@@ -95,7 +88,7 @@ async fn upload(
 
     let meta = state
         .db
-        .save_restore_point(&device, &req, &state.config)
+        .save_restore_point(device, &req, &state.config)
         .await?;
     invalidate_stats_cache(device.user_id);
     Ok(Json(meta))

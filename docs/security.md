@@ -225,6 +225,18 @@ per-minute cap tuned for login-sized traffic.
   checked).
 - Explicit size limits: max request body size, max operations per upload
   batch, max payload size per operation.
+- Upload admission: the two large upload routes (`/sync/operations` and the
+  restore-point upload) read at most 16 and 4 bodies at once, which caps the
+  memory their bodies take. A request holds its slot while its body arrives,
+  so each route first authenticates the device, then lets one account have
+  at most 2 uploads in flight (further uploads from that account wait), and
+  only then takes a global slot. A body that sends nothing for 15 seconds
+  ends with `408` and frees both. One account therefore cannot hold every
+  slot by stalling its bodies, even behind a proxy that streams request
+  bodies instead of buffering them. What remains: several accounts acting
+  together can still fill the slots, two each. Closing registration once
+  your accounts exist (`ALLOW_REGISTRATION=false`) limits that to people who
+  already have an account.
 - Key material the clients depend on is shape-checked on every route that
   stores it (register, password change, recovery, recovery-code
   regeneration): `kdfSalt` must be 16 bytes of base64url, `kdfParams` exactly
@@ -233,7 +245,7 @@ per-minute cap tuned for login-sized traffic.
   rate-limit key or looked up.
 - Restore points (`docs/protocol.md` §16): a point's envelope is capped at
   `RESTORE_POINT_MAX_BYTES` (32 MiB by default) and its upload route has its own
-  body limit and a concurrency limit of 4. Per account the server also caps the
+  body limit and the upload admission above. Per account the server also caps the
   number of points, their total bytes and the number pinned
   (`RESTORE_POINT_MAX_PER_ACCOUNT`, `RESTORE_POINT_MAX_ACCOUNT_BYTES`,
   `RESTORE_POINT_MAX_PINNED`); these are separate from

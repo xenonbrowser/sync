@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::config::Config;
 use crate::middleware::rate_limit::RateLimiter;
+use crate::middleware::upload_gate::UploadGate;
 use crate::websocket::ConnectionRegistry;
 
 /// `(as_of, is_active)` per device id. See `AppState::device_revocation_cache`.
@@ -46,6 +47,11 @@ pub struct AppState {
     /// a DB transaction, so concurrent uploads from one device wait here
     /// instead of each holding a pool connection. Bounded by device count.
     pub upload_locks: Arc<DashMap<Uuid, Arc<Semaphore>>>,
+    /// Admission for `/sync/operations` (see `sync::routes::MAX_CONCURRENT_UPLOADS`).
+    pub sync_upload_gate: Arc<UploadGate>,
+    /// Admission for the restore-point upload
+    /// (see `restore_points::routes::MAX_CONCURRENT_UPLOADS`).
+    pub restore_point_upload_gate: Arc<UploadGate>,
     /// Limits concurrent `/snapshot` builds across the process to cap memory
     /// (see `sync::routes::SNAPSHOT_CONCURRENCY_LIMIT`).
     pub snapshot_semaphore: Arc<Semaphore>,
@@ -69,6 +75,12 @@ impl AppState {
             device_revocation_cache: Arc::new(DashMap::new()),
             web_session_cache: Arc::new(DashMap::new()),
             upload_locks: Arc::new(DashMap::new()),
+            sync_upload_gate: Arc::new(UploadGate::new(
+                crate::sync::routes::MAX_CONCURRENT_UPLOADS,
+            )),
+            restore_point_upload_gate: Arc::new(UploadGate::new(
+                crate::restore_points::routes::MAX_CONCURRENT_UPLOADS,
+            )),
             snapshot_semaphore: Arc::new(Semaphore::new(
                 crate::sync::routes::SNAPSHOT_CONCURRENCY_LIMIT,
             )),
