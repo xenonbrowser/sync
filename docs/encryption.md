@@ -933,10 +933,18 @@ sign-in at the limit always does. `@convex-dev/auth` issues ES256 JWT
 access tokens signed by the deployment key (verified via `auth.config.ts`),
 paired with `sessionProofs` for method and 5-minute freshness checks
 (`passkey`, `apple`, `google`, `github` qualify as fresh strong proof;
-`email` never does). The session core stores a SHA-256-hashed refresh token
-for each session internally, and no client receives one: the account API
-has no refresh route, so a session ends at its 15-minute expiry. Recheck access
-live against `components.auth.public.getSession` on every use. A bounded
+`email` never does). Only a passkey proof includes user verification. A
+social re-authentication proves that this browser completed a new sign-in
+round trip with the linked provider account in the last five minutes. It
+does not prove that the person entered a credential again, because the
+provider can answer from its existing browser session. The service sends
+Google `prompt=login` as a request the provider may ignore; GitHub and
+Apple document no parameter that forces a new login, and the service does
+not check when the person authenticated at the provider. The session core
+stores a SHA-256-hashed refresh token for each session internally, and no
+client receives one: the account API has no refresh route, so a session
+ends at its 15-minute expiry. Recheck access live against
+`components.auth.public.getSession` on every use. A bounded
 sweep removes expired proofs, ceremonies, and the service-wide minute
 counter. Account deletion revokes all sessions and calls `deleteUser` across
 every mounted auth component. The service retains the aggregate number
