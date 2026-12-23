@@ -1684,9 +1684,15 @@ The hosted workspace implements accounts, replication and the
 
 Use the deployment's HTTP actions endpoint with HTTPS, no redirects
 and JSON POST bodies of at most 16 KiB under `/api/xenon/v1/accounts/`.
-Only the configured web origin is allowed. Native clients may omit the
-HTTP Origin header. Both must supply the exact expected origin in WebAuthn
-client data. Values use unpadded base64url and expiry uses Unix milliseconds.
+The configured web origin may call every path. An installed browser extension
+(`chrome-extension://`, `moz-extension://` or `safari-web-extension://`) may
+call only `handoff/finish`, `inventory`, `logout`, `vault/initialize`,
+`recovery/begin`, `recovery/finish` and `pairing/begin`; the reply's
+`Access-Control-Allow-Origin` names the caller's origin. Every other origin,
+`null` included, is refused with 401. An extension's origin proves nothing:
+only the session or the handoff secret authorizes a call. Native clients may
+omit the HTTP Origin header. WebAuthn client data must carry the exact
+expected web origin. Values use unpadded base64url and expiry uses Unix milliseconds.
 
 Every path takes `POST` except `methods`, a `GET` with no session.
 
@@ -1700,6 +1706,8 @@ Every path takes `POST` except `methods`, a `GET` with no session.
 | `oauth/begin` | `provider` (`apple`, `google`, or `github`), `redirectTo` (must match the configured RP origin), and optional `reauth` | `redirect` URL and ephemeral `state` for PKCE authorization against `/oauth/<provider>/callback`. With `reauth`, Google's URL carries `prompt=login`, a request the provider may ignore: the provider can answer from its existing browser session, so a social re-authentication does not prove a credential was entered again. 503 `unavailable` when that provider is not configured. |
 | `oauth/finish` | `provider`, one-time `code` (returned as `convexAuthCode` on `redirectTo`; errors arrive as `convexAuthError`), `state`, optional `mode` (`signIn`, `link`, or `reauth`), and `accountId` with a live session for `link` (fresh) or `reauth` | Sign-in or re-auth returns the `finish` session fields (`method` set to the provider). Linking returns an empty object. 403 `closed` on new signup when registration is off; 409 `conflict` if already linked to another account. |
 | `oauth/remove` | `accountId` and `provider`, with a fresh strong session | Empty object. Ends every other session of the account and keeps the caller's. 409 `last` if removing it would leave zero strong sign-in methods, and no session ends. |
+| `handoff/begin` | `accountId` and `verifier`, the lowercase hex SHA-256 of an installed client's secret, with any live session except one opened by a handoff | Empty object. The holder of that secret can open one session within two minutes, while this session is live. A `verifier` already waiting is refused with 401. |
+| `handoff/finish` | Only `secret`, 32 random bytes in unpadded base64url. No session | The `finish` session fields (`method: "handoff"`). Works once. 409 `capacity` at the session limit spends the secret too. |
 | `inventory` | Only `accountId` and an HTTP `Authorization: Bearer <token>` header | `accountId`, enrolled `devices` count, `enrolled` device IDs in enrollment order, `vault` (`empty`, `ready`, `rotate` after a removal or `erasing` after a reset), `kit` (`none`, `unconfirmed` or `confirmed`), `deviceLimit`, `remainingBytes` under the account limit, `restorePoints` (how many are stored), `remainingPointBytes` under the restore point budget, `email` (whether a verified address is attached), `passkeys` (`id` and `createdAt` in creation order), and `providers` (linked social provider names). No grant, key, label, OAuth profile or credential data. Show each device under a generic alias. This is the web half of a user export. |
 | `logout` | Same as inventory | Empty object. This session is invalid immediately. |
 | `email/begin` | `email` alone to sign in, or `accountId` and `email` with a fresh strong session to attach or change the address | `challenge` and `expiresAt`. The same reply for known and unknown addresses. Only a known address, or the one being attached, receives a six-digit code. |
@@ -1764,7 +1772,8 @@ repeats the request's `nonce`.
 | `hello`          | Portal | None                                                                               | Is a client listening?                                                              |
 | `ready`          | Client | `actions`, the subset of `setup`, `pair`, `recover`, `restore`, and `vault`        | A client listens and advertises supported actions.                                  |
 | `open`           | Portal | `action`                                                                           | Open the client's screen for `action`.                                              |
-| `opened`         | Client | `action`                                                                           | The client shows that screen.                                                       |
+| `opened`         | Client | `action`, optional `verifier`                                                      | The client shows that screen. `verifier` asks for a session of its own.             |
+| `authorized`     | Portal | `action`, with the `nonce` of `open`                                               | The service accepted `verifier`. The client can redeem its secret now.              |
 | `declined`       | Client | `action`                                                                           | The client will not open it.                                                        |
 | `vault.unlock`   | Portal | None                                                                               | Request an explicit extension-approved Vault bridge session for this tab.           |
 | `vault.unlocked` | Client | `sessionId`, `capabilities` (`bookmarks`, `tabs`, `devices`, `edit`), `expiresAt`  | User approved in the client's own UI; ephemeral session opened in client memory.    |
@@ -1778,12 +1787,30 @@ repeats the request's `nonce`.
 | `vault.error`    | Client | `code` (`locked`, `invalid`, `unsupported`, `declined`, or `failed`)               | Session expired/locked, invalid URL/input, unsupported op, declined, or failed.     |
 
 No message carries an account ID, auth token, account key, wrap, or recovery
-kit. A client signs in with its own credentials and performs all encryption
-and decryption inside its own process. For `open`, the portal waits 800 ms for
+kit. A client performs all encryption and decryption inside its own process. For `open`, the portal waits 800 ms for
 `ready` and five seconds for `opened` or `declined`; without a reply, or
 without the action in `ready`, it tells the user that no compatible app
 answered. `opened` means only that the client's screen is showing: the portal
 shows a result only once `inventory` reports it.
+
+An extension cannot run the portal's passkey or social sign-in, because both
+are bound to the portal's origin. It gets its own management session, which
+`setup`, `pair` and `recover` need, like this:
+
+1. For each `open`, the client makes a new secret of 32 random bytes and
+   answers `opened` with `verifier`, the lowercase hex SHA-256 of the secret's
+   base64url text. The secret never leaves the client's own process until step 3.
+2. The portal calls `handoff/begin` with its own session, then posts
+   `authorized`. If the service refuses, it posts nothing and shows the error.
+3. The client sends the secret to `handoff/finish` and learns the account ID
+   and its token from that reply only. It redeems only after `authorized` for
+   the `nonce` it answered, and drops the secret after two minutes.
+
+The session lasts 15 minutes, is held in memory and can be signed out on its
+own. It counts like an email session: it can claim an empty vault, recover
+with a kit, request pairing, read the inventory and sign out, but cannot
+change sign-in methods, remove a device, start over, delete the account or
+authorize another client.
 
 For `vault`, only clients enrolled with the hosted service answer `hello` or
 serve the bridge; self-hosted and unconfigured clients stay silent. The portal

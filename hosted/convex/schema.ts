@@ -3,7 +3,8 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 // "add" enrolls another passkey on an existing account from a fresh strong session.
-export const purpose = v.union(v.literal("register"), v.literal("login"), v.literal("add"));
+// "handoff" lets an installed client open its own session, authorized by a portal session.
+export const purpose = v.union(v.literal("register"), v.literal("login"), v.literal("add"), v.literal("handoff"));
 export const oauthProvider = v.union(v.literal("apple"), v.literal("google"), v.literal("github"));
 export const authMethod = v.union(
   v.literal("passkey"),
@@ -11,6 +12,7 @@ export const authMethod = v.union(
   v.literal("google"),
   v.literal("github"),
   v.literal("email"),
+  v.literal("handoff"),
 );
 const expiry = { expiresAt: v.number() };
 const account = { accountId: v.string() };
@@ -169,7 +171,8 @@ export default defineSchema({
     .index("by_account", ["accountId", "expiresAt"])
     .index("by_expiry", ["expiresAt"]),
   // Per-session authentication method and freshness metadata for @convex-dev/auth sessions.
-  // A session opened by an email code carries method "email" and never counts as fresh proof.
+  // A session opened by an email code ("email") or for an installed client
+  // ("handoff") never counts as strong or fresh proof (policy.ts isStrong).
   sessionProofs: defineTable({
     ...account,
     sessionId: v.string(),
@@ -180,7 +183,8 @@ export default defineSchema({
     .index("by_session", ["sessionId"])
     .index("by_account", ["accountId", "expiresAt"])
     .index("by_expiry", ["expiresAt"]),
-  // Binds passkey registration / add ceremonies to rpId, 2-minute expiry, and (for add) the requesting session.
+  // Binds passkey registration / add ceremonies and client handoffs to rpId,
+  // 2-minute expiry, and (for add and handoff) the requesting session.
   passkeyCeremonies: defineTable({
     digest: v.string(),
     purpose,

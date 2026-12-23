@@ -129,6 +129,9 @@ function isReply(event: MessageEvent, nonce: string, types: readonly ReplyType[]
   );
 }
 
+const post = (message: Record<string, unknown>) =>
+  window.postMessage({ channel: HANDOFF_CHANNEL, v: HANDOFF_VERSION, ...message }, window.location.origin);
+
 function exchange(
   message: Record<string, unknown>,
   types: readonly ReplyType[],
@@ -146,7 +149,7 @@ function exchange(
     };
     const timer = setTimeout(() => done(null), timeoutMs);
     window.addEventListener("message", listen);
-    window.postMessage({ channel: HANDOFF_CHANNEL, v: HANDOFF_VERSION, nonce, ...message }, window.location.origin);
+    post({ nonce, ...message });
   });
 }
 
@@ -157,14 +160,27 @@ export async function detectClient(timeoutMs = 800): Promise<HandoffAction[] | n
   return HANDOFF_ACTIONS.filter((action) => (reply.actions as unknown[]).includes(action));
 }
 
+const VERIFIER = /^[0-9a-f]{64}$/;
+
 /** Asks the installed client to open `action`. "opened" only means its own
- * screen is showing: the portal learns the outcome from the service. */
-export async function openInClient(action: HandoffAction, timeoutMs = 5000): Promise<HandoffResult> {
+ * screen is showing: the portal learns the outcome from the service. A client
+ * that needs its own session answers with the hash of a secret it keeps.
+ * `authorize` hands that hash to the service, then the client is told to redeem. */
+export async function openInClient(
+  action: HandoffAction,
+  authorize: (verifier: string) => Promise<void>,
+  timeoutMs = 5000,
+): Promise<HandoffResult> {
   const actions = await detectClient();
   if (!actions?.includes(action)) return "unavailable";
   const reply = await exchange({ type: "open", action }, ["opened", "declined"], timeoutMs);
   if (!reply) return "unavailable";
-  return reply.type === "opened" && reply.action === action ? "opened" : "declined";
+  if (reply.type !== "opened" || reply.action !== action) return "declined";
+  if (typeof reply.verifier === "string" && VERIFIER.test(reply.verifier)) {
+    await authorize(reply.verifier);
+    post({ type: "authorized", action, nonce: reply.nonce });
+  }
+  return "opened";
 }
 
 export async function unlockClientVault(
@@ -228,8 +244,5 @@ export async function mutateClientVault(
 /** Sends a best-effort lock notice to the installed client so its ephemeral
  * bridge session closes immediately. */
 export function lockClientVault(sessionId: string): void {
-  window.postMessage(
-    { channel: HANDOFF_CHANNEL, v: HANDOFF_VERSION, nonce: crypto.randomUUID(), type: "vault.lock", sessionId },
-    window.location.origin,
-  );
+  post({ nonce: crypto.randomUUID(), type: "vault.lock", sessionId });
 }

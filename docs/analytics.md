@@ -99,6 +99,7 @@ slot, a minute or a MiB. None counts people.
 | `sessions.google` | counter | sessions | Management sessions opened with Google. |
 | `sessions.github` | counter | sessions | Management sessions opened with GitHub. |
 | `sessions.email` | counter | sessions | Management sessions opened with an email code. |
+| `sessions.handoff` | counter | sessions | Management sessions an installed client opened with the portal's authorization. |
 | `oauth.linked` | counter | accounts | Social sign-in providers linked onto an account. |
 | `oauth.removed` | counter | accounts | Social sign-in providers unlinked from an account. |
 | `email.linked` | counter | accounts | Addresses verified onto an account, at signup or later. |
@@ -172,7 +173,7 @@ clear text. Object content, titles and URLs stay encrypted.
 
 `<route>` is one of `begin`, `finish`, `inventory`, `logout`, `email_begin`,
 `email_finish`, `email_remove`, `passkeys_begin`, `passkeys_remove`, `oauth_begin`,
-`oauth_finish`, `oauth_remove`, `vault_initialize`, `recovery_begin`,
+`oauth_finish`, `oauth_remove`, `handoff_begin`, `handoff_finish`, `vault_initialize`, `recovery_begin`,
 `recovery_finish`, `pairing_begin`, `devices_revoke`, `reset_begin`,
 `reset_finish`, `delete_begin` and `delete_finish`. `<outcome>` is the status
 class: `ok` (2xx), `denied` (401), `limited` (429), `unavailable` (503),
@@ -190,7 +191,7 @@ property means a value below 10.
 | Adoption | Accounts | `accounts.total`, `accounts.with_email`, `accounts.without_email` |
 | Adoption | Signups and deletions | `accounts.created`, `accounts.deleted`, `accounts.reset` |
 | Adoption | Connected devices | `accounts.devices.0` through `accounts.devices.9_plus`, as a stacked bar |
-| Adoption | Sign-in by method | `sessions.passkey`, `sessions.apple`, `sessions.google`, `sessions.github`, `sessions.email` |
+| Adoption | Sign-in by method | `sessions.passkey`, `sessions.apple`, `sessions.google`, `sessions.github`, `sessions.email`, `sessions.handoff` |
 | Feature usage | Operations by collection | `operations.accepted.bookmarks`, `operations.accepted.tabs`, `operations.accepted.settings`, `operations.accepted.rules` |
 | Feature usage | Restore points | `points.published.*`, `points.restored` |
 | Feature usage | Pairing and recovery | `pairing.requested`, `pairing.collected`, `pairing.denied`, `pairing.expired`, `recovery.completed`, `recovery.refused` |

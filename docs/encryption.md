@@ -911,8 +911,9 @@ mail processor receives an unwrapped content key.
 2. **Initialize once.** A freshly authenticated installed client claims the
    empty vault by conditional creation, generates a random 32-byte AK and
    establishes the first device grant and verified kit. A concurrent loser
-   must join the existing vault. A portal may hand off a single-use request
-   ID to a compatible installed client. It must never receive a pairing
+   must join the existing vault. A portal may authorize a compatible
+   installed client's own limited session by the hash of a single-use secret
+   that client keeps. It must never receive that secret, a pairing
    secret, recovery code, key, decrypted label or content preview.
 3. **Join.** Bind a one-use request to account, generation, intended device,
    requester public key and expiry. Offer QR and manual transfer between
@@ -967,14 +968,15 @@ ticket code.
 
 Up to eight active management sessions per account expire independently
 after 15 minutes. At that limit a strong sign-in (a passkey or a social
-provider, re-authentication included) ends the email session closest to
+provider, re-authentication included) ends the weak session closest to
 expiry and proceeds, so control of the mailbox alone cannot keep the owner
-out. With eight strong sessions it returns 409 `capacity`, and an email
-sign-in at the limit always does. `@convex-dev/auth` issues ES256 JWT
+out. Weak sessions are those opened by an email code or handed to an
+installed client. With eight strong sessions it returns 409 `capacity`, and
+a weak sign-in at the limit always does. `@convex-dev/auth` issues ES256 JWT
 access tokens signed by the deployment key (verified via `auth.config.ts`),
 paired with `sessionProofs` for method and 5-minute freshness checks
 (`passkey`, `apple`, `google`, `github` qualify as fresh strong proof;
-`email` never does). Only a passkey proof includes user verification. A
+`email` and `handoff` never do). Only a passkey proof includes user verification. A
 social re-authentication proves that this browser completed a new sign-in
 round trip with the linked provider account in the last five minutes. It
 does not prove that the person entered a credential again, because the
@@ -1071,7 +1073,7 @@ pairs again. That removal still requires rotation, because the service
 cannot tell whether the grant was opened.
 
 A trusted device or a passkey session can remove a device. A session
-opened by an email code cannot. Removal deletes the grant and live
+opened by an email code or a client handoff cannot. Removal deletes the grant and live
 listener. The removed device's uncollected approvals become unusable, and
 new operations, labels and live tabs return `rotation_required` until a
 remaining client rotates. The

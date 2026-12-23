@@ -143,7 +143,9 @@ export function InventoryView({ title, children }: { title: string; children: (i
  * keys, pairing, recovery and restoring content. */
 export function HandoffButton({ action, label }: { action: HandoffAction; label: string }) {
   const { t } = useTranslation();
+  const { authorizeClient } = useHostedSession();
   const [result, setResult] = useState<HandoffResult | "waiting" | null>(null);
+  const [error, setError] = useState<string | null>(null);
   return (
     <span className="inline-flex flex-col items-end gap-2">
       <IconActionButton
@@ -152,14 +154,18 @@ export function HandoffButton({ action, label }: { action: HandoffAction; label:
         disabled={result === "waiting"}
         aria-busy={result === "waiting" || undefined}
         onClick={() => {
+          setError(null);
           setResult("waiting");
-          void openInClient(action).then(setResult);
+          void openInClient(action, authorizeClient).then(setResult, (err: unknown) => {
+            setResult(null);
+            setError(errorText(err));
+          });
         }}
       >
         <AppWindow aria-hidden="true" />
       </IconActionButton>
       <span aria-live="polite" className="max-w-xs text-start text-xs text-xn-text-secondary">
-        {result && result !== "waiting" && t(`hosted.handoff.${result}`)}
+        {error ?? (result && result !== "waiting" && t(`hosted.handoff.${result}`))}
       </span>
     </span>
   );

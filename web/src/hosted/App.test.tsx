@@ -244,6 +244,54 @@ describe("Xenon Account portal", () => {
     }
   });
 
+  it("authorizes the installed client's own session by the hash it sent, then tells it", async () => {
+    const verifier = "ab".repeat(32);
+    const receiver = installHandoffReceiver({ actions: ["pair"], answer: "opened", verifier });
+    routes["handoff/begin"] = () => {
+      expect(receiver.received.map((message) => message.type)).toEqual(["hello", "open"]);
+      return { body: {} };
+    };
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      await openPage(user, "Devices");
+      await user.click(await screen.findByRole("button", { name: "Add a device in Xenon" }));
+
+      expect(await screen.findByText(/Xenon is open\. Finish there\./)).toBeInTheDocument();
+      expect(callsTo("handoff/begin")).toEqual([
+        expect.objectContaining({ body: { accountId: ACCOUNT, verifier }, authorization: `Bearer ${TOKEN}` }),
+      ]);
+      await waitFor(() => expect(receiver.received).toHaveLength(3));
+      const [, open, authorized] = receiver.received;
+      expect(authorized).toEqual({
+        channel: "xenon-account-handoff",
+        v: 1,
+        type: "authorized",
+        action: "pair",
+        nonce: open.nonce,
+      });
+    } finally {
+      receiver.stop();
+    }
+  });
+
+  it("reports a refused client session and never tells the client it was authorized", async () => {
+    const receiver = installHandoffReceiver({ actions: ["pair"], answer: "opened", verifier: "ab".repeat(32) });
+    routes["handoff/begin"] = () => ({ status: 429, body: { error: "limited" } });
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      await openPage(user, "Devices");
+      await user.click(await screen.findByRole("button", { name: "Add a device in Xenon" }));
+
+      expect(await screen.findByText("Too many requests. Wait a minute and try again.")).toBeInTheDocument();
+      expect(screen.queryByText(/Xenon is open/)).not.toBeInTheDocument();
+      expect(receiver.received.map((message) => message.type)).toEqual(["hello", "open"]);
+    } finally {
+      receiver.stop();
+    }
+  });
+
   it("says no app answered when no compatible client is installed", async () => {
     renderPortal();
     const user = await signInWithPasskey();
