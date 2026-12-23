@@ -56,11 +56,14 @@ export function chooseCollections(next: Pick<HostedChoices, Collection | "tabGro
     const withdrawsTabs = current.tabs && (!choices.tabs || (current.tabGroups && !choices.tabGroups));
     if (withdrawsTabs) await withdrawOpenTabs(choices.tabs);
     try {
-      // While the service still takes them. What it holds back for a reason
-      // of its own doesn't keep the user from choosing.
-      await uploadPending().catch((err: unknown) => {
-        if (!(err instanceof UploadHeldError)) throw err;
-      });
+      // While the service still takes them. The end of what this browser
+      // shared has to arrive: nothing here remembers it afterwards. Anything
+      // else held back doesn't keep the user from choosing.
+      try {
+        while (await uploadPending());
+      } catch (err) {
+        if (withdrawsTabs || !(err instanceof UploadHeldError)) throw err;
+      }
       if (changed.length > 0) await selectCollections({ ...device, choices });
     } catch (err) {
       if (withdrawsTabs) captureOpenTabs();

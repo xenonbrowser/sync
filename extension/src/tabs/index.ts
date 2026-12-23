@@ -695,12 +695,13 @@ export async function flushTabEvents(events: QueuedTabEvent[]): Promise<void> {
   const stashed = drainStashedBackgroundTitles();
   if (stashed.length > 0) events = [...stashed, ...events];
   if (isHosted(device)) {
-    events = events.filter((e) => !("tab" in e) || !e.tab.url || isShareableUrl(e.tab.url));
+    // A shared tab that goes to such a page ends for the other devices.
+    events = events.map((e) =>
+      "tab" in e && e.tab.url && !isShareableUrl(e.tab.url) ? removalOf(TAB_TYPE, e.tab.id!) : e,
+    );
   }
   // A tab says nothing about its group while groups are off.
   if (!capture.tabGroups) events = events.map((e) => ("tab" in e ? { ...e, tab: { ...e.tab, groupId: -1 } } : e));
-  if (events.length === 0) return;
-
   if (events.length === 1 && events[0].kind === "tabActivated") {
     await flushLoneActivation(events[0].activeInfo);
     return;

@@ -96,6 +96,37 @@ it("takes its tabs back when it stops sharing them", async () => {
   expect(await elsewhere(desktop)).toEqual([]);
 });
 
+it("goes on sharing, and says why, while the account can't take its tabs back", async () => {
+  const { account, laptop, desktop } = await twoBrowsers({ tabs: true });
+  const keyChange = (rotate: boolean) =>
+    account.t.run(async ({ db }) => {
+      for (const row of await db.query("accounts").collect()) await db.patch(row._id, { rotate });
+    });
+  await keyChange(true);
+
+  expect(await laptop.choose({ tabs: false })).toMatchObject({ ok: false, error: { code: "rotation_required" } });
+  expect((await laptop.use(({ db }) => db.getDevice()))?.choices?.tabs).toBe(true);
+
+  await keyChange(false);
+  expect(await laptop.choose({ tabs: false })).toMatchObject({ ok: true });
+  await account.converge(desktop);
+  expect(await elsewhere(desktop)).toEqual([]);
+});
+
+it("ends a shared tab for the others while it shows a page it must not share", async () => {
+  const { account, laptop, desktop } = await twoBrowsers({ tabs: true });
+  const [trip] = laptop.fake.tabs.keys();
+  const urls = async () => (await elsewhere(desktop)).map(({ url }) => url);
+
+  laptop.user((fake) => fake.updateTab(trip, { url: "https://account.xenonbrowser.com/verify?token=synthetic" }));
+  await account.converge(laptop, desktop);
+  expect(await urls()).toEqual(["https://news.example/"]);
+
+  laptop.user((fake) => fake.updateTab(trip, { url: "https://trip.example/seats" }));
+  await account.converge(laptop, desktop);
+  expect(await urls()).toEqual(["https://news.example/", "https://trip.example/seats"]);
+});
+
 it("sends a tab to a connected device at once", async () => {
   const { laptop, desktop } = await twoBrowsers({ tabs: false });
 

@@ -1948,12 +1948,14 @@ kept with it.
 - Turning bookmarks off keeps the browser's bookmarks and forgets which account
   objects they are. Turning them on later is a first merge again. Turning tabs
   or groups off first ends (`close`, `delete`) what this device shared of them.
+  Until the service accepted that, they stay on and the client says why.
 - Another device's tab opens only when the user asks, as a copy: it is a new tab
   of this device, and the original stays open and listed where it is. At start
   a device ends the tabs of its previous session.
 - Never send, list or offer a tab of a private window, an address other than
   `http:` and `https:`, one that holds a user name or password, or a page of the
-  account portal or account service.
+  account portal or account service. A shared tab that goes to one is closed for
+  the other devices.
 
 ### 18.3 Data operations and retries
 

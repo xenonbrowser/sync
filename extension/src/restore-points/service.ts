@@ -13,6 +13,7 @@ import {
   type RestorePointMeta,
 } from "../api/client";
 import { getDevice } from "../storage/db";
+import { UploadHeldError } from "../sync/engine";
 import { createQueuedRestorePoint } from "./create";
 import { drainOutbox, listOutbox, type OutboxItem } from "./outbox";
 import {
@@ -35,7 +36,7 @@ export type ServiceResult<T> = ({ ok: true } & T) | { ok: false; error: ServiceE
 
 /** Maps what can go wrong into a code the popup knows. */
 export function toServiceError(err: unknown): ServiceError {
-  if (err instanceof RestoreError) return { code: err.code, message: err.message };
+  if (err instanceof RestoreError || err instanceof UploadHeldError) return { code: err.code, message: err.message };
   if (err instanceof BookmarksNotReadyError) return { code: "bookmarks_not_ready", message: err.message };
   if (err instanceof ReauthRequiredError) return { code: "reauth", message: "Sign in again to use restore points." };
   if (err instanceof ApiError) {
