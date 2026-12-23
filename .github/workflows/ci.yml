@@ -336,7 +336,8 @@ jobs:
           else
             pnpm --dir ../web exec playwright-core install --with-deps "${browsers[@]}"
           fi
-      - run: pnpm run design:check
+      # A release may check out a commit from before the extension had this audit.
+      - run: pnpm run --if-present design:check
 
   web:
     name: web / test (typecheck, tests, build, design)

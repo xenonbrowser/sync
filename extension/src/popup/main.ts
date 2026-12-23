@@ -994,6 +994,9 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
     serverSupportsSendTab().catch(() => false),
   ]);
 
+  // The user may have opened another view meanwhile.
+  if (connectedView !== "status") return;
+
   // Restore points need bookmark sync, a finished first import and a server
   // that has them; without those the button isn't shown at all.
   if (device.initialImportCompletedAt && settings?.syncBookmarks !== false && restorePointsSupported) {
@@ -1003,7 +1006,10 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
     );
   }
 
-  app.innerHTML = `
+  // Parts that load later go into this view, so they leave with it.
+  const view = document.createElement("div");
+  view.className = "stack";
+  view.innerHTML = `
     <div class="status-card">
       <span class="dot ${statusDotClass(response.status)}"></span>
       <div class="status-text">
@@ -1012,7 +1018,8 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
       </div>
     </div>
   `;
-  const statusCard = app.querySelector<HTMLElement>(".status-card")!;
+  app.replaceChildren(view);
+  const statusCard = view.querySelector<HTMLElement>(".status-card")!;
   const syncNow = iconButton("sync", t("statusview_syncNow"), { tone: "primary", below: true });
   syncNow.id = "sync-now";
   statusCard.append(syncNow);
@@ -1021,7 +1028,7 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
   // as textContent, never markup.
   if ((response.status === "error" || response.status === "needs_reauth") && response.errorDetail) {
     const codeKey = `statusErr_${response.errorCode}`;
-    app.append(statusLine(response.errorCode && hasMessage(codeKey) ? t(codeKey) : response.errorDetail, "error"));
+    view.append(statusLine(response.errorCode && hasMessage(codeKey) ? t(codeKey) : response.errorDetail, "error"));
   }
 
   // Read-only: rulesets are managed from the dashboard (docs/protocol.md §17).
@@ -1038,16 +1045,16 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
         .join(" "),
     );
     line.id = "rulesets-line";
-    app.append(line);
+    view.append(line);
   }
 
-  if (authRequests.length > 0) app.append(await renderAuthRequests(device, authRequests));
+  if (authRequests.length > 0) view.append(await renderAuthRequests(device, authRequests));
 
   if ((await chrome.storage.local.get(OLDER_HISTORY_OFFER_KEY))[OLDER_HISTORY_OFFER_KEY]) {
     const olderHistory = button(t("statusview_olderHistory"));
     olderHistory.id = "sync-older-history";
     olderHistory.title = t("statusview_olderHistoryTitle");
-    app.append(olderHistory);
+    view.append(olderHistory);
     olderHistory.addEventListener("click", async () => {
       const message = statusLine();
       olderHistory.replaceWith(message);
@@ -1073,7 +1080,7 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
     }
   });
 
-  if (sendTabSupported) app.appendChild(renderSendTabSection());
+  if (sendTabSupported) view.append(renderSendTabSection());
 
   if (settings?.tabRestorePolicy === "ask") {
     const { items: initial, total: totalCount } = await getPendingTabRestoresPage(PENDING_RESTORE_PAGE_SIZE);
@@ -1093,13 +1100,13 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
         await render();
       },
     );
-    if (restoreSection) app.appendChild(restoreSection);
+    if (restoreSection) view.append(restoreSection);
   }
 
   const footer = document.createElement("div");
   footer.className = "item-meta";
   footer.textContent = t("statusview_signedInAs", { email: device.email });
-  app.appendChild(footer);
+  view.append(footer);
 }
 
 interface SendTarget {

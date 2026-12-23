@@ -304,6 +304,7 @@ export async function routeAccountService(context, state, origin, problem) {
     "GET /version": { restorePoints: true, sendTab: true, rulesets: true },
     "GET /sync/settings": settings,
     "GET /devices/auth-requests": state.authRequests ?? [],
+    "POST /auth/requests/request-1/poll": { status: "pending" },
   };
   await context.route("**/*", async (route) => {
     const request = route.request();
