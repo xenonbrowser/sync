@@ -75,7 +75,7 @@ groups. That isn't a foundation Xenon Sync can promise to keep working.
 ## Moving from Safari to a Chromium-based browser
 
 To use Xenon Sync, switch to Helium or another Chromium-based browser (Chrome,
-Brave, Edge, Vivaldi, ...), bring your Safari bookmarks over, then install the
+Brave, Vivaldi, ...), bring your Safari bookmarks over, then install the
 extension.
 
 1. **Export from Safari.** In Safari, choose **File > Export Browsing Data to

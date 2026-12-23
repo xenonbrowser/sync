@@ -21,7 +21,7 @@
   ],
   "browser_specific_settings": {
     "gecko": {
-      "id": "xenon-sync@kil.dev",
+      "id": "sync@xenonbrowser.com",
       "strict_min_version": "159.0",
       "data_collection_permissions": {
         "required": [
