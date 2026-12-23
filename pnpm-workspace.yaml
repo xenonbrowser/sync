@@ -7,6 +7,6 @@ packages:
 # `pnpm --dir web run design:update` proposes newer releases (CONTRIBUTING.md,
 # "Design updates"); Dependabot leaves this package alone.
 catalog:
-  "@xenonbrowser/design": "github:xenonbrowser/design#9f1141715734e11415ed23551c77d0624c65530c"
+  "@xenonbrowser/design": "github:xenonbrowser/design#646717543b3ad50f181cdaaed39d8c983a8503bc"
 allowBuilds:
   esbuild: false

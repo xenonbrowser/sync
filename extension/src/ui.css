@@ -50,7 +50,7 @@
     block-size: 1.5rem;
     border-radius: var(--xn-radius-sm);
     background:
-      url("@xenonbrowser/design/assets/symbol.svg") center / 1.125rem no-repeat,
+      url("@xenonbrowser/design/assets/sync-symbol.svg") center / 1.125rem no-repeat,
       linear-gradient(180deg, var(--xn-brand-indigo-800), var(--xn-brand-indigo-950));
   }
 

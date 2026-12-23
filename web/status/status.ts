@@ -349,7 +349,7 @@ export function renderPage(feed: Feed, now: Date): string {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Current status of the managed Xenon Sync service." />
     <title>Xenon Sync Status</title>
-    <link rel="icon" type="image/svg+xml" href="./vendor/xenon-design/assets/symbol.svg" />
+    <link rel="icon" type="image/svg+xml" href="./vendor/xenon-design/assets/sync-icon.svg" />
     <link rel="stylesheet" href="./vendor/xenon-design/styles/index.css" />
     <link rel="stylesheet" href="./status.css" />
     <script src="./status.js"></script>
@@ -361,7 +361,7 @@ export function renderPage(feed: Feed, now: Date): string {
       <header data-xn-header class="xn-status-header">
         <a data-xn-brand href="./">
           <span aria-hidden="true" class="xn-status-brand-badge">
-            <img src="./vendor/xenon-design/assets/symbol.svg" alt="" width="24" height="24" />
+            <img src="./vendor/xenon-design/assets/sync-symbol.svg" alt="" width="24" height="24" />
           </span>
           <span data-xn-font="display">Xenon Sync Status</span>
         </a>
