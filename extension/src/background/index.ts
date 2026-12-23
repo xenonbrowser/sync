@@ -86,6 +86,8 @@ import {
   setTabGroupsCaptureEnabled,
   setTabsCaptureEnabled,
 } from "../tabs";
+import { isHosted } from "../hosted/service";
+import { retryAccess } from "../hosted/vault";
 import { failedRulesetCount, onRulesChanged, refreshRulesets } from "../rulesets/fetch";
 import { getLoadedRulesets, invalidateRulesetsMemory } from "../rulesets";
 import { handleTabSend } from "../send-tab/receive";
@@ -348,6 +350,15 @@ async function initializeCaptureForSettings(): Promise<void> {
   // Independent of settings, so an offline settings fetch doesn't skip it.
   void ensureWebSocketConnected();
 
+  // Nothing of this browser is part of a Xenon Account yet: no import to do or
+  // to mark as done, and no listener to attach. Reading what the account holds
+  // needs none of it.
+  if (isHosted(device)) {
+    applyCaptureToggles({ bookmarks: false, history: false, tabs: false, tabGroups: false });
+    void runSyncCycle().catch((e) => console.error("Xenon Sync: first sync after connecting failed", e));
+    return;
+  }
+
   // The live/bulk history boundary must be fixed before live capture can
   // see a single visit, or a visit during the bookmark backfill would be
   // counted by both paths. Set once per device and never recomputed.
@@ -512,6 +523,7 @@ function invalidateMemoryCaches(): void {
 }
 
 type PopupMessage =
+  | { type: "HANDOFF_SCREEN"; requestId: string; verifier?: string }
   | { type: "SYNC_NOW" }
   | { type: "RESTORE_TAB"; objectId: string }
   | { type: "RESTORE_ALL_TABS" }
@@ -533,7 +545,11 @@ type PopupMessage =
 
 async function handleMessage(message: PopupMessage | undefined): Promise<unknown> {
   switch (message?.type) {
+    case "HANDOFF_SCREEN":
+      return portalBridge.screenReady(message.requestId, message.verifier);
     case "SYNC_NOW": {
+      await retryAccess();
+      void ensureWebSocketConnected();
       await runSyncCycle();
       await updateBadge(true);
       return { ok: true };
@@ -633,7 +649,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
 });
 
 chrome.windows?.onRemoved?.addListener((windowId) => {
-  portalBridge.onApprovalWindowClosed(windowId);
+  portalBridge.onWindowClosed(windowId);
 });
 
 chrome.runtime.onMessage.addListener(

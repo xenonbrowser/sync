@@ -210,7 +210,7 @@ function assertSaneKdfParams(kdfParams: KdfParams, salt: Uint8Array): void {
   }
 }
 
-async function hkdfSha256(ikmBytes: Uint8Array, info: string, lengthBits = 256): Promise<Uint8Array> {
+export async function hkdfSha256(ikmBytes: Uint8Array, info: string, lengthBits = 256): Promise<Uint8Array> {
   const ikm = await crypto.subtle.importKey("raw", ikmBytes.buffer as ArrayBuffer, "HKDF", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
     {
@@ -258,11 +258,12 @@ interface WrappedAccountKeyEnvelope {
   ciphertext: string;
 }
 
-// No AAD: the key is wrapped at registration, before the server has
-// assigned a user id, so there is nothing stable and authenticated to bind.
-export function wrapAccountKey(kek: Uint8Array, accountKey: Uint8Array): string {
+// A custom server's wrap has no AAD: the key is wrapped at registration,
+// before the server has assigned a user id, so there is nothing stable and
+// authenticated to bind. A hosted recovery kit passes its context.
+export function wrapAccountKey(kek: Uint8Array, accountKey: Uint8Array, context?: string): string {
   const nonce = randomBytes(24);
-  const ciphertext = xchacha20poly1305(kek, nonce).encrypt(accountKey);
+  const ciphertext = xchacha20poly1305(kek, nonce, contextBytes(context)).encrypt(accountKey);
   const envelope: WrappedAccountKeyEnvelope = {
     v: 1,
     alg: "xchacha20poly1305",
@@ -273,10 +274,12 @@ export function wrapAccountKey(kek: Uint8Array, accountKey: Uint8Array): string 
 }
 
 /** Throws (AEAD failure) if `kek` is wrong, i.e. the password was wrong. */
-export function unwrapAccountKey(kek: Uint8Array, wrapped: string): Uint8Array {
+export function unwrapAccountKey(kek: Uint8Array, wrapped: string, context?: string): Uint8Array {
   const envelope = JSON.parse(wrapped) as WrappedAccountKeyEnvelope;
-  return xchacha20poly1305(kek, fromB64(envelope.nonce)).decrypt(fromB64(envelope.ciphertext));
+  return xchacha20poly1305(kek, fromB64(envelope.nonce), contextBytes(context)).decrypt(fromB64(envelope.ciphertext));
 }
+
+const contextBytes = (context?: string) => (context === undefined ? undefined : sharedTextEncoder.encode(context));
 
 // SDEK derivation is pure in (ak, keyVersion). Keyed by the full key (a
 // collision would mean using the wrong key) and FIFO-bounded so old account
@@ -419,7 +422,7 @@ export async function generateAuthRequestKeyPair(): Promise<AuthRequestKeyPair> 
 }
 
 // Crockford base32, as in the dashboard's recovery codes: no I, L, O or U.
-const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /** The phrase both sides of a request show, so the user can tell their own
  * request from someone else's, or from a key a hostile server swapped in:
@@ -435,11 +438,15 @@ export async function authRequestFingerprint(publicKeyB64: string): Promise<stri
 }
 
 /** First 80 bits of `bytes` as `XXXX-XXXX-XXXX-XXXX`. */
-function crockfordPhrase(bytes: Uint8Array): string {
+const crockfordPhrase = (bytes: Uint8Array): string => toCrockford(bytes.subarray(0, 10));
+
+/** Groups of four Crockford base32 characters. The bit length of `bytes` must
+ * be a multiple of 20. */
+export function toCrockford(bytes: Uint8Array): string {
   let bits = 0;
   let value = 0;
   let text = "";
-  for (const byte of bytes.subarray(0, 10)) {
+  for (const byte of bytes) {
     value = (value << 8) | byte;
     bits += 8;
     while (bits >= 5) {
@@ -481,8 +488,9 @@ interface AuthRequestKeyEnvelope {
 }
 
 /** Approver side: encrypts the account key to a new browser's request. The
- * request id is the associated data, so the server can't hand this
- * ciphertext to a different request. */
+ * request id (on the hosted service, its whole context: hosted/crypto.ts) is
+ * the associated data, so the server can't hand this ciphertext to a
+ * different request. */
 export async function encryptAccountKeyForRequest(
   accountKeyB64: string,
   requesterPublicKeyB64: string,

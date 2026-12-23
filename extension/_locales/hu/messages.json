@@ -700,5 +700,281 @@
   },
   "about_sourceLink": {
     "message": "Forráskód"
+  },
+  "setup_customServer": {
+    "message": "Saját szerver használata"
+  },
+  "approve_unlockTitle": {
+    "message": "Feloldod a széfet ezen a lapon?"
+  },
+  "approve_unlockBody": {
+    "message": "Ez az oldal ezután megtekintheti és szerkesztheti a szinkronizált könyvjelzőidet, lapjaidat és eszközneveidet, amíg nem zárolod. A kulcsaid a Xenon Syncben maradnak."
+  },
+  "approve_unlock": {
+    "message": "Feloldás"
+  },
+  "approve_deleteTitle": {
+    "message": "Törlöd a mappát és a tartalmát?"
+  },
+  "approve_deleteBody": {
+    "message": "A(z) „{folder}” mappa és teljes tartalma (elemek: {items}) itt és a csatlakoztatott eszközeiden is törlődik."
+  },
+  "approve_deleteBodyUnnamed": {
+    "message": "Ez a mappa és teljes tartalma (elemek: {items}) itt és a csatlakoztatott eszközeiden is törlődik."
+  },
+  "approve_delete": {
+    "message": "Mappa törlése"
+  },
+  "hosted_title": {
+    "message": "Xenon Account"
+  },
+  "hosted_choiceBody": {
+    "message": "Regisztrálj vagy jelentkezz be itt: {site}. Az e-mail-cím nem kötelező. A titkosítási kulcsaid a böngészőidben maradnak."
+  },
+  "hosted_choose": {
+    "message": "Xenon Account használata"
+  },
+  "hosted_waitTitle": {
+    "message": "Folytasd a Xenon Accountban"
+  },
+  "hosted_waitBody": {
+    "message": "Jelentkezz be, nyisd meg az Eszközök oldalt, és válaszd a beállítást vagy az eszköz hozzáadását. A következő lépés a bővítmény saját ablakában nyílik meg."
+  },
+  "hosted_openPortal": {
+    "message": "Xenon Account megnyitása"
+  },
+  "hosted_authorizing": {
+    "message": "Várakozás, hogy a Xenon Account megerősítse a bejelentkezésedet…"
+  },
+  "hosted_notAuthorized": {
+    "message": "A Xenon Account nem erősítette meg a bejelentkezésedet. Zárd be ezt az ablakot, és kezdd újra onnan."
+  },
+  "hosted_sessionEnded": {
+    "message": "Ez a bejelentkezés lejárt. Zárd be ezt az ablakot, és kezdd újra a Xenon Accountból."
+  },
+  "hosted_erasing": {
+    "message": "A fiók korábbi adatainak törlése még tart. Próbáld újra később."
+  },
+  "hosted_setupTitle": {
+    "message": "Állítsd be a fiókodat"
+  },
+  "hosted_setupBody": {
+    "message": "Ez a böngésző létrehozza a titkosítási kulcsodat. Ezután elmentesz egy helyreállítási csomagot: enélkül az eszközeid elvesztésével az adataid is elvesznek."
+  },
+  "hosted_setupSubmit": {
+    "message": "Beállítás"
+  },
+  "hosted_pairTitle": {
+    "message": "A böngésző hozzáadása"
+  },
+  "hosted_pairBody": {
+    "message": "Egy, a fiókhoz már csatlakozó eszköznek jóvá kell hagynia."
+  },
+  "hosted_pairSubmit": {
+    "message": "Jóváhagyás kérése"
+  },
+  "hosted_useKit": {
+    "message": "Inkább helyreállítási csomagot használok"
+  },
+  "hosted_recoverTitle": {
+    "message": "Helyreállítás a csomagoddal"
+  },
+  "hosted_recoverBody": {
+    "message": "A csomag egyszer használható. Rögtön utána kapsz egy újat."
+  },
+  "hosted_recoverSubmit": {
+    "message": "Helyreállítás"
+  },
+  "hosted_useDevice": {
+    "message": "Inkább egy másik eszközt kérek meg"
+  },
+  "hosted_pairWaitBody": {
+    "message": "Olvasd be a kódot egy csatlakoztatott eszközzel, vagy nyisd meg ott a Xenon Syncet, és keresd meg ezt a kérést. Csak akkor hagyd jóvá, ha ezt a kifejezést mutatja:"
+  },
+  "hosted_qrLabel": {
+    "message": "A kérés QR-kódja"
+  },
+  "hosted_newDevice": {
+    "message": "Új eszköz"
+  },
+  "hosted_kitField": {
+    "message": "Helyreállítási csomag"
+  },
+  "hosted_kitFile": {
+    "message": "Beolvasás fájlból"
+  },
+  "hosted_kitTitle": {
+    "message": "Mentsd el a helyreállítási csomagodat"
+  },
+  "hosted_kitBody": {
+    "message": "Töltsd le vagy írd le, és tartsd offline. Aki megszerzi, és be tud jelentkezni a fiókodba, elolvashatja az adataidat. Senki sem tud másik példányt adni."
+  },
+  "hosted_kitDownload": {
+    "message": "Helyreállítási csomag letöltése"
+  },
+  "hosted_kitSaved": {
+    "message": "Elmentettem"
+  },
+  "hosted_checkTitle": {
+    "message": "Ellenőrizd az elmentett csomagot"
+  },
+  "hosted_checkBody": {
+    "message": "Add meg az elmentett példányból. Amíg ez nem sikerül, a csomag nem számít elmentettnek."
+  },
+  "hosted_checkSubmit": {
+    "message": "Ellenőrzés"
+  },
+  "hosted_checkLater": {
+    "message": "Később"
+  },
+  "hosted_checking": {
+    "message": "Ellenőrzés…"
+  },
+  "hosted_accessLost": {
+    "message": "Ez a böngésző már nem fér hozzá a fiókhoz. Eltávolították, vagy lejárt a hozzáférése. Válaszd le, majd add hozzá újra."
+  },
+  "hosted_noCollections": {
+    "message": "Csatlakoztatva. Ez a böngésző még nem szinkronizál könyvjelzőket és lapokat a Xenon Accounttal."
+  },
+  "hosted_noRestore": {
+    "message": "Ez a böngésző még nem szinkronizál könyvjelzőket a Xenon Accounttal, ezért visszaállítani sem tudja őket."
+  },
+  "hosted_kitNeeded": {
+    "message": "Nincs ellenőrzött helyreállítási csomagod. Ha most elveszíted az eszközeidet, az adataid is elvesznek. Nyisd meg a beállításokat a javításhoz."
+  },
+  "hosted_rotateNeeded": {
+    "message": "Egy eszközt eltávolítottak. Nyisd meg a beállításokat, és cseréld le a titkosítási kulcsokat, hogy semmi újat ne olvashasson."
+  },
+  "hosted_rotateTitle": {
+    "message": "Titkosítási kulcsok cseréje"
+  },
+  "hosted_rotateBody": {
+    "message": "Egy eszközt eltávolítottak. A kulcsok cseréjéig semmi új nem szinkronizálódik. Új helyreállítási csomagot kapsz, a régi pedig nem működik tovább."
+  },
+  "hosted_rotateSubmit": {
+    "message": "Kulcsok cseréje"
+  },
+  "hosted_rotating": {
+    "message": "Titkosítási kulcsok cseréje…"
+  },
+  "hosted_devices": {
+    "message": "Eszközök"
+  },
+  "hosted_thisBrowser": {
+    "message": "Ez a böngésző"
+  },
+  "hosted_unverified": {
+    "message": "Nincs megerősítve, hogy a tiéd. Ha mégis, távolítsd el, és csatlakoztasd újra."
+  },
+  "hosted_rename": {
+    "message": "{name} átnevezése"
+  },
+  "hosted_remove": {
+    "message": "{name} eltávolítása"
+  },
+  "hosted_removeConfirm": {
+    "message": "Eltávolítod: {name}? Azonnal elveszíti a hozzáférést, és semmi újat nem olvashat. Amit már lemásolt, rajta marad. Új helyreállítási csomagot kapsz, a régi pedig nem működik tovább."
+  },
+  "hosted_removeSubmit": {
+    "message": "Eltávolítás"
+  },
+  "hosted_kit": {
+    "message": "Helyreállítási csomag"
+  },
+  "hosted_kitConfirmed": {
+    "message": "Elmentve és ellenőrizve"
+  },
+  "hosted_kitUnchecked": {
+    "message": "Még nincs ellenőrizve"
+  },
+  "hosted_kitNone": {
+    "message": "Nincs helyreállítási csomag"
+  },
+  "hosted_kitMeta": {
+    "message": "Az egyetlen út vissza az eszközeid nélkül."
+  },
+  "hosted_kitReplace": {
+    "message": "Új helyreállítási csomag készítése"
+  },
+  "hosted_kitReplaceConfirm": {
+    "message": "Új helyreállítási csomagot készítesz? A jelenlegi nem fog tovább működni."
+  },
+  "hosted_kitReplaceSubmit": {
+    "message": "Új csomag készítése"
+  },
+  "hosted_data": {
+    "message": "Fiókadatok"
+  },
+  "hosted_export": {
+    "message": "Fiókadatok exportálása"
+  },
+  "hosted_exportMeta": {
+    "message": "Olvasható fájl. Aki megszerzi, elolvashatja a tartalmát."
+  },
+  "hosted_exporting": {
+    "message": "Exportálás…"
+  },
+  "hosted_delete": {
+    "message": "Újrakezdés vagy a fiók törlése"
+  },
+  "hosted_deleteMeta": {
+    "message": "A Xenon Accountban, új bejelentkezéssel. Mindkettő töröl mindent, amit a szolgáltatás tárol, és leválaszt minden eszközt. Senki sem tudja visszavonni."
+  },
+  "hosted_disconnectConfirm": {
+    "message": "Leválasztod ezt a böngészőt? Elveszíti a kulcsát. Egy másik eszközzel vagy a helyreállítási csomagoddal térhet vissza. A többi eszközödnek ezután le kell cserélnie a titkosítási kulcsokat."
+  },
+  "hosted_disconnectLast": {
+    "message": "Leválasztod ezt a böngészőt? Nem ismert másik eszköz vagy ellenőrzött helyreállítási csomag. Ha nincs ilyen, a fiók teljes tartalma végleg elvész."
+  },
+  "statusErr_incompatible_service": {
+    "message": "Ez a szolgáltatás és a Xenon Sync e verziója nem működik együtt. Frissítsd a Xenon Syncet."
+  },
+  "statusErr_hosted_error": {
+    "message": "A Xenon Account nem tudta végrehajtani. Próbáld újra."
+  },
+  "statusErr_kit_unreadable": {
+    "message": "Ez nem teljes helyreállítási csomag. Add meg az összes sorát."
+  },
+  "statusErr_kit_other_account": {
+    "message": "Ez a helyreállítási csomag egy másik fiókhoz tartozik."
+  },
+  "statusErr_kit_outdated": {
+    "message": "Ez a helyreállítási csomag már nem működik. Egy újabb váltotta fel."
+  },
+  "statusErr_kit_mismatch": {
+    "message": "A csomagban lévő kód hibás. Vesd össze a példányoddal."
+  },
+  "statusErr_already_connected": {
+    "message": "Ez a böngésző már csatlakozik. Előbb válaszd le."
+  },
+  "statusErr_device_gone": {
+    "message": "Ezt az eszközt már eltávolították."
+  },
+  "statusErr_device_unverified": {
+    "message": "Egy név nélküli eszközről nincs megerősítve, hogy a tiéd. Előbb távolítsd el. Ha a tiéd, újra csatlakozhat."
+  },
+  "statusErr_rotation_conflict": {
+    "message": "Egy másik eszköz ugyanekkor cserélte le a titkosítási kulcsokat. Az ott kapott helyreállítási csomag működik."
+  },
+  "statusErr_untrusted_rotation": {
+    "message": "A fiók új kulcsát nem a te eszközeid egyike készítette, ezért el lett utasítva. Ne folytasd. Válaszd le ezt a böngészőt."
+  },
+  "statusErr_rotation_required": {
+    "message": "Egy eszközt eltávolítottak. Előbb cseréld le a titkosítási kulcsokat."
+  },
+  "statusErr_snapshot_changed": {
+    "message": "A fiók olvasás közben folyamatosan változott. A szinkronizálás hamarosan újra próbálkozik."
+  },
+  "statusErr_unreadable_record": {
+    "message": "Egy bejegyzés nem nyitható meg ennek a böngészőnek a kulcsaival, ezért a szinkronizálás előtte leállt. Itt semmi sem változott."
+  },
+  "statusErr_exists": {
+    "message": "Ezt a fiókot már beállította egy másik eszköz. Zárd be ezt az ablakot, és add hozzá a böngészőt a Xenon Accountból."
+  },
+  "statusErr_quota": {
+    "message": "Ez a fiók elérte az eszközök maximális számát. Előbb távolíts el egyet a Xenon Accountban."
+  },
+  "statusErr_capacity": {
+    "message": "Túl sok bejelentkezés van nyitva ehhez a fiókhoz. Jelentkezz ki máshol, vagy próbáld újra 15 perc múlva."
   }
 }

@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createFakeStorageArea } from "../test-support/fake-bookmarks";
 import { combineRulesets, NO_RULES, type EffectiveRules } from "../rulesets/effective";
 import type { DeviceRecord, RemoteObjectRecord } from "../storage/db";
 import type { UserSettingsDto } from "../api/client";
+import type { HostedDevice } from "../hosted/vault";
 
 let mockDevice: DeviceRecord | undefined;
 let mockSettings: Partial<UserSettingsDto> | Error = {
@@ -11,6 +13,7 @@ let mockSettings: Partial<UserSettingsDto> | Error = {
 };
 let mockEffectiveRules: EffectiveRules = NO_RULES;
 let mockFolderObjectIdToLocalId: Map<string, string> = new Map();
+let mockHostedDevices: HostedDevice[] = [];
 let mockRemoteTabs: RemoteObjectRecord[] = [];
 let mockRemoteWindows: RemoteObjectRecord[] = [];
 let mockRemoteGroups: RemoteObjectRecord[] = [];
@@ -41,6 +44,13 @@ vi.mock("../api/client", () => ({
     return mockSettings;
   }),
   fetchTabRestorePolicy: vi.fn(async () => "disabled"),
+}));
+
+vi.mock("../hosted/vault", () => ({
+  listHostedDevices: vi.fn(async () => mockHostedDevices),
+  renameDevice: vi.fn(async (deviceId: string, name: string) => {
+    mockHostedDevices = mockHostedDevices.map((d) => (d.deviceId === deviceId ? { ...d, name } : d));
+  }),
 }));
 
 vi.mock("../rulesets", async () => {
@@ -88,15 +98,18 @@ import {
   createPortalBridge,
   createRuntimeMessageRouter,
   extractPortalSender,
-  isHostedEnrolledDevice,
-  PORTAL_ORIGIN,
+  HANDOFF_OPEN_MS,
+  HANDOFF_SECRET_MS,
+  handoffActions,
   portalBridge,
   SESSION_IDLE_MS,
   SESSION_MAX_MS,
   type ApprovalPromptContext,
   type BridgeSnapshot,
+  type HandoffAction,
   type PortalMutation,
 } from "./bridge";
+import { PORTAL_ORIGIN } from "../hosted/service";
 
 function sampleSnapshot(over: Partial<BridgeSnapshot> = {}): BridgeSnapshot {
   return {
@@ -130,6 +143,9 @@ function makeDevice(over: Partial<DeviceRecord> = {}): DeviceRecord {
     ...over,
   };
 }
+
+const HOSTED_ACTIONS: HandoffAction[] = ["setup", "pair", "restore", "vault"];
+const noScreen = async () => ({});
 
 describe("portal Vault bridge", () => {
   beforeEach(() => {
@@ -175,7 +191,8 @@ describe("portal Vault bridge", () => {
 
     let pendingReq: string | null = null;
     const bridge = createPortalBridge({
-      isHostedEnrolled: async () => true,
+      offeredActions: async () => HOSTED_ACTIONS,
+      openHandoffScreen: noScreen,
       openApprovalPrompt: async (requestId) => {
         pendingReq = requestId;
         return { windowId: 42 };
@@ -263,20 +280,20 @@ describe("portal Vault bridge", () => {
     expect(await unlockPromise).toMatchObject({
       type: "vault.unlocked",
       sessionId: expect.any(String),
-      capabilities: ["bookmarks", "tabs", "edit"],
+      capabilities: ["bookmarks", "tabs", "devices", "edit"],
     });
   });
 
   it("stays completely silent for unconfigured and self-hosted extensions until hosted enrollment is active", async () => {
-    expect(isHostedEnrolledDevice(undefined)).toBe(false);
-    expect(isHostedEnrolledDevice(makeDevice())).toBe(false);
-    expect(isHostedEnrolledDevice(makeDevice({ profile: "custom" }))).toBe(false);
-    expect(isHostedEnrolledDevice(makeDevice({ profile: "hosted" }))).toBe(true);
+    expect(handoffActions(undefined, false)).toEqual([]);
+    expect(handoffActions(makeDevice(), true)).toEqual([]);
+    expect(handoffActions(makeDevice({ profile: "custom" }), true)).toEqual([]);
 
     const openPrompt = vi.fn(async () => ({ windowId: 11 }));
-    let enrolled = false;
+    let offered: HandoffAction[] = [];
     const bridge = createPortalBridge({
-      isHostedEnrolled: async () => enrolled,
+      offeredActions: async () => offered,
+      openHandoffScreen: noScreen,
       openApprovalPrompt: openPrompt,
       readSnapshot: async () => sampleSnapshot(),
       applyMutation: async () => "ok",
@@ -289,8 +306,8 @@ describe("portal Vault bridge", () => {
     expect(openPrompt).not.toHaveBeenCalled();
 
     // Hosted-enrolled device advertises vault and handles unlock.
-    enrolled = true;
-    expect(await bridge.handleRequest({ type: "hello" }, sender)).toEqual({ type: "ready", actions: ["vault"] });
+    offered = handoffActions(makeDevice({ profile: "hosted" }), false);
+    expect(await bridge.handleRequest({ type: "hello" }, sender)).toEqual({ type: "ready", actions: HOSTED_ACTIONS });
   });
 
   it("enforces snapshot scoping and asks in the extension window before deleting non-empty folders", async () => {
@@ -300,7 +317,8 @@ describe("portal Vault bridge", () => {
     const applied: PortalMutation[] = [];
     const bridge = createPortalBridge({
       now: () => clock,
-      isHostedEnrolled: async () => true,
+      offeredActions: async () => HOSTED_ACTIONS,
+      openHandoffScreen: noScreen,
       openApprovalPrompt: async (requestId, _origin, prompt) => {
         const windowId = ++nextWindowId;
         prompts.push({ requestId, prompt, windowId });
@@ -425,12 +443,13 @@ describe("portal Vault bridge", () => {
     const closePrompt = vi.fn(async () => undefined);
     const bridge = createPortalBridge({
       now: () => clock,
-      isHostedEnrolled: async () => true,
+      offeredActions: async () => HOSTED_ACTIONS,
+      openHandoffScreen: noScreen,
       openApprovalPrompt: async (requestId) => {
         lastReq = requestId;
         return { windowId: 99 };
       },
-      closeApprovalPrompt: closePrompt,
+      closeWindow: closePrompt,
       readSnapshot: async () => sampleSnapshot(),
       applyMutation: async () => "ok",
     });
@@ -481,7 +500,8 @@ describe("portal Vault bridge", () => {
     ]);
     const prompts: Array<{ requestId: string; prompt: ApprovalPromptContext }> = [];
     const bridge = createPortalBridge({
-      isHostedEnrolled: async () => true,
+      offeredActions: async () => HOSTED_ACTIONS,
+      openHandoffScreen: noScreen,
       openApprovalPrompt: async (requestId, _origin, prompt) => {
         prompts.push({ requestId, prompt });
         return { windowId: 7 };
@@ -538,7 +558,8 @@ describe("portal Vault bridge", () => {
     });
     const bridge = createPortalBridge({
       now: () => clock,
-      isHostedEnrolled: async () => true,
+      offeredActions: async () => HOSTED_ACTIONS,
+      openHandoffScreen: noScreen,
       openApprovalPrompt: openPrompt,
       readSnapshot: async () => sampleSnapshot(),
       applyMutation: async () => "ok",
@@ -651,6 +672,7 @@ describe("portal Vault bridge", () => {
 
     (globalThis as Record<string, unknown>).chrome = {
       runtime: { getURL: (p: string) => `chrome-extension://ext-1/${p}` },
+      storage: { session: createFakeStorageArea() },
       windows: {
         create: async ({ url }: { url: string }) => {
           openedReq = new URL(url).searchParams.get("req") ?? "";
@@ -682,6 +704,10 @@ describe("portal Vault bridge", () => {
 
     // Hosted device with rulesets: excluded folder "57", blocked domain, blocked pattern, blockLocal.
     mockDevice = makeDevice({ profile: "hosted" });
+    mockHostedDevices = [
+      { deviceId: "dev-1", name: "Laptop", self: true },
+      { deviceId: "dev-2", self: false },
+    ];
     mockFolderObjectIdToLocalId = new Map([["obj-folder-57", "57"]]);
     mockEffectiveRules = combineRulesets([
       {
@@ -749,7 +775,10 @@ describe("portal Vault bridge", () => {
       },
     ];
 
-    expect(await portalBridge.handleRequest({ type: "hello" }, sender)).toEqual({ type: "ready", actions: ["vault"] });
+    expect(await portalBridge.handleRequest({ type: "hello" }, sender)).toEqual({
+      type: "ready",
+      actions: HOSTED_ACTIONS,
+    });
 
     const unlockP = portalBridge.handleRequest({ type: "vault.unlock" }, sender);
     await vi.waitFor(() => expect(openedReq).toBeTruthy());
@@ -770,6 +799,24 @@ describe("portal Vault bridge", () => {
     expect(read1.snapshot.tabs[1]).toMatchObject({ windowId: "rw-1", groupId: "rg-1" });
     expect(read1.snapshot.windows.map((w) => w.id)).toEqual(["local-win-1", "rw-1"]);
     expect(read1.snapshot.tabGroups).toHaveLength(1);
+
+    // A name this device can't read arrives empty. A rename comes back in the next snapshot.
+    expect(read1.snapshot.devices).toEqual([
+      { id: "dev-1", name: "Laptop" },
+      { id: "dev-2", name: "" },
+    ]);
+    const rename = (deviceId: string, name: string) =>
+      portalBridge.handleRequest(
+        { type: "vault.mutate", sessionId, mutation: { op: "device.rename", deviceId, name } },
+        sender,
+      );
+    expect(await rename("dev-2", " Desk ")).toMatchObject({
+      type: "vault.mutated",
+      snapshot: { devices: [{ name: "Laptop" }, { id: "dev-2", name: "Desk" }] },
+    });
+    expect(await rename("dev-9", "Unknown")).toEqual({ type: "vault.error", code: "invalid" });
+    expect(await rename("dev-2", "")).toEqual({ type: "vault.error", code: "invalid" });
+    expect(await rename("dev-2", "x".repeat(65))).toEqual({ type: "vault.error", code: "invalid" });
 
     // Mutations targeting blocked URLs or excluded folders/unseen IDs are refused.
     expect(
@@ -859,5 +906,101 @@ describe("portal Vault bridge", () => {
       ),
     ).toEqual({ type: "vault.error", code: "invalid" });
     expect(created).toEqual([]);
+  });
+});
+
+describe("portal handoff to a screen of the extension", () => {
+  const VERIFIER = "ab".repeat(32);
+  const sender = { tabId: 7, origin: PORTAL_ORIGIN };
+  const open = { type: "open", action: "setup", nonce: "n-1" } as const;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function handoffBridge() {
+    const opened: Array<{ action: string; requestId: string; windowId: number }> = [];
+    const closed: number[] = [];
+    const bridge = createPortalBridge({
+      offeredActions: async () => ["setup", "pair", "recover"],
+      openHandoffScreen: async (action, requestId) => {
+        const windowId = opened.length + 1;
+        opened.push({ action, requestId, windowId });
+        return { windowId };
+      },
+      openApprovalPrompt: async () => ({}),
+      closeWindow: async (windowId) => {
+        closed.push(windowId);
+      },
+      readSnapshot: async () => sampleSnapshot(),
+      applyMutation: async () => "ok",
+    });
+    /** Opens the screen and lets it show itself with the hash of its secret. */
+    const show = async () => {
+      const reply = bridge.handleRequest(open, sender);
+      await vi.advanceTimersByTimeAsync(0);
+      const screen = opened[opened.length - 1];
+      const authorized = bridge.screenReady(screen.requestId, VERIFIER);
+      return { reply: await reply, authorized, screen };
+    };
+    return { bridge, opened, closed, show };
+  }
+
+  it("answers with the verifier, then releases the screen only for the same tab and nonce", async () => {
+    const { bridge, show, opened } = handoffBridge();
+    const { reply, authorized } = await show();
+    expect(opened).toMatchObject([{ action: "setup" }]);
+    expect(reply).toEqual({ type: "opened", action: "setup", verifier: VERIFIER });
+
+    const settled = vi.fn();
+    void authorized.then(settled);
+    await bridge.handleRequest({ type: "authorized", nonce: "n-2" }, sender);
+    await bridge.handleRequest({ type: "authorized", nonce: "n-1" }, { ...sender, tabId: 8 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).not.toHaveBeenCalled();
+
+    await bridge.handleRequest({ type: "authorized", nonce: "n-1" }, sender);
+    expect(await authorized).toBe(true);
+  });
+
+  it("declines and closes the window when the screen never shows itself", async () => {
+    const { bridge, closed, opened } = handoffBridge();
+    const reply = bridge.handleRequest(open, sender);
+    await vi.advanceTimersByTimeAsync(HANDOFF_OPEN_MS);
+
+    expect(await reply).toEqual({ type: "declined", action: "setup" });
+    expect(closed).toEqual([1]);
+    expect(await bridge.screenReady(opened[0].requestId, VERIFIER)).toBe(false);
+  });
+
+  it("declines an action this browser does not offer without opening a window", async () => {
+    const { bridge, opened } = handoffBridge();
+
+    expect(await bridge.handleRequest({ ...open, action: "restore" }, sender)).toEqual({
+      type: "declined",
+      action: "restore",
+    });
+    expect(opened).toEqual([]);
+  });
+
+  it.each<[string, (b: ReturnType<typeof handoffBridge>) => unknown]>([
+    ["the secret expires", () => vi.advanceTimersByTimeAsync(HANDOFF_SECRET_MS)],
+    ["its window closes", ({ bridge }) => bridge.onWindowClosed(1)],
+    ["the portal tab closes", ({ bridge }) => bridge.revokeTab(7)],
+    ["the portal tab goes to another site", ({ bridge }) => bridge.onTabUpdated(7, "https://elsewhere.example/")],
+    ["a newer request replaces it", ({ bridge }) => void bridge.handleRequest({ ...open, nonce: "n-3" }, sender)],
+  ])("never releases the screen once %s", async (_name, end) => {
+    const harness = handoffBridge();
+    const { authorized } = await harness.show();
+
+    await end(harness);
+    await vi.advanceTimersByTimeAsync(0);
+    await harness.bridge.handleRequest({ type: "authorized", nonce: "n-1" }, sender);
+
+    expect(await authorized).toBe(false);
   });
 });

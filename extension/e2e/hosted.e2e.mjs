@@ -1,0 +1,445 @@
+// End-to-end test of Xenon Accounts from the installed UI: the built extension
+// (dist/), the built account portal (web/dist) and a local Convex backend, in
+// throwaway Chromium profiles. No request leaves this machine. The steps are in
+// CONTRIBUTING.md.
+//
+//   XENON_SYNC_E2E_BROWSER      Chromium-based browser to run (required)
+//   XENON_SYNC_E2E_CONVEX       the local backend (default http://127.0.0.1:3210)
+//   XENON_SYNC_E2E_CONVEX_SITE  its HTTP actions (default http://127.0.0.1:3211)
+import { chromium } from "playwright-core";
+import { execFileSync } from "child_process";
+import { createHash, X509Certificate } from "crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
+import http from "http";
+import https from "https";
+import net from "net";
+import { tmpdir } from "os";
+import { extname, join, resolve, sep } from "path";
+
+const BROWSER = process.env.XENON_SYNC_E2E_BROWSER;
+const local = (raw) => {
+  const url = new URL(raw);
+  // It creates accounts, so it only ever talks to a local backend.
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) throw new Error(`${raw} is not a local address`);
+  return url;
+};
+const CONVEX = local(process.env.XENON_SYNC_E2E_CONVEX ?? "http://127.0.0.1:3210");
+const CONVEX_SITE = local(process.env.XENON_SYNC_E2E_CONVEX_SITE ?? "http://127.0.0.1:3211");
+const DIST = resolve(import.meta.dirname, "../dist");
+const PORTAL_DIST = resolve(import.meta.dirname, "../../web/dist");
+const PORTAL = "https://account.xenonbrowser.com";
+// The two origins `pnpm run test:e2e:hosted` builds the extension and portal for.
+const ACCOUNTS_HOST = "accounts.example.test";
+const DEPLOYMENT_HOST = "deployment.example.test";
+
+if (!BROWSER) {
+  console.error("Set XENON_SYNC_E2E_BROWSER to a Chromium-based browser, e.g. /usr/bin/chromium.");
+  process.exit(2);
+}
+for (const file of [join(DIST, "manifest.json"), join(PORTAL_DIST, "index.html")]) {
+  if (!existsSync(file)) {
+    console.error(`${file} is missing. Run this with \`pnpm run test:e2e:hosted\`, which builds it.`);
+    process.exit(2);
+  }
+}
+
+const WORK = mkdtempSync(join(tmpdir(), "xenonsync-hosted-e2e-"));
+let failed = 0;
+function check(name, ok, detail = "") {
+  if (!ok) failed++;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? ` (${detail})` : ""}`);
+}
+
+// --- One HTTPS server stands in for the portal and both service origins -----------
+
+/** Every request to the service, the portal's own included. */
+const requests = [];
+const record = (req, body) =>
+  requests.push({
+    url: `${req.headers.host}${req.url}`,
+    body,
+    extension: (req.headers.origin ?? "").startsWith("chrome-extension:"),
+  });
+/** What the extension asked for since `from`. */
+const fromExtension = (from = 0) =>
+  requests
+    .slice(from)
+    .filter((request) => request.extension)
+    .map(({ url, body }) => `${url} ${JSON.parse(body || "{}").path ?? ""}`);
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
+const { headers: portalHeaders } = JSON.parse(readFileSync(resolve(PORTAL_DIST, "../vercel.json"), "utf8"));
+
+function servePortal(req, res) {
+  const { pathname } = new URL(req.url, PORTAL);
+  const asset = resolve(PORTAL_DIST, `.${pathname}`);
+  const file =
+    asset.startsWith(PORTAL_DIST + sep) && extname(asset) && existsSync(asset)
+      ? asset
+      : join(PORTAL_DIST, "index.html");
+  for (const { key, value } of portalHeaders[0].headers) res.setHeader(key, value);
+  res.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
+  res.end(readFileSync(file));
+}
+
+const upstream = (host) => ({ [ACCOUNTS_HOST]: CONVEX_SITE, [DEPLOYMENT_HOST]: CONVEX })[host];
+
+async function serve(req, res) {
+  const host = req.headers.host.split(":")[0];
+  if (host === new URL(PORTAL).host) return servePortal(req, res);
+  const to = upstream(host);
+  if (!to) return res.writeHead(404).end();
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const body = Buffer.concat(chunks);
+  record(req, body.toString());
+  const forward = http.request(
+    { host: to.hostname, port: to.port, path: req.url, method: req.method, headers: req.headers },
+    (reply) => {
+      res.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(res);
+    },
+  );
+  forward.on("error", () => res.writeHead(502).end());
+  forward.end(body);
+}
+
+/** The live connection: passed through as it is. */
+function upgrade(req, socket, head) {
+  const to = upstream(req.headers.host.split(":")[0]);
+  if (!to) return socket.destroy();
+  record(req, "");
+  const forward = net.connect(Number(to.port), to.hostname, () => {
+    const lines = [`${req.method} ${req.url} HTTP/1.1`];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    forward.write(`${lines.join("\r\n")}\r\n\r\n`);
+    forward.write(head);
+    socket.pipe(forward).pipe(socket);
+  });
+  for (const end of [socket, forward]) {
+    end.on("error", () => {});
+    end.on("close", () => (socket.destroy(), forward.destroy()));
+  }
+}
+
+execFileSync(
+  "openssl",
+  ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=xenon-e2e"].concat(
+    ["-keyout", join(WORK, "key.pem"), "-out", join(WORK, "cert.pem")],
+    ["-addext", `subjectAltName=DNS:${new URL(PORTAL).host},DNS:${ACCOUNTS_HOST},DNS:${DEPLOYMENT_HOST}`],
+  ),
+  { stdio: "ignore" },
+);
+const cert = readFileSync(join(WORK, "cert.pem"));
+const server = https.createServer(
+  { cert, key: readFileSync(join(WORK, "key.pem")) },
+  (req, res) => void serve(req, res),
+);
+server.on("upgrade", upgrade);
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const address = `127.0.0.1:${server.address().port}`;
+const spki = createHash("sha256")
+  .update(new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" }))
+  .digest("base64");
+
+// --- Browsers ----------------------------------------------------------------------
+
+const browsers = [];
+
+/** A new profile with the extension, and its popup open in a tab. */
+async function launch() {
+  const ctx = await chromium.launchPersistentContext(mkdtempSync(join(WORK, "profile-")), {
+    executablePath: BROWSER,
+    headless: false,
+    viewport: { width: 1000, height: 800 },
+    acceptDownloads: true,
+    args: [
+      "--headless=new",
+      "--lang=en-US",
+      `--disable-extensions-except=${DIST}`,
+      `--load-extension=${DIST}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      `--host-resolver-rules=${[new URL(PORTAL).host, ACCOUNTS_HOST, DEPLOYMENT_HOST].map((host) => `MAP ${host} ${address}`).join(",")},MAP * ~NOTFOUND`,
+      `--ignore-certificate-errors-spki-list=${spki}`,
+    ],
+  });
+  browsers.push(ctx);
+  ctx.setDefaultTimeout(20_000);
+  const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
+  const dev = { ctx, popupUrl: `chrome-extension://${new URL(sw.url()).host}/popup.html` };
+  dev.popup = await ctx.newPage();
+  await reopen(dev);
+  return dev;
+}
+
+/** Runs `act` and returns the page it opens. */
+async function opens(dev, act) {
+  const [page] = await Promise.all([dev.ctx.waitForEvent("page"), act()]);
+  await page.waitForLoadState();
+  return page;
+}
+
+const reopen = (dev) => dev.popup.goto(dev.popupUrl);
+const shows = (page, text) => page.getByText(text).first().waitFor();
+
+async function authenticator(dev, credentials = []) {
+  const cdp = await dev.ctx.newCDPSession(dev.portal);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  for (const credential of credentials) await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
+  dev.passkeys = async () => (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
+}
+
+/** Opts in from the popup and signs in at the portal it opens. */
+async function signIn(dev, passkeys) {
+  dev.portal = await opens(dev, () => dev.popup.locator("#use-hosted").click());
+  await authenticator(dev, passkeys);
+  await usePasskey(dev);
+}
+
+async function usePasskey(dev) {
+  await dev.portal.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await dev.portal.getByRole("link", { name: "Devices" }).first().waitFor();
+}
+
+async function visit(dev, name) {
+  await dev.portal.getByRole("link", { name, exact: true }).first().click();
+  await dev.portal.getByRole("heading", { name, exact: true, level: 1 }).waitFor();
+}
+
+const act = (dev, name) => dev.portal.getByRole("button", { name, exact: true }).first().click();
+
+/** Presses a handoff button and returns the extension window it opens. */
+const handoff = (dev, name) => opens(dev, () => act(dev, name));
+
+/** Saves the kit shown in `page` and checks the saved copy. */
+async function saveKit(page, file) {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#kit-download").click()]);
+  await download.saveAs(file);
+  const shown = await page.locator("#kit").textContent();
+  await page.locator("#kit-saved").click();
+  await page.locator("#kit-file").setInputFiles(file);
+  await page.getByRole("button", { name: "Check", exact: true }).click();
+  // A copy that doesn't match keeps the form.
+  await page.locator("#kit-form").waitFor({ state: "detached" });
+  return shown;
+}
+
+/** Opens the settings from the popup, which closes for the window they get. */
+async function settings(dev) {
+  await dev.settings?.close();
+  await reopen(dev);
+  dev.settings = await opens(dev, () => dev.popup.getByRole("button", { name: "Settings" }).click());
+  dev.popup = await dev.ctx.newPage();
+  await dev.settings.locator("#disconnect").waitFor();
+}
+
+/** What the account's section says once it is loaded. */
+async function accountText(dev) {
+  await dev.settings.locator("#replace-kit").waitFor();
+  return dev.settings.locator("#account").textContent();
+}
+
+async function disconnect(dev) {
+  await settings(dev);
+  await dev.settings.locator("#disconnect").click();
+  await dev.settings.getByRole("button", { name: "Disconnect", exact: true }).last().click();
+  await dev.settings.locator("#use-hosted").waitFor();
+}
+
+/** Asks to join from the portal and returns the phrase to compare. */
+async function askToJoin(dev, name) {
+  await visit(dev, "Devices");
+  dev.window = await handoff(dev, "Add a device in Xenon");
+  await dev.window.locator("#deviceName").fill(name);
+  await dev.window.getByRole("button", { name: "Ask for approval" }).click();
+  await dev.window.locator("svg.qr, .qr").first().waitFor();
+  return dev.window.locator("#fingerprint").textContent();
+}
+
+/** The request as the connected device shows it. */
+async function pendingRequest(dev) {
+  const card = dev.popup.locator(".auth-request").first();
+  for (let i = 0; i < 10 && !(await card.isVisible()); i++) {
+    await reopen(dev);
+    await card.waitFor({ timeout: 2_000 }).catch(() => {});
+  }
+  const [phrase, keyCheck] = await card.locator("[data-xn-code-block]").allTextContents();
+  return { card, phrase, keyCheck };
+}
+
+async function run() {
+  // --- Before opting in ---
+  const a = await launch();
+  await a.popup.locator("#use-hosted").waitFor();
+  const portalFirst = await a.ctx.newPage();
+  await portalFirst.goto(PORTAL);
+  await portalFirst.getByRole("button", { name: "Sign in with a passkey" }).waitFor();
+  await portalFirst.close();
+  const early = fromExtension();
+  check("no request from the extension before opting in", early.length === 0, early.join(", "));
+
+  // --- Sign up without an email address, and set up ---
+  a.portal = await opens(a, () => a.popup.locator("#use-hosted").click());
+  await authenticator(a);
+  await a.portal.getByRole("button", { name: "Create an account", exact: true }).click();
+  await act(a, "Create an account without email");
+  await a.portal.getByText("Not set up").waitFor();
+  a.window = await handoff(a, "Set up in Xenon");
+  await a.window.locator("#deviceName").fill("Kitchen laptop");
+  await a.window.getByRole("button", { name: "Set up" }).click();
+  await a.window.locator("#kit").waitFor();
+  const kits = [join(WORK, "kit-1.txt"), join(WORK, "kit-2.txt")];
+  const kit = await saveKit(a.window, kits[0]);
+  check("sign up with a passkey only, set up, and check the saved kit", true);
+  await a.portal.getByRole("button", { name: "Refresh" }).first().click();
+  await a.portal.getByText("Confirmed", { exact: true }).waitFor();
+  check("the portal shows the keys and the checked kit", true);
+
+  // --- A second profile: denied, cancelled, then approved ---
+  const passkeys = await a.passkeys();
+  const b = await launch();
+  await signIn(b, passkeys);
+  let phrase = await askToJoin(b, "Hallway tablet");
+  let request = await pendingRequest(a);
+  check("both browsers show the same phrase", request.phrase === phrase, `${phrase} / ${request.phrase}`);
+  await request.card.getByRole("button", { name: "Deny" }).click();
+  await shows(b.window, "The sign-in request was denied.");
+  check("a denied request says so and leaves the browser out", true);
+  await b.window.close();
+
+  await askToJoin(b, "Hallway tablet");
+  await b.window.locator("#cancel-pairing").click();
+  await b.window.locator("#open-portal").waitFor();
+  check("a cancelled request goes back to the first step", true);
+  await b.window.close();
+
+  phrase = await askToJoin(b, "Hallway tablet");
+  for (;;) {
+    request = await pendingRequest(a);
+    if (request.phrase === phrase) break;
+    // The cancelled request is still listed until it expires.
+    await request.card.getByRole("button", { name: "Deny" }).click();
+    await request.card.waitFor({ state: "detached" }).catch(() => {});
+  }
+  await request.card.getByRole("button", { name: "Approve" }).click();
+  await b.window.locator("#key-check").waitFor();
+  const keyCheck = await b.window.locator("#key-check").textContent();
+  check("the key check matches", keyCheck === request.keyCheck, `${keyCheck} / ${request.keyCheck}`);
+  await b.window.locator("#key-check-match").click();
+  await shows(b.window, "Connected.");
+  await b.window.close();
+  await settings(a);
+  check("each browser reads the other's name", (await accountText(a)).includes("Hallway tablet"));
+
+  // --- The portal's Vault through the extension ---
+  await visit(b, "Vault");
+  let approval = await handoff(b, "Unlock with Xenon");
+  await approval.locator("#approve:enabled").click();
+  await b.portal.getByRole("button", { name: "Lock", exact: false }).first().waitFor();
+  check("the Vault opens only after approval in the extension", true);
+  await visit(b, "Devices");
+  await act(b, "Rename Hallway tablet");
+  await b.portal.locator("#hosted-device-name").fill("Study tablet");
+  await act(b, "Save");
+  await b.portal.getByRole("button", { name: "Rename Study tablet" }).waitFor();
+  await settings(a);
+  check("a rename at the portal reaches the other browser", (await accountText(a)).includes("Study tablet"));
+  await b.portal.reload();
+  await usePasskey(b);
+  await visit(b, "Devices");
+  await b.portal.getByText("Device 1").waitFor();
+  check("leaving the page locks the Vault", (await b.portal.getByText("Study tablet").count()) === 0);
+  await visit(b, "Vault");
+  approval = await handoff(b, "Unlock with Xenon");
+  await approval.locator("#deny").click();
+  await b.portal.getByText("Vault unlock was cancelled.").waitFor();
+  check("a refused unlock leaves the Vault locked", true);
+
+  // --- Export ---
+  const [exported] = await Promise.all([
+    a.settings.waitForEvent("download"),
+    a.settings.locator("#export-account").click(),
+  ]);
+  const exportFile = join(WORK, "export.json");
+  await exported.saveAs(exportFile);
+  const content = readFileSync(exportFile, "utf8");
+  check("the export names the devices", content.includes("Kitchen laptop") && content.includes("Study tablet"));
+
+  // --- Removal takes access away and changes the keys ---
+  await a.settings.getByRole("button", { name: "Remove Study tablet" }).click();
+  await a.settings.getByRole("button", { name: "Remove", exact: true }).click();
+  await a.settings.locator("#kit").waitFor();
+  const kit2 = await saveKit(a.settings, kits[1]);
+  check("removing a browser changes the keys and the kit", kit2 !== kit);
+  await reopen(b);
+  await shows(b.popup, "This browser no longer has access to the account.");
+  check("the removed browser says it lost access", true);
+
+  // --- Every browser gone: the kit brings the account back ---
+  await disconnect(b);
+  await disconnect(a);
+  const quiet = requests.length;
+  await reopen(a);
+  await a.popup.locator("#use-hosted").waitFor();
+  const late = fromExtension(quiet);
+  check("nothing is sent after disconnecting", late.length === 0, late.join(", "));
+
+  const c = await launch();
+  await signIn(c, passkeys);
+  await visit(c, "Overview");
+  c.window = await handoff(c, "Recover in Xenon");
+  await c.window.locator("#kit-file").setInputFiles(kits[0]);
+  await c.window.locator("#deviceName").fill("Attic desktop");
+  await c.window.getByRole("button", { name: "Recover", exact: true }).click();
+  await c.window.locator('#status[data-xn-tone="error"]').waitFor();
+  check("the replaced kit no longer works", !(await c.window.locator("#kit").isVisible()));
+  await c.window.locator("#kit-file").setInputFiles(kits[1]);
+  await c.window.getByRole("button", { name: "Recover", exact: true }).click();
+  await c.window.locator("#kit").waitFor();
+  const kit3 = await saveKit(c.window, join(WORK, "kit-3.txt"));
+  check("the current kit recovers the account on a new browser", kit3 !== kit2);
+
+  // --- What the service got to see ---
+  const codes = [kit, kit2, kit3].map((text) => /^Code: (.+)$/m.exec(text)[1]);
+  const secrets = ["Kitchen laptop", "Hallway tablet", "Study tablet", "Attic desktop"].concat(
+    codes.flatMap((code) => [code, code.replace(/[ -]/g, "")]),
+  );
+  const sent = requests.map(({ url, body }) => url + body).join("\n");
+  const leaked = secrets.filter((secret) => sent.includes(secret));
+  const mine = fromExtension().length;
+  check(
+    `no kit or device name in ${requests.length} requests, ${mine} of them from the extension`,
+    mine > 0 && leaked.length === 0,
+    leaked.join(", "),
+  );
+}
+
+try {
+  await run();
+} catch (err) {
+  check("the run finished", false, String(err.stack ?? err));
+  for (const [i, ctx] of browsers.entries()) {
+    for (const [n, page] of ctx.pages().entries()) {
+      const shot = join(tmpdir(), `xenonsync-hosted-e2e-${i}-${n}.png`);
+      await page.screenshot({ path: shot }).catch(() => {});
+      console.log(`      ${page.url()} → ${shot}`);
+    }
+  }
+} finally {
+  for (const ctx of browsers) await ctx.close().catch(() => {});
+  server.close();
+  server.closeAllConnections();
+  rmSync(WORK, { recursive: true, force: true });
+}
+console.log(failed ? `\n${failed} failed` : "\nAll checks passed");
+process.exit(failed ? 1 : 0);

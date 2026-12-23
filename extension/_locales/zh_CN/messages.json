@@ -679,5 +679,281 @@
   },
   "about_sourceLink": {
     "message": "源代码"
+  },
+  "setup_customServer": {
+    "message": "使用你自己的服务器"
+  },
+  "approve_unlockTitle": {
+    "message": "为此标签页解锁保管库？"
+  },
+  "approve_unlockBody": {
+    "message": "在你锁定之前，此页面可以查看和编辑已同步的书签、标签页和设备名称。你的密钥始终保留在 Xenon Sync 中。"
+  },
+  "approve_unlock": {
+    "message": "解锁"
+  },
+  "approve_deleteTitle": {
+    "message": "删除文件夹及其内容？"
+  },
+  "approve_deleteBody": {
+    "message": "“{folder}”及其全部内容（项目数：{items}）将从此处和你已连接的设备上删除。"
+  },
+  "approve_deleteBodyUnnamed": {
+    "message": "此文件夹及其全部内容（项目数：{items}）将从此处和你已连接的设备上删除。"
+  },
+  "approve_delete": {
+    "message": "删除文件夹"
+  },
+  "hosted_title": {
+    "message": "Xenon Account"
+  },
+  "hosted_choiceBody": {
+    "message": "在 {site} 注册或登录。电子邮件地址是可选的。你的加密密钥始终保留在你的浏览器中。"
+  },
+  "hosted_choose": {
+    "message": "使用 Xenon Account"
+  },
+  "hosted_waitTitle": {
+    "message": "在 Xenon Account 中继续"
+  },
+  "hosted_waitBody": {
+    "message": "登录后打开“设备”，然后选择设置或添加设备。下一步会在此扩展的窗口中打开。"
+  },
+  "hosted_openPortal": {
+    "message": "打开 Xenon Account"
+  },
+  "hosted_authorizing": {
+    "message": "正在等待 Xenon Account 确认你的登录…"
+  },
+  "hosted_notAuthorized": {
+    "message": "Xenon Account 未确认你的登录。请关闭此窗口并从那里重新开始。"
+  },
+  "hosted_sessionEnded": {
+    "message": "此次登录已结束。请关闭此窗口并从 Xenon Account 重新开始。"
+  },
+  "hosted_erasing": {
+    "message": "该帐户以前的数据仍在清除中。请稍后再试。"
+  },
+  "hosted_setupTitle": {
+    "message": "设置你的帐户"
+  },
+  "hosted_setupBody": {
+    "message": "此浏览器会生成你的加密密钥。随后你需要保存恢复套件：没有它，丢失设备就意味着丢失数据。"
+  },
+  "hosted_setupSubmit": {
+    "message": "设置"
+  },
+  "hosted_pairTitle": {
+    "message": "添加此浏览器"
+  },
+  "hosted_pairBody": {
+    "message": "需要由已连接到此帐户的设备批准。"
+  },
+  "hosted_pairSubmit": {
+    "message": "请求批准"
+  },
+  "hosted_useKit": {
+    "message": "改用恢复套件"
+  },
+  "hosted_recoverTitle": {
+    "message": "使用套件恢复"
+  },
+  "hosted_recoverBody": {
+    "message": "该套件只能使用一次。之后你会立即获得一个新套件。"
+  },
+  "hosted_recoverSubmit": {
+    "message": "恢复"
+  },
+  "hosted_useDevice": {
+    "message": "改为请求其他设备"
+  },
+  "hosted_pairWaitBody": {
+    "message": "用已连接的设备扫描此代码，或在该设备上打开 Xenon Sync 并找到此请求。仅当显示以下短语时才批准："
+  },
+  "hosted_qrLabel": {
+    "message": "此请求的二维码"
+  },
+  "hosted_newDevice": {
+    "message": "新设备"
+  },
+  "hosted_kitField": {
+    "message": "恢复套件"
+  },
+  "hosted_kitFile": {
+    "message": "从文件读取"
+  },
+  "hosted_kitTitle": {
+    "message": "保存你的恢复套件"
+  },
+  "hosted_kitBody": {
+    "message": "请下载或抄写并离线保存。任何拥有它并能登录你帐户的人都可以读取你的数据。没有人能为你再提供一份。"
+  },
+  "hosted_kitDownload": {
+    "message": "下载恢复套件"
+  },
+  "hosted_kitSaved": {
+    "message": "我已保存"
+  },
+  "hosted_checkTitle": {
+    "message": "检查已保存的套件"
+  },
+  "hosted_checkBody": {
+    "message": "请从你保存的副本中输入。在通过检查之前，该套件视为未保存。"
+  },
+  "hosted_checkSubmit": {
+    "message": "检查"
+  },
+  "hosted_checkLater": {
+    "message": "稍后"
+  },
+  "hosted_checking": {
+    "message": "正在检查…"
+  },
+  "hosted_accessLost": {
+    "message": "此浏览器已无法访问该帐户。它已被移除，或其访问权限已过期。请断开连接，然后重新添加。"
+  },
+  "hosted_noCollections": {
+    "message": "已连接。此浏览器尚不能与 Xenon Account 同步书签或标签页。"
+  },
+  "hosted_noRestore": {
+    "message": "此浏览器尚不能与 Xenon Account 同步书签，因此也无法还原书签。"
+  },
+  "hosted_kitNeeded": {
+    "message": "你没有已检查的恢复套件。如果现在丢失设备，你的数据也将丢失。请打开设置进行处理。"
+  },
+  "hosted_rotateNeeded": {
+    "message": "有设备被移除。请打开设置并更换加密密钥，使其无法读取任何新内容。"
+  },
+  "hosted_rotateTitle": {
+    "message": "更换加密密钥"
+  },
+  "hosted_rotateBody": {
+    "message": "有设备被移除。在更换密钥之前不会同步任何新内容。你会获得新的恢复套件，旧套件将失效。"
+  },
+  "hosted_rotateSubmit": {
+    "message": "更换密钥"
+  },
+  "hosted_rotating": {
+    "message": "正在更换加密密钥…"
+  },
+  "hosted_devices": {
+    "message": "设备"
+  },
+  "hosted_thisBrowser": {
+    "message": "此浏览器"
+  },
+  "hosted_unverified": {
+    "message": "未确认为你的设备。如果是，请移除后重新加入。"
+  },
+  "hosted_rename": {
+    "message": "重命名 {name}"
+  },
+  "hosted_remove": {
+    "message": "移除 {name}"
+  },
+  "hosted_removeConfirm": {
+    "message": "移除 {name}？它会立即失去访问权限，且无法读取任何新内容。它已复制的内容会保留在该设备上。你会获得新的恢复套件，旧套件将失效。"
+  },
+  "hosted_removeSubmit": {
+    "message": "移除"
+  },
+  "hosted_kit": {
+    "message": "恢复套件"
+  },
+  "hosted_kitConfirmed": {
+    "message": "已保存并检查"
+  },
+  "hosted_kitUnchecked": {
+    "message": "尚未检查"
+  },
+  "hosted_kitNone": {
+    "message": "没有恢复套件"
+  },
+  "hosted_kitMeta": {
+    "message": "在没有你的任何设备时，这是唯一的恢复途径。"
+  },
+  "hosted_kitReplace": {
+    "message": "创建新的恢复套件"
+  },
+  "hosted_kitReplaceConfirm": {
+    "message": "创建新的恢复套件？当前套件将失效。"
+  },
+  "hosted_kitReplaceSubmit": {
+    "message": "创建新套件"
+  },
+  "hosted_data": {
+    "message": "帐户数据"
+  },
+  "hosted_export": {
+    "message": "导出帐户数据"
+  },
+  "hosted_exportMeta": {
+    "message": "可读文件。任何获得它的人都能读取其中的内容。"
+  },
+  "hosted_exporting": {
+    "message": "正在导出…"
+  },
+  "hosted_delete": {
+    "message": "重新开始或删除帐户"
+  },
+  "hosted_deleteMeta": {
+    "message": "在 Xenon Account 中重新登录后进行。两者都会清除服务存储的所有内容并断开所有设备。任何人都无法撤销。"
+  },
+  "hosted_disconnectConfirm": {
+    "message": "断开此浏览器？它将失去密钥。你可以通过其他设备或恢复套件重新加入。之后，你的其他设备需要更换加密密钥。"
+  },
+  "hosted_disconnectLast": {
+    "message": "断开此浏览器？目前没有已知的其他设备或已检查的恢复套件。如果确实没有，帐户中的所有内容将永久丢失。"
+  },
+  "statusErr_incompatible_service": {
+    "message": "此服务与此版本的 Xenon Sync 不兼容。请更新 Xenon Sync。"
+  },
+  "statusErr_hosted_error": {
+    "message": "Xenon Account 无法执行此操作。请重试。"
+  },
+  "statusErr_kit_unreadable": {
+    "message": "这不是完整的恢复套件。请输入其所有行。"
+  },
+  "statusErr_kit_other_account": {
+    "message": "此恢复套件属于其他帐户。"
+  },
+  "statusErr_kit_outdated": {
+    "message": "此恢复套件已失效。它已被更新的套件取代。"
+  },
+  "statusErr_kit_mismatch": {
+    "message": "此套件中的代码有误。请与你的副本核对。"
+  },
+  "statusErr_already_connected": {
+    "message": "此浏览器已连接。请先断开连接。"
+  },
+  "statusErr_device_gone": {
+    "message": "该设备已被移除。"
+  },
+  "statusErr_device_unverified": {
+    "message": "有一台没有名称的设备未确认为你的设备。请先移除它。如果是你的设备，可以重新加入。"
+  },
+  "statusErr_rotation_conflict": {
+    "message": "另一台设备同时更换了加密密钥。请使用该设备生成的恢复套件。"
+  },
+  "statusErr_untrusted_rotation": {
+    "message": "该帐户的新密钥并非由你的设备生成，因此已被拒绝。请勿继续。请断开此浏览器。"
+  },
+  "statusErr_rotation_required": {
+    "message": "有设备被移除。请先更换加密密钥。"
+  },
+  "statusErr_snapshot_changed": {
+    "message": "读取期间帐户持续发生变化。同步将很快重试。"
+  },
+  "statusErr_unreadable_record": {
+    "message": "有一条记录无法用此浏览器的密钥打开，因此同步在它之前停止。此处没有任何更改。"
+  },
+  "statusErr_exists": {
+    "message": "此帐户已由其他设备设置。请关闭此窗口，然后从 Xenon Account 添加此浏览器。"
+  },
+  "statusErr_quota": {
+    "message": "此帐户的设备数量已达上限。请先在 Xenon Account 中移除一台。"
+  },
+  "statusErr_capacity": {
+    "message": "此帐户打开的登录过多。请在其他位置退出登录，或在 15 分钟后重试。"
   }
 }

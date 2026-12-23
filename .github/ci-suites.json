@@ -62,7 +62,11 @@
     { "paths": [".github/test-rules/hosted.json", ".github/test-rules/hosted-baseline.json"], "suites": ["hosted"] },
     { "paths": ["conformance/**", "hosted/tests/**"], "suites": ["server", "hosted", "conformance", "js"] },
     { "paths": ["hosted/**", "hosted/**/.*"], "suites": ["hosted", "js"] },
-    { "paths": ["web/src/vault/fixtures/protocol-v1.json"], "suites": ["server", "hosted", "web", "conformance", "js"] },
+    {
+      "paths": ["web/src/vault/fixtures/protocol-v1.json"],
+      "suites": ["server", "extension", "hosted", "web", "conformance", "js"]
+    },
+    { "paths": ["web/src/vault/fixtures/extension-vectors.json"], "suites": ["extension", "web", "js"] },
     { "paths": ["web/src/crypto/fixtures/approval-vector.json"], "suites": ["server", "web", "js"] },
     { "paths": ["server/tests/**"], "suites": ["server", "hosted", "conformance"] },
     { "paths": ["server/**", "server/.*", "server/.*/**"], "suites": ["server"] },

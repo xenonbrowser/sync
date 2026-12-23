@@ -700,5 +700,281 @@
   },
   "about_sourceLink": {
     "message": "Quellcode"
+  },
+  "setup_customServer": {
+    "message": "Eigenen Server verwenden"
+  },
+  "approve_unlockTitle": {
+    "message": "Tresor für diesen Tab entsperren?"
+  },
+  "approve_unlockBody": {
+    "message": "Diese Seite kann dann deine synchronisierten Lesezeichen, Tabs und Gerätenamen ansehen und bearbeiten, bis du sie sperrst. Deine Schlüssel bleiben in Xenon Sync."
+  },
+  "approve_unlock": {
+    "message": "Entsperren"
+  },
+  "approve_deleteTitle": {
+    "message": "Ordner samt Inhalt löschen?"
+  },
+  "approve_deleteBody": {
+    "message": "„{folder}“ und der gesamte Inhalt (Einträge: {items}) werden hier und auf deinen verbundenen Geräten gelöscht."
+  },
+  "approve_deleteBodyUnnamed": {
+    "message": "Dieser Ordner und der gesamte Inhalt (Einträge: {items}) werden hier und auf deinen verbundenen Geräten gelöscht."
+  },
+  "approve_delete": {
+    "message": "Ordner löschen"
+  },
+  "hosted_title": {
+    "message": "Xenon Account"
+  },
+  "hosted_choiceBody": {
+    "message": "Registriere dich oder melde dich auf {site} an. Eine E-Mail-Adresse ist freiwillig. Deine Schlüssel bleiben in deinen Browsern."
+  },
+  "hosted_choose": {
+    "message": "Xenon Account verwenden"
+  },
+  "hosted_waitTitle": {
+    "message": "Weiter bei Xenon Account"
+  },
+  "hosted_waitBody": {
+    "message": "Melde dich dort an, öffne „Geräte“ und wähle Einrichten oder Gerät hinzufügen. Der nächste Schritt öffnet sich in einem Fenster dieser Erweiterung."
+  },
+  "hosted_openPortal": {
+    "message": "Xenon Account öffnen"
+  },
+  "hosted_authorizing": {
+    "message": "Warten, bis Xenon Account deine Anmeldung bestätigt…"
+  },
+  "hosted_notAuthorized": {
+    "message": "Xenon Account hat deine Anmeldung nicht bestätigt. Schließe dieses Fenster und starte dort neu."
+  },
+  "hosted_sessionEnded": {
+    "message": "Diese Anmeldung ist abgelaufen. Schließe dieses Fenster und starte bei Xenon Account neu."
+  },
+  "hosted_erasing": {
+    "message": "Die früheren Daten des Kontos werden noch gelöscht. Versuche es später erneut."
+  },
+  "hosted_setupTitle": {
+    "message": "Konto einrichten"
+  },
+  "hosted_setupBody": {
+    "message": "Dieser Browser erzeugt deinen Schlüssel. Danach speicherst du ein Wiederherstellungskit: Ohne es verlierst du mit deinen Geräten auch deine Daten."
+  },
+  "hosted_setupSubmit": {
+    "message": "Einrichten"
+  },
+  "hosted_pairTitle": {
+    "message": "Diesen Browser hinzufügen"
+  },
+  "hosted_pairBody": {
+    "message": "Ein Gerät, das bereits mit diesem Konto verbunden ist, muss das genehmigen."
+  },
+  "hosted_pairSubmit": {
+    "message": "Genehmigung anfordern"
+  },
+  "hosted_useKit": {
+    "message": "Stattdessen Wiederherstellungskit verwenden"
+  },
+  "hosted_recoverTitle": {
+    "message": "Mit deinem Kit wiederherstellen"
+  },
+  "hosted_recoverBody": {
+    "message": "Das Kit funktioniert einmal. Direkt danach bekommst du ein neues."
+  },
+  "hosted_recoverSubmit": {
+    "message": "Wiederherstellen"
+  },
+  "hosted_useDevice": {
+    "message": "Stattdessen ein anderes Gerät fragen"
+  },
+  "hosted_pairWaitBody": {
+    "message": "Scanne den Code mit einem verbundenen Gerät oder öffne dort Xenon Sync und suche diese Anfrage. Genehmige sie nur, wenn dort diese Phrase steht:"
+  },
+  "hosted_qrLabel": {
+    "message": "QR-Code dieser Anfrage"
+  },
+  "hosted_newDevice": {
+    "message": "Neues Gerät"
+  },
+  "hosted_kitField": {
+    "message": "Wiederherstellungskit"
+  },
+  "hosted_kitFile": {
+    "message": "Aus einer Datei lesen"
+  },
+  "hosted_kitTitle": {
+    "message": "Wiederherstellungskit speichern"
+  },
+  "hosted_kitBody": {
+    "message": "Lade es herunter oder schreibe es ab und bewahre es offline auf. Wer es hat und sich bei deinem Konto anmelden kann, kann deine Daten lesen. Niemand kann dir eine weitere Kopie geben."
+  },
+  "hosted_kitDownload": {
+    "message": "Wiederherstellungskit herunterladen"
+  },
+  "hosted_kitSaved": {
+    "message": "Ich habe es gespeichert"
+  },
+  "hosted_checkTitle": {
+    "message": "Gespeichertes Kit prüfen"
+  },
+  "hosted_checkBody": {
+    "message": "Gib es aus deiner gespeicherten Kopie ein. Bis zur bestandenen Prüfung gilt das Kit als nicht gespeichert."
+  },
+  "hosted_checkSubmit": {
+    "message": "Prüfen"
+  },
+  "hosted_checkLater": {
+    "message": "Später"
+  },
+  "hosted_checking": {
+    "message": "Wird geprüft…"
+  },
+  "hosted_accessLost": {
+    "message": "Dieser Browser hat keinen Zugriff mehr auf das Konto. Er wurde entfernt oder sein Zugriff ist abgelaufen. Trenne ihn und füge ihn erneut hinzu."
+  },
+  "hosted_noCollections": {
+    "message": "Verbunden. Dieser Browser synchronisiert Lesezeichen und Tabs noch nicht mit einem Xenon Account."
+  },
+  "hosted_noRestore": {
+    "message": "Dieser Browser synchronisiert Lesezeichen noch nicht mit einem Xenon Account und kann sie daher auch nicht wiederherstellen."
+  },
+  "hosted_kitNeeded": {
+    "message": "Du hast kein geprüftes Wiederherstellungskit. Verlierst du jetzt deine Geräte, sind deine Daten weg. Öffne die Einstellungen, um das zu beheben."
+  },
+  "hosted_rotateNeeded": {
+    "message": "Ein Gerät wurde entfernt. Öffne die Einstellungen und ändere die Schlüssel, damit es nichts Neues lesen kann."
+  },
+  "hosted_rotateTitle": {
+    "message": "Schlüssel ändern"
+  },
+  "hosted_rotateBody": {
+    "message": "Ein Gerät wurde entfernt. Bis zur Änderung der Schlüssel wird nichts Neues synchronisiert. Du bekommst ein neues Wiederherstellungskit und das alte funktioniert nicht mehr."
+  },
+  "hosted_rotateSubmit": {
+    "message": "Schlüssel ändern"
+  },
+  "hosted_rotating": {
+    "message": "Schlüssel werden geändert…"
+  },
+  "hosted_devices": {
+    "message": "Geräte"
+  },
+  "hosted_thisBrowser": {
+    "message": "Dieser Browser"
+  },
+  "hosted_unverified": {
+    "message": "Nicht als deines bestätigt. Falls doch, entferne es und lass es erneut beitreten."
+  },
+  "hosted_rename": {
+    "message": "{name} umbenennen"
+  },
+  "hosted_remove": {
+    "message": "{name} entfernen"
+  },
+  "hosted_removeConfirm": {
+    "message": "{name} entfernen? Das Gerät verliert sofort den Zugriff und kann nichts Neues lesen. Bereits Kopiertes bleibt darauf. Du bekommst ein neues Wiederherstellungskit und das alte funktioniert nicht mehr."
+  },
+  "hosted_removeSubmit": {
+    "message": "Entfernen"
+  },
+  "hosted_kit": {
+    "message": "Wiederherstellungskit"
+  },
+  "hosted_kitConfirmed": {
+    "message": "Gespeichert und geprüft"
+  },
+  "hosted_kitUnchecked": {
+    "message": "Noch nicht geprüft"
+  },
+  "hosted_kitNone": {
+    "message": "Kein Wiederherstellungskit"
+  },
+  "hosted_kitMeta": {
+    "message": "Der einzige Weg zurück ohne eines deiner Geräte."
+  },
+  "hosted_kitReplace": {
+    "message": "Neues Wiederherstellungskit erstellen"
+  },
+  "hosted_kitReplaceConfirm": {
+    "message": "Neues Wiederherstellungskit erstellen? Das aktuelle funktioniert dann nicht mehr."
+  },
+  "hosted_kitReplaceSubmit": {
+    "message": "Neues Kit erstellen"
+  },
+  "hosted_data": {
+    "message": "Kontodaten"
+  },
+  "hosted_export": {
+    "message": "Kontodaten exportieren"
+  },
+  "hosted_exportMeta": {
+    "message": "Eine lesbare Datei. Wer sie bekommt, kann ihren Inhalt lesen."
+  },
+  "hosted_exporting": {
+    "message": "Wird exportiert…"
+  },
+  "hosted_delete": {
+    "message": "Neu beginnen oder Konto löschen"
+  },
+  "hosted_deleteMeta": {
+    "message": "Bei Xenon Account, mit neuer Anmeldung. Beides löscht alles, was der Dienst speichert, und trennt jedes Gerät. Niemand kann das rückgängig machen."
+  },
+  "hosted_disconnectConfirm": {
+    "message": "Diesen Browser trennen? Er verliert seinen Schlüssel. Ein anderes Gerät oder dein Wiederherstellungskit lässt ihn wieder zu. Deine anderen Geräte müssen danach die Schlüssel ändern."
+  },
+  "hosted_disconnectLast": {
+    "message": "Diesen Browser trennen? Es ist kein anderes Gerät und kein geprüftes Wiederherstellungskit bekannt. Gibt es keines, ist alles im Konto endgültig verloren."
+  },
+  "statusErr_incompatible_service": {
+    "message": "Dieser Dienst und diese Version von Xenon Sync passen nicht zusammen. Aktualisiere Xenon Sync."
+  },
+  "statusErr_hosted_error": {
+    "message": "Xenon Account konnte das nicht ausführen. Versuche es erneut."
+  },
+  "statusErr_kit_unreadable": {
+    "message": "Das ist kein vollständiges Wiederherstellungskit. Gib alle Zeilen ein."
+  },
+  "statusErr_kit_other_account": {
+    "message": "Dieses Wiederherstellungskit gehört zu einem anderen Konto."
+  },
+  "statusErr_kit_outdated": {
+    "message": "Dieses Wiederherstellungskit funktioniert nicht mehr. Ein neueres hat es ersetzt."
+  },
+  "statusErr_kit_mismatch": {
+    "message": "Der Code in diesem Kit ist falsch. Vergleiche ihn mit deiner Kopie."
+  },
+  "statusErr_already_connected": {
+    "message": "Dieser Browser ist bereits verbunden. Trenne ihn zuerst."
+  },
+  "statusErr_device_gone": {
+    "message": "Dieses Gerät wurde bereits entfernt."
+  },
+  "statusErr_device_unverified": {
+    "message": "Ein Gerät ohne Namen ist nicht als deines bestätigt. Entferne es zuerst. Falls es deines ist, kann es wieder beitreten."
+  },
+  "statusErr_rotation_conflict": {
+    "message": "Ein anderes Gerät hat gleichzeitig die Schlüssel geändert. Nur dessen Wiederherstellungskit funktioniert."
+  },
+  "statusErr_untrusted_rotation": {
+    "message": "Der neue Schlüssel des Kontos stammt von keinem deiner Geräte und wurde abgelehnt. Mach nicht weiter. Trenne diesen Browser."
+  },
+  "statusErr_rotation_required": {
+    "message": "Ein Gerät wurde entfernt. Ändere zuerst die Schlüssel."
+  },
+  "statusErr_snapshot_changed": {
+    "message": "Das Konto hat sich beim Lesen ständig geändert. Die Synchronisierung versucht es in Kürze erneut."
+  },
+  "statusErr_unreadable_record": {
+    "message": "Ein Eintrag lässt sich mit den Schlüsseln dieses Browsers nicht öffnen, daher wurde die Synchronisierung davor angehalten. Hier wurde nichts geändert."
+  },
+  "statusErr_exists": {
+    "message": "Dieses Konto wurde bereits von einem anderen Gerät eingerichtet. Schließe dieses Fenster und füge diesen Browser über Xenon Account hinzu."
+  },
+  "statusErr_quota": {
+    "message": "Dieses Konto hat die maximale Anzahl an Geräten. Entferne zuerst eines bei Xenon Account."
+  },
+  "statusErr_capacity": {
+    "message": "Für dieses Konto sind zu viele Anmeldungen offen. Melde dich anderswo ab oder versuche es in 15 Minuten erneut."
   }
 }

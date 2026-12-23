@@ -8,6 +8,8 @@
 // state is persisted to chrome.storage.session so a restart doesn't bypass
 // a cooldown. `ensureConnected` is cheap and idempotent, so every wake path
 // (including the alarm) calls it to reconnect.
+import { openLiveChannel, type LiveChannel } from "../hosted/live";
+import { isHosted } from "../hosted/service";
 import { getDevice } from "../storage/db";
 import { SYNC_API_PATH, fetchSettings, invalidateSettingsCache, refreshAccessToken } from "./client";
 
@@ -40,7 +42,7 @@ const MIN_UNAUTHENTICATED_CLOSE_BACKOFF_MS = 15_000;
 // within this margin, which also covers the handshake round trip.
 const TOKEN_EXPIRY_SAFETY_MARGIN_MS = 5_000;
 
-let socket: WebSocket | undefined;
+let socket: LiveChannel | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 // Synchronous mirrors of the persisted backoff (setTimeout needs a number
 // synchronously). `reconnectBlockedUntil` is an absolute deadline because a
@@ -161,13 +163,34 @@ function startConnect(): Promise<void> {
   return connectPromise;
 }
 
+function resetBackoff(): void {
+  void setReconnectDelayMs(INITIAL_RECONNECT_DELAY_MS);
+  void setReconnectBlockedUntil(0);
+}
+
 async function connect(startedIn: number): Promise<void> {
   // Must finish before anything can reach scheduleReconnect, so the backoff
   // reflects what was persisted before a restart.
   await ensureReconnectDelayHydrated();
 
   const device = await getDevice();
-  if (!device || epoch !== startedIn) return;
+  if (!device || epoch !== startedIn || device.accessLost) return;
+
+  if (isHosted(device)) {
+    // Its callbacks stop with the channel, so they need no check here.
+    const channel = openLiveChannel(device, {
+      connected: resetBackoff,
+      changesAvailable: () => changesHandler?.(),
+      pairingRequestsChanged: () => authRequestHandler?.(),
+      closed: () => {
+        if (socket !== channel) return;
+        socket = undefined;
+        scheduleReconnect();
+      },
+    });
+    socket = channel;
+    return;
+  }
 
   // Shares client.ts's single-flight refresh, so a WS-triggered and an
   // HTTP-triggered refresh never rotate the token twice.
@@ -219,8 +242,7 @@ async function connect(startedIn: number): Promise<void> {
     const type = (msg as { type?: unknown }).type;
     if (type === "connected") {
       // Sent only after the server verified the token.
-      void setReconnectDelayMs(INITIAL_RECONNECT_DELAY_MS);
-      void setReconnectBlockedUntil(0);
+      resetBackoff();
       receivedConnected = true;
     } else if (type === "changes_available") {
       changesHandler?.();

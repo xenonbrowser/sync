@@ -157,6 +157,12 @@ To try it, open `chrome://extensions`, enable Developer mode and load
 `extension/dist/` as an unpacked extension. The popup is the whole UI; set its
 Server URL to your dashboard's origin (HTTPS, except `localhost`).
 
+A package offers Xenon Accounts only if both `VITE_XENON_ACCOUNTS_URL` (the
+service's HTTP actions origin, as for the account portal) and
+`VITE_XENON_DEPLOYMENT_URL` (its deployment origin) are set when it is built.
+Without them the popup asks for a server directly. The release workflow sets
+neither. See [Xenon Accounts in the extension](docs/deployment.md#xenon-accounts-in-the-extension).
+
 **Design check.** `pnpm run design:check` builds both packages and checks them
 offline: the files each contains, its design pin, and every popup and approval
 page in light, dark, Arabic, German and 200% text, `dist/` in Chromium and
@@ -193,6 +199,28 @@ Chromium and Firefox syncing with each other: the test drives Firefox over its
 built-in WebDriver BiDi, so no geckodriver is needed, and adds Firefox-only
 checks (separators and the Bookmarks Menu in both directions). The first
 device must be Chromium-based.
+
+**Hosted end-to-end test.** `pnpm run test:e2e:hosted` builds the extension and
+the account portal for two synthetic origins and drives them in throwaway
+Chromium profiles against a local Convex backend: opting in, a passkey-only
+sign-up, setup and the kit check, a second browser that is denied, cancelled
+and approved, the portal's Vault and a rename, export, removal with a key
+change, disconnecting, and recovery with the kit. It checks that the extension
+sends nothing before opting in or after disconnecting, and that no request holds
+a kit or a device name. It resolves every other host to nothing. Sign-in with
+Apple, Google, GitHub and email needs a provider and is covered by
+[Hosted tests](docs/testing.md#hosted-accounts-hosted). CI doesn't run it.
+
+```bash
+# from hosted/, in a fresh local checkout with no deployment configured
+export CONVEX_AGENT_MODE=anonymous
+pnpm exec convex dev --once   # stops at the unset AUTH_* variables; set them as in docs/testing.md
+pnpm exec convex env set XENON_RP_ID account.xenonbrowser.com
+pnpm exec convex env set XENON_REGISTRATION true
+pnpm exec convex dev          # leave it running
+# in another shell, from extension/
+XENON_SYNC_E2E_BROWSER=/usr/bin/chromium pnpm run test:e2e:hosted
+```
 
 ### Web dashboard
 

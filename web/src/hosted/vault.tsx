@@ -157,7 +157,8 @@ function HostedVaultScope({ children }: { children: ReactNode }) {
   }, [clearUnlocked]);
 
   const deviceNames = useMemo(
-    () => new Map((snapshot?.devices ?? []).map((device) => [device.id, device.name])),
+    // A device without a name the client can read comes with an empty one.
+    () => new Map((snapshot?.devices ?? []).filter((d) => d.name).map((device) => [device.id, device.name])),
     [snapshot],
   );
 

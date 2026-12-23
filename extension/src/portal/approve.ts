@@ -1,37 +1,36 @@
 // Trusted extension approval window for `xenon-account-handoff` `vault.unlock`
 // and non-empty `folder.delete` confirmations. Uses `textContent` exclusively
 // so folder names or query parameters can never inject markup.
+import { PORTAL_ORIGIN } from "../hosted/service";
+import { initI18n, t } from "../i18n";
+
 const params = new URLSearchParams(window.location.search);
 const requestId = params.get("req") ?? "";
-const portalOrigin = params.get("origin") ?? "https://account.xenonbrowser.com";
-const kind = params.get("kind") ?? "vault.unlock";
-
-const titleEl = document.getElementById("title");
-const descEl = document.getElementById("description");
-const originEl = document.getElementById("origin");
-const approveEl = document.getElementById("approve") as HTMLButtonElement | null;
 const APPROVE_DELAY_MS = 500;
 
-if (originEl) originEl.textContent = portalOrigin;
+const setText = (id: string, text: string) => {
+  const node = document.getElementById(id);
+  if (node) node.textContent = text;
+};
+const approveEl = document.getElementById("approve") as HTMLButtonElement | null;
 
-if (kind === "folder.delete") {
-  const folderName = (params.get("folder") ?? "").trim();
-  const rawItems = Number.parseInt(params.get("items") ?? "1", 10);
-  const items = Number.isFinite(rawItems) && rawItems > 0 ? rawItems : 1;
-  const noun = items === 1 ? "item" : "items";
-  if (titleEl) titleEl.textContent = "Delete folder and its contents?";
-  if (descEl) {
-    descEl.textContent = folderName
-      ? `Allow Xenon Account to permanently delete "${folderName}" and its ${items} ${noun}? This deletion syncs to your connected devices.`
-      : `Allow Xenon Account to permanently delete this folder and its ${items} ${noun}? This deletion syncs to your connected devices.`;
+setText("origin", params.get("origin") ?? PORTAL_ORIGIN);
+
+function describe(): void {
+  setText("deny", t("common_cancel"));
+  if (params.get("kind") !== "folder.delete") {
+    setText("title", t("approve_unlockTitle"));
+    setText("description", t("approve_unlockBody"));
+    setText("approve", t("approve_unlock"));
+    return;
   }
-  if (approveEl) {
-    approveEl.textContent = "Delete folder";
-    approveEl.dataset.xnButton = "danger";
-  }
+  const folder = (params.get("folder") ?? "").trim();
+  const items = Math.max(1, Number.parseInt(params.get("items") ?? "", 10) || 1);
+  setText("title", t("approve_deleteTitle"));
+  setText("description", t(folder ? "approve_deleteBody" : "approve_deleteBodyUnnamed", { folder, items }));
+  setText("approve", t("approve_delete"));
+  if (approveEl) approveEl.dataset.xnButton = "danger";
 }
-
-export {};
 
 let answered = false;
 
@@ -43,13 +42,16 @@ function respond(approved: boolean) {
   });
 }
 
-// Approve only becomes clickable after a short delay, so a click the person was
-// already making when the window opened cannot approve it.
+// Approve only becomes clickable once the window says what it approves, and
+// after a short delay, so a click the person was already making when the
+// window opened cannot approve it.
 if (approveEl) approveEl.disabled = true;
-window.addEventListener("load", () => {
-  setTimeout(() => {
-    if (approveEl) approveEl.disabled = false;
-  }, APPROVE_DELAY_MS);
+const shown = initI18n().then(describe);
+const delayed = new Promise<void>((resolve) =>
+  window.addEventListener("load", () => setTimeout(resolve, APPROVE_DELAY_MS)),
+);
+void Promise.all([shown, delayed]).then(() => {
+  if (approveEl) approveEl.disabled = false;
 });
 
 approveEl?.addEventListener("click", () => respond(true));

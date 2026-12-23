@@ -176,7 +176,8 @@ viewport matrix with every other host unreachable. `hosted/tests/privacy.test.ts
 [PRIVACY.md](../PRIVACY.md)'s inventory of the managed service and its tables differ.
 
 `pnpm run test:e2e` in `extension/` drives the built extension in two throwaway browser profiles against a local Compose
-stack of its own. CI does not run it; the steps are in [Extension](../CONTRIBUTING.md#extension).
+stack of its own. `pnpm run test:e2e:hosted` does the same for Xenon Accounts, with the built account portal and a local
+Convex backend. CI runs neither; the steps are in [Extension](../CONTRIBUTING.md#extension).
 
 ## Single-container image
 
@@ -318,7 +319,7 @@ one client's real output and test the other against it:
 
 | Fixture | Produced by | Tested in |
 | --- | --- | --- |
-| `web/src/vault/fixtures/extension-vectors.json` | the extension's `encryptWithSdek` / `encryptBytesWithSdek` | `web/src/crypto/*.test.ts`, `web/src/vault/decode.test.ts`, `web/src/rulesets/*.test.ts` |
+| `web/src/vault/fixtures/extension-vectors.json` | the extension's `encryptWithSdek` / `encryptBytesWithSdek` | `web/src/crypto/*.test.ts`, `web/src/vault/decode.test.ts`, `web/src/rulesets/*.test.ts`, `extension/src/sync/record-vectors.test.ts` |
 | `rulesets/fixtures/ruleset-vector.json` in `web/src/` and `extension/src/` | the dashboard's `encryptRuleset` | `web/src/rulesets/vector.test.ts`, `extension/src/rulesets/fetch.test.ts` |
 | `rulesets/fixtures/matcher-vectors.json` in `web/src/` and `extension/src/` | shared matcher cases both clients must agree on | `web/src/rulesets/match.test.ts`, `extension/src/rulesets/match.test.ts` |
 | `crypto/fixtures/approval-vector.json` in `web/src/` and `extension/src/` | the dashboard's `deriveApprovalPublicKey` and the extension's `signApproval` | `web/src/crypto/index.test.ts`, `extension/src/crypto/index.test.ts`, `server/src/crypto/mod.rs` |
@@ -389,6 +390,14 @@ instead of relying on network timing. Return `ignored` for stopped or stale
 callbacks. A revoked target yields `denied` on send, distinct from
 `unavailable` for an authorized peer with no live channel. These normalized
 results describe adapter observations and add no wire fields.
+
+The extension reads both files. `extension/src/api/negotiate.test.ts` runs the
+negotiation cases, and `extension/src/sync/record-vectors.test.ts` the custom
+account and every record case through the sync engine, for a custom and a hosted
+device. The traces are not run there: their steps observe a service. What they
+expect of a client (lost, repeated and reordered hints, reconnection, stale
+callbacks, revocation) is proven at the extension's own boundary in
+`extension/src/hosted/live.test.ts`.
 
 The production compatibility suite must drive the same cases through each
 [provider combination](architecture.md#profile-capabilities) and exercise

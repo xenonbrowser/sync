@@ -19,6 +19,10 @@ export const ICONS = {
   restore: icon('<path d="M4 9h10a6 6 0 0 1 0 12h-3"/><path d="m8 5-4 4 4 4"/>'),
   pin: icon('<path d="M8 3h8"/><path d="M9 3v7l-3 4h12l-3-4V3"/><path d="M12 14v7"/>'),
   unpin: icon('<path d="M8 3h8"/><path d="M9 3v7l-3 4h12l-3-4V3"/><path d="M12 14v7"/><path d="m4 4 16 16"/>'),
+  rename: icon('<path d="M4 20h4L19 9l-4-4L4 16v4"/><path d="m13 7 4 4"/>'),
+  download: icon('<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>'),
+  check: icon('<path d="m5 12 5 5L20 7"/>'),
+  open: icon('<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v6H4V6h6"/>'),
   remove: icon(
     '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="m6 7 1 13h10l1-13"/><path d="M10 11v5"/><path d="M14 11v5"/>',
   ),

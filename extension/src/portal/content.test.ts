@@ -54,4 +54,32 @@ describe("portal content script", () => {
       ORIGIN,
     );
   });
+
+  it("answers open without a click as declined, and passes the nonce on after one", async () => {
+    const refused = await loadContentScript(false);
+    refused.post({ nonce: "n-3", type: "open", action: "setup" });
+    expect(refused.sendMessage).not.toHaveBeenCalled();
+    expect(refused.page.postMessage).toHaveBeenCalledWith(
+      { channel: CHANNEL, v: 1, nonce: "n-3", type: "declined", action: "setup" },
+      ORIGIN,
+    );
+
+    const clicked = await loadContentScript(true);
+    clicked.post({ nonce: "n-4", type: "open", action: "setup" });
+    expect(clicked.sendMessage.mock.calls[0][0]).toEqual({
+      type: "PORTAL_BRIDGE",
+      payload: { type: "open", action: "setup", nonce: "n-4" },
+    });
+  });
+
+  it("relays authorized with its nonce, which needs no click of its own", async () => {
+    const { sendMessage, post } = await loadContentScript(false);
+
+    post({ nonce: "n-5", type: "authorized", action: "setup" });
+
+    expect(sendMessage.mock.calls[0][0]).toEqual({
+      type: "PORTAL_BRIDGE",
+      payload: { type: "authorized", action: "setup", nonce: "n-5" },
+    });
+  });
 });

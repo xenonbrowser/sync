@@ -700,5 +700,281 @@
   },
   "about_sourceLink": {
     "message": "Código fuente"
+  },
+  "setup_customServer": {
+    "message": "Usar tu propio servidor"
+  },
+  "approve_unlockTitle": {
+    "message": "¿Desbloquear la bóveda para esta pestaña?"
+  },
+  "approve_unlockBody": {
+    "message": "Esta página podrá ver y editar tus marcadores, pestañas y nombres de dispositivos sincronizados hasta que la bloquees. Tus claves permanecen en Xenon Sync."
+  },
+  "approve_unlock": {
+    "message": "Desbloquear"
+  },
+  "approve_deleteTitle": {
+    "message": "¿Eliminar la carpeta y su contenido?"
+  },
+  "approve_deleteBody": {
+    "message": "«{folder}» y todo su contenido (elementos: {items}) se eliminarán aquí y en tus dispositivos conectados."
+  },
+  "approve_deleteBodyUnnamed": {
+    "message": "Esta carpeta y todo su contenido (elementos: {items}) se eliminarán aquí y en tus dispositivos conectados."
+  },
+  "approve_delete": {
+    "message": "Eliminar carpeta"
+  },
+  "hosted_title": {
+    "message": "Xenon Account"
+  },
+  "hosted_choiceBody": {
+    "message": "Regístrate o inicia sesión en {site}. La dirección de correo es opcional. Tus claves de cifrado permanecen en tus navegadores."
+  },
+  "hosted_choose": {
+    "message": "Usar Xenon Account"
+  },
+  "hosted_waitTitle": {
+    "message": "Continúa en Xenon Account"
+  },
+  "hosted_waitBody": {
+    "message": "Inicia sesión allí, abre Dispositivos y elige configurar o añadir un dispositivo. El siguiente paso se abre en una ventana de esta extensión."
+  },
+  "hosted_openPortal": {
+    "message": "Abrir Xenon Account"
+  },
+  "hosted_authorizing": {
+    "message": "Esperando a que Xenon Account confirme tu inicio de sesión…"
+  },
+  "hosted_notAuthorized": {
+    "message": "Xenon Account no confirmó tu inicio de sesión. Cierra esta ventana y vuelve a empezar desde allí."
+  },
+  "hosted_sessionEnded": {
+    "message": "Esta sesión ha terminado. Cierra esta ventana y vuelve a empezar desde Xenon Account."
+  },
+  "hosted_erasing": {
+    "message": "Aún se están borrando los datos anteriores de la cuenta. Inténtalo más tarde."
+  },
+  "hosted_setupTitle": {
+    "message": "Configura tu cuenta"
+  },
+  "hosted_setupBody": {
+    "message": "Este navegador crea tu clave de cifrado. Después guardas un kit de recuperación: sin él, perder tus dispositivos significa perder tus datos."
+  },
+  "hosted_setupSubmit": {
+    "message": "Configurar"
+  },
+  "hosted_pairTitle": {
+    "message": "Añadir este navegador"
+  },
+  "hosted_pairBody": {
+    "message": "Un dispositivo ya conectado a esta cuenta debe aprobarlo."
+  },
+  "hosted_pairSubmit": {
+    "message": "Pedir aprobación"
+  },
+  "hosted_useKit": {
+    "message": "Usar un kit de recuperación"
+  },
+  "hosted_recoverTitle": {
+    "message": "Recuperar con tu kit"
+  },
+  "hosted_recoverBody": {
+    "message": "El kit funciona una sola vez. Justo después recibes uno nuevo."
+  },
+  "hosted_recoverSubmit": {
+    "message": "Recuperar"
+  },
+  "hosted_useDevice": {
+    "message": "Pedirlo a otro dispositivo"
+  },
+  "hosted_pairWaitBody": {
+    "message": "Escanea el código con un dispositivo conectado, o abre Xenon Sync en él y busca esta solicitud. Apruébala solo si muestra esta frase:"
+  },
+  "hosted_qrLabel": {
+    "message": "Código QR de esta solicitud"
+  },
+  "hosted_newDevice": {
+    "message": "Dispositivo nuevo"
+  },
+  "hosted_kitField": {
+    "message": "Kit de recuperación"
+  },
+  "hosted_kitFile": {
+    "message": "Leerlo de un archivo"
+  },
+  "hosted_kitTitle": {
+    "message": "Guarda tu kit de recuperación"
+  },
+  "hosted_kitBody": {
+    "message": "Descárgalo o anótalo y guárdalo sin conexión. Quien lo tenga y pueda iniciar sesión en tu cuenta podrá leer tus datos. Nadie puede darte otra copia."
+  },
+  "hosted_kitDownload": {
+    "message": "Descargar el kit de recuperación"
+  },
+  "hosted_kitSaved": {
+    "message": "Lo he guardado"
+  },
+  "hosted_checkTitle": {
+    "message": "Comprueba el kit guardado"
+  },
+  "hosted_checkBody": {
+    "message": "Introdúcelo desde la copia que guardaste. Hasta que se supere la comprobación, el kit cuenta como no guardado."
+  },
+  "hosted_checkSubmit": {
+    "message": "Comprobar"
+  },
+  "hosted_checkLater": {
+    "message": "Más tarde"
+  },
+  "hosted_checking": {
+    "message": "Comprobando…"
+  },
+  "hosted_accessLost": {
+    "message": "Este navegador ya no tiene acceso a la cuenta. Se eliminó o su acceso caducó. Desconéctalo y vuelve a añadirlo."
+  },
+  "hosted_noCollections": {
+    "message": "Conectado. Este navegador aún no sincroniza marcadores ni pestañas con una Xenon Account."
+  },
+  "hosted_noRestore": {
+    "message": "Este navegador aún no sincroniza marcadores con una Xenon Account, así que tampoco puede restaurarlos."
+  },
+  "hosted_kitNeeded": {
+    "message": "No tienes un kit de recuperación comprobado. Si pierdes tus dispositivos ahora, tus datos desaparecen. Abre Ajustes para solucionarlo."
+  },
+  "hosted_rotateNeeded": {
+    "message": "Se eliminó un dispositivo. Abre Ajustes y cambia las claves de cifrado para que no pueda leer nada nuevo."
+  },
+  "hosted_rotateTitle": {
+    "message": "Cambiar las claves de cifrado"
+  },
+  "hosted_rotateBody": {
+    "message": "Se eliminó un dispositivo. No se sincroniza nada nuevo hasta que cambien las claves. Recibes un kit de recuperación nuevo y el anterior deja de funcionar."
+  },
+  "hosted_rotateSubmit": {
+    "message": "Cambiar claves"
+  },
+  "hosted_rotating": {
+    "message": "Cambiando las claves de cifrado…"
+  },
+  "hosted_devices": {
+    "message": "Dispositivos"
+  },
+  "hosted_thisBrowser": {
+    "message": "Este navegador"
+  },
+  "hosted_unverified": {
+    "message": "No está confirmado como tuyo. Si lo es, elimínalo y deja que vuelva a unirse."
+  },
+  "hosted_rename": {
+    "message": "Cambiar el nombre de {name}"
+  },
+  "hosted_remove": {
+    "message": "Eliminar {name}"
+  },
+  "hosted_removeConfirm": {
+    "message": "¿Eliminar {name}? Pierde el acceso de inmediato y no puede leer nada nuevo. Lo que ya copió permanece en él. Recibes un kit de recuperación nuevo y el anterior deja de funcionar."
+  },
+  "hosted_removeSubmit": {
+    "message": "Eliminar"
+  },
+  "hosted_kit": {
+    "message": "Kit de recuperación"
+  },
+  "hosted_kitConfirmed": {
+    "message": "Guardado y comprobado"
+  },
+  "hosted_kitUnchecked": {
+    "message": "Sin comprobar"
+  },
+  "hosted_kitNone": {
+    "message": "Sin kit de recuperación"
+  },
+  "hosted_kitMeta": {
+    "message": "La única forma de volver a entrar sin uno de tus dispositivos."
+  },
+  "hosted_kitReplace": {
+    "message": "Crear un kit de recuperación nuevo"
+  },
+  "hosted_kitReplaceConfirm": {
+    "message": "¿Crear un kit de recuperación nuevo? El actual deja de funcionar."
+  },
+  "hosted_kitReplaceSubmit": {
+    "message": "Crear kit nuevo"
+  },
+  "hosted_data": {
+    "message": "Datos de la cuenta"
+  },
+  "hosted_export": {
+    "message": "Exportar datos de la cuenta"
+  },
+  "hosted_exportMeta": {
+    "message": "Un archivo legible. Quien lo obtenga puede leer su contenido."
+  },
+  "hosted_exporting": {
+    "message": "Exportando…"
+  },
+  "hosted_delete": {
+    "message": "Empezar de cero o eliminar la cuenta"
+  },
+  "hosted_deleteMeta": {
+    "message": "En Xenon Account, con un nuevo inicio de sesión. Ambas opciones borran todo lo que guarda el servicio y desconectan todos los dispositivos. Nadie puede deshacerlo."
+  },
+  "hosted_disconnectConfirm": {
+    "message": "¿Desconectar este navegador? Pierde su clave. Otro dispositivo o tu kit de recuperación le permite volver. Después, tus otros dispositivos deben cambiar las claves de cifrado."
+  },
+  "hosted_disconnectLast": {
+    "message": "¿Desconectar este navegador? No se conoce ningún otro dispositivo ni kit de recuperación comprobado. Si no hay ninguno, todo lo que contiene la cuenta se pierde para siempre."
+  },
+  "statusErr_incompatible_service": {
+    "message": "Este servicio y esta versión de Xenon Sync no son compatibles. Actualiza Xenon Sync."
+  },
+  "statusErr_hosted_error": {
+    "message": "Xenon Account no pudo hacerlo. Inténtalo de nuevo."
+  },
+  "statusErr_kit_unreadable": {
+    "message": "No es un kit de recuperación completo. Introduce todas sus líneas."
+  },
+  "statusErr_kit_other_account": {
+    "message": "Este kit de recuperación es de otra cuenta."
+  },
+  "statusErr_kit_outdated": {
+    "message": "Este kit de recuperación ya no funciona. Uno más nuevo lo reemplazó."
+  },
+  "statusErr_kit_mismatch": {
+    "message": "El código de este kit es incorrecto. Compáralo con tu copia."
+  },
+  "statusErr_already_connected": {
+    "message": "Este navegador ya está conectado. Desconéctalo primero."
+  },
+  "statusErr_device_gone": {
+    "message": "Ese dispositivo ya se había eliminado."
+  },
+  "statusErr_device_unverified": {
+    "message": "Un dispositivo sin nombre no está confirmado como tuyo. Elimínalo primero. Si es tuyo, puede volver a unirse."
+  },
+  "statusErr_rotation_conflict": {
+    "message": "Otro dispositivo cambió las claves de cifrado al mismo tiempo. Su kit de recuperación es el que funciona."
+  },
+  "statusErr_untrusted_rotation": {
+    "message": "La nueva clave de la cuenta no la creó ninguno de tus dispositivos, así que se rechazó. No continúes. Desconecta este navegador."
+  },
+  "statusErr_rotation_required": {
+    "message": "Se eliminó un dispositivo. Cambia primero las claves de cifrado."
+  },
+  "statusErr_snapshot_changed": {
+    "message": "La cuenta siguió cambiando mientras se leía. La sincronización lo reintentará en breve."
+  },
+  "statusErr_unreadable_record": {
+    "message": "No se puede abrir un registro con las claves de este navegador, así que la sincronización se detuvo antes de él. Aquí no se cambió nada."
+  },
+  "statusErr_exists": {
+    "message": "Otro dispositivo ya configuró esta cuenta. Cierra esta ventana y añade este navegador desde Xenon Account."
+  },
+  "statusErr_quota": {
+    "message": "Esta cuenta tiene el máximo de dispositivos. Elimina uno primero en Xenon Account."
+  },
+  "statusErr_capacity": {
+    "message": "Hay demasiadas sesiones abiertas en esta cuenta. Cierra sesión en otro lugar o inténtalo en 15 minutos."
   }
 }

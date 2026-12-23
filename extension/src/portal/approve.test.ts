@@ -25,9 +25,11 @@ async function loadApprovePage(kind: string) {
   });
   vi.stubGlobal("chrome", { runtime: { sendMessage } });
   vi.resetModules();
+  vi.doMock("../i18n", () => ({ initI18n: async () => {}, t: (key: string) => key }));
   await import("./approve");
   windowListeners.get("load")?.({});
   return {
+    title: elements.get("title") as FakeElement,
     approve: elements.get("approve") as FakeElement,
     deny: elements.get("deny") as FakeElement,
     keydown: (key: string) => windowListeners.get("keydown")?.({ key }),
@@ -47,13 +49,18 @@ describe("portal approval window", () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(["vault.unlock", "folder.delete"])("keeps %s Approve disabled for 500 ms after load", async (kind) => {
-    const { approve } = await loadApprovePage(kind);
+  it.each([
+    ["vault.unlock", "approve_unlockTitle"],
+    ["folder.delete", "approve_deleteTitle"],
+  ])("says what %s approves and keeps Approve disabled for 500 ms after load", async (kind, title) => {
+    const { approve, title: shown } = await loadApprovePage(kind);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown.textContent).toBe(title);
 
     expect(approve.disabled).toBe(true);
-    vi.advanceTimersByTime(499);
+    await vi.advanceTimersByTimeAsync(499);
     expect(approve.disabled).toBe(true);
-    vi.advanceTimersByTime(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(approve.disabled).toBe(false);
   });
 

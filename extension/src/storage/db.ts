@@ -49,9 +49,17 @@ export interface DeviceRecord {
   id: "self";
   serverUrl: string;
   // Which account backend this device is enrolled with. Self-hosted installs
-  // leave this unset (or "custom"); hosted enrollment (XSYNC-1) sets "hosted".
-  // Only a hosted-enrolled device answers the hosted account portal bridge.
+  // leave this unset (or "custom"); hosted enrollment sets "hosted" and uses
+  // the fields below it differently (docs/encryption.md §10): `serverUrl` is
+  // the accounts origin, `userId` the account ID, `refreshToken` the device
+  // secret, `accountKey` the current root and `accountKeyVersion` its
+  // generation. `email` and the access token stay empty.
   profile?: "hosted" | "custom";
+  // Hosted only: `HostedKeys` (hosted/crypto.ts) as JSON.
+  hostedKeys?: string;
+  // Hosted only: the service refused this device's grant (it was removed, or
+  // its grant expired). Nothing is sent as it again until the user retries.
+  accessLost?: true;
   deviceId: string;
   userId: string;
   email: string;
@@ -418,7 +426,7 @@ interface EncryptedDeviceSecret {
   ciphertext: string;
 }
 
-// F-11: `device.accountKey` and `device.refreshToken` are wrapped with this
+// F-11: `DEVICE_SECRETS` are wrapped with this
 // key before they reach IndexedDB, so the on-disk LevelDB files never hold
 // them in plaintext. The key itself is generated `extractable: false` and
 // stored as a CryptoKey (structured-cloned by IndexedDB), not as raw bytes,
@@ -467,6 +475,20 @@ async function decryptDeviceSecret(stored: string): Promise<string> {
   return deviceSecretTextDecoder.decode(plaintext);
 }
 
+const DEVICE_SECRETS = ["accountKey", "refreshToken", "hostedKeys"] as const;
+
+async function withDeviceSecrets(
+  record: DeviceRecord,
+  change: (value: string) => Promise<string>,
+): Promise<DeviceRecord> {
+  const changed = { ...record };
+  for (const field of DEVICE_SECRETS) {
+    const value = record[field];
+    if (value !== undefined) changed[field] = await change(value);
+  }
+  return changed;
+}
+
 /** Drops only the memory mirror, so the next `getDevice()` re-reads what
  * another context (e.g. the popup) wrote. */
 export function invalidateDeviceMemory(): void {
@@ -490,11 +512,7 @@ export async function getDevice(): Promise<DeviceRecord | undefined> {
   }
 
   const storedRecord = await (await getDb()).get("device", "self");
-  const record = storedRecord && {
-    ...storedRecord,
-    accountKey: await decryptDeviceSecret(storedRecord.accountKey),
-    refreshToken: await decryptDeviceSecret(storedRecord.refreshToken),
-  };
+  const record = storedRecord && (await withDeviceSecrets(storedRecord, decryptDeviceSecret));
   deviceCache = record;
   deviceCacheLoaded = true;
   if (record) {
@@ -508,11 +526,7 @@ export async function getDevice(): Promise<DeviceRecord | undefined> {
 }
 
 export async function putDevice(record: DeviceRecord): Promise<void> {
-  const toStore: DeviceRecord = {
-    ...record,
-    accountKey: await encryptDeviceSecret(record.accountKey),
-    refreshToken: await encryptDeviceSecret(record.refreshToken),
-  };
+  const toStore = await withDeviceSecrets(record, encryptDeviceSecret);
   await (await getDb()).put("device", toStore);
   deviceCache = record;
   deviceCacheLoaded = true;
