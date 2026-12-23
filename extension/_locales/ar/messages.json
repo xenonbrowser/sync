@@ -784,5 +784,284 @@
   },
   "about_sourceLink": {
     "message": "الشيفرة المصدرية"
+  },
+  "setup_customServer": {
+    "message": "استخدام خادمك الخاص"
+  },
+  "approve_unlockTitle": {
+    "message": "هل تريد فتح الخزنة لعلامة التبويب هذه؟"
+  },
+  "approve_unlockBody": {
+    "message": "يمكن لهذه الصفحة بعد ذلك عرض الإشارات المرجعية وعلامات التبويب وأسماء الأجهزة المتزامنة وتعديلها حتى تقفلها. تبقى مفاتيحك في Xenon Sync."
+  },
+  "approve_unlock": {
+    "message": "فتح"
+  },
+  "approve_deleteTitle": {
+    "message": "هل تريد حذف المجلد ومحتوياته؟"
+  },
+  "approve_deleteBody": {
+    "message": "سيُحذف المجلد «{folder}» وكل ما فيه (العناصر: {items}) هنا وعلى أجهزتك المتصلة."
+  },
+  "approve_deleteBodyUnnamed": {
+    "message": "سيُحذف هذا المجلد وكل ما فيه (العناصر: {items}) هنا وعلى أجهزتك المتصلة."
+  },
+  "approve_delete": {
+    "message": "حذف المجلد"
+  },
+  "hosted_title": {
+    "message": "Xenon Account"
+  },
+  "hosted_choiceBody": {
+    "message": "أنشئ حسابًا أو سجّل الدخول على {site}. عنوان البريد الإلكتروني اختياري. تبقى مفاتيح التشفير في متصفحاتك."
+  },
+  "hosted_choose": {
+    "message": "استخدام Xenon Account"
+  },
+  "hosted_waitTitle": {
+    "message": "تابع في Xenon Account"
+  },
+  "hosted_waitBody": {
+    "message": "سجّل الدخول هناك وافتح «الأجهزة» ثم اختر الإعداد أو إضافة جهاز. تُفتح الخطوة التالية في نافذة لهذه الإضافة."
+  },
+  "hosted_openPortal": {
+    "message": "فتح Xenon Account"
+  },
+  "hosted_authorizing": {
+    "message": "في انتظار أن يؤكد Xenon Account تسجيل دخولك…"
+  },
+  "hosted_notAuthorized": {
+    "message": "لم يؤكد Xenon Account تسجيل دخولك. أغلق هذه النافذة وابدأ من هناك مجددًا."
+  },
+  "hosted_sessionEnded": {
+    "message": "انتهى تسجيل الدخول هذا. أغلق هذه النافذة وابدأ مجددًا من Xenon Account."
+  },
+  "hosted_erasing": {
+    "message": "لا تزال البيانات السابقة للحساب قيد المحو. حاول مرة أخرى لاحقًا."
+  },
+  "hosted_setupTitle": {
+    "message": "إعداد حسابك"
+  },
+  "hosted_setupBody": {
+    "message": "ينشئ هذا المتصفح مفتاح التشفير الخاص بك. بعد ذلك تحفظ مجموعة الاسترداد: من دونها يعني فقدان أجهزتك فقدان بياناتك."
+  },
+  "hosted_setupSubmit": {
+    "message": "إعداد"
+  },
+  "hosted_pairTitle": {
+    "message": "إضافة هذا المتصفح"
+  },
+  "hosted_pairBody": {
+    "message": "يجب أن يوافق عليه جهاز متصل بهذا الحساب بالفعل."
+  },
+  "hosted_pairSubmit": {
+    "message": "طلب الموافقة"
+  },
+  "hosted_useKit": {
+    "message": "استخدام مجموعة الاسترداد بدلًا من ذلك"
+  },
+  "hosted_recoverTitle": {
+    "message": "الاسترداد باستخدام مجموعتك"
+  },
+  "hosted_recoverBody": {
+    "message": "تعمل المجموعة مرة واحدة فقط. ستحصل على مجموعة جديدة بعدها مباشرة."
+  },
+  "hosted_recoverSubmit": {
+    "message": "استرداد"
+  },
+  "hosted_useDevice": {
+    "message": "طلب ذلك من جهاز آخر"
+  },
+  "hosted_pairWaitBody": {
+    "message": "امسح الرمز بجهاز متصل، أو افتح Xenon Sync عليه وابحث عن هذا الطلب. وافق فقط إذا ظهرت هذه العبارة:"
+  },
+  "hosted_qrLabel": {
+    "message": "رمز QR لهذا الطلب"
+  },
+  "hosted_newDevice": {
+    "message": "جهاز جديد"
+  },
+  "hosted_kitField": {
+    "message": "مجموعة الاسترداد"
+  },
+  "hosted_kitFile": {
+    "message": "قراءتها من ملف"
+  },
+  "hosted_kitTitle": {
+    "message": "احفظ مجموعة الاسترداد"
+  },
+  "hosted_kitBody": {
+    "message": "نزّلها أو اكتبها واحفظها دون اتصال. من يملكها ويستطيع تسجيل الدخول إلى حسابك يمكنه قراءة بياناتك. لا يمكن لأحد أن يعطيك نسخة أخرى."
+  },
+  "hosted_kitDownload": {
+    "message": "تنزيل مجموعة الاسترداد"
+  },
+  "hosted_kitSaved": {
+    "message": "لقد حفظتها"
+  },
+  "hosted_checkTitle": {
+    "message": "تحقق من المجموعة المحفوظة"
+  },
+  "hosted_checkBody": {
+    "message": "أدخلها من النسخة التي حفظتها. إلى أن ينجح التحقق تُعد المجموعة غير محفوظة."
+  },
+  "hosted_checkSubmit": {
+    "message": "تحقق"
+  },
+  "hosted_checkLater": {
+    "message": "لاحقًا"
+  },
+  "hosted_checking": {
+    "message": "جارٍ التحقق…"
+  },
+  "hosted_accessLost": {
+    "message": "لم يعد لهذا المتصفح حق الوصول إلى الحساب. تمت إزالته أو انتهت صلاحية وصوله. افصله ثم أضفه مجددًا."
+  },
+  "hosted_noCollections": {
+    "message": "متصل. لا يزامن هذا المتصفح الإشارات المرجعية أو علامات التبويب مع Xenon Account بعد."
+  },
+  "hosted_noRestore": {
+    "message": "لا يزامن هذا المتصفح الإشارات المرجعية مع Xenon Account بعد، لذا لا يمكنه استعادتها أيضًا."
+  },
+  "hosted_kitNeeded": {
+    "message": "ليست لديك مجموعة استرداد تم التحقق منها. إذا فقدت أجهزتك الآن فستفقد بياناتك. افتح الإعدادات لإصلاح ذلك."
+  },
+  "hosted_rotateNeeded": {
+    "message": "تمت إزالة جهاز. افتح الإعدادات وغيّر مفاتيح التشفير حتى لا يتمكن من قراءة أي شيء جديد."
+  },
+  "hosted_rotateTitle": {
+    "message": "تغيير مفاتيح التشفير"
+  },
+  "hosted_rotateBody": {
+    "message": "تمت إزالة جهاز. لن تتم مزامنة أي شيء جديد حتى تتغير المفاتيح. ستحصل على مجموعة استرداد جديدة وتتوقف القديمة عن العمل."
+  },
+  "hosted_rotateSubmit": {
+    "message": "تغيير المفاتيح"
+  },
+  "hosted_rotating": {
+    "message": "جارٍ تغيير مفاتيح التشفير…"
+  },
+  "hosted_devices": {
+    "message": "الأجهزة"
+  },
+  "hosted_thisBrowser": {
+    "message": "هذا المتصفح"
+  },
+  "hosted_unverified": {
+    "message": "لم يتأكد أنه من أجهزتك. إن كان لك فأزِله ثم أضِفه مجددًا."
+  },
+  "hosted_rename": {
+    "message": "إعادة تسمية {name}"
+  },
+  "hosted_remove": {
+    "message": "إزالة {name}"
+  },
+  "hosted_removeConfirm": {
+    "message": "هل تريد إزالة {name}؟ يفقد الوصول فورًا ولا يمكنه قراءة أي شيء جديد. ما نسخه بالفعل يبقى عليه. ستحصل على مجموعة استرداد جديدة وتتوقف القديمة عن العمل."
+  },
+  "hosted_removeSubmit": {
+    "message": "إزالة"
+  },
+  "hosted_kit": {
+    "message": "مجموعة الاسترداد"
+  },
+  "hosted_kitConfirmed": {
+    "message": "محفوظة وتم التحقق منها"
+  },
+  "hosted_kitUnchecked": {
+    "message": "لم يتم التحقق منها بعد"
+  },
+  "hosted_kitNone": {
+    "message": "لا توجد مجموعة استرداد"
+  },
+  "hosted_kitMeta": {
+    "message": "الطريقة الوحيدة للعودة من دون أحد أجهزتك."
+  },
+  "hosted_kitReplace": {
+    "message": "إنشاء مجموعة استرداد جديدة"
+  },
+  "hosted_kitReplaceConfirm": {
+    "message": "هل تريد إنشاء مجموعة استرداد جديدة؟ ستتوقف الحالية عن العمل."
+  },
+  "hosted_kitReplaceSubmit": {
+    "message": "إنشاء مجموعة جديدة"
+  },
+  "hosted_data": {
+    "message": "بيانات الحساب"
+  },
+  "hosted_export": {
+    "message": "تصدير بيانات الحساب"
+  },
+  "hosted_exportMeta": {
+    "message": "ملف قابل للقراءة. يمكن لأي شخص يحصل عليه قراءة محتواه."
+  },
+  "hosted_exporting": {
+    "message": "جارٍ التصدير…"
+  },
+  "hosted_delete": {
+    "message": "البدء من جديد أو حذف الحساب"
+  },
+  "hosted_deleteMeta": {
+    "message": "في Xenon Account بعد تسجيل دخول جديد. كلاهما يمحو كل ما تخزنه الخدمة ويفصل كل الأجهزة. لا يمكن لأحد التراجع عن ذلك."
+  },
+  "hosted_disconnectConfirm": {
+    "message": "هل تريد فصل هذا المتصفح؟ سيفقد مفتاحه. يمكن لجهاز آخر أو لمجموعة الاسترداد إعادته. بعد ذلك يجب على أجهزتك الأخرى تغيير مفاتيح التشفير."
+  },
+  "hosted_disconnectLast": {
+    "message": "هل تريد فصل هذا المتصفح؟ لا يُعرف جهاز آخر ولا مجموعة استرداد تم التحقق منها. إن لم يوجد أي منهما فسيضيع كل ما في الحساب نهائيًا."
+  },
+  "statusErr_incompatible_service": {
+    "message": "هذه الخدمة وهذا الإصدار من Xenon Sync غير متوافقين. حدّث Xenon Sync."
+  },
+  "statusErr_hosted_error": {
+    "message": "تعذر على Xenon Account تنفيذ ذلك. حاول مرة أخرى."
+  },
+  "statusErr_kit_unreadable": {
+    "message": "هذه ليست مجموعة استرداد كاملة. أدخل كل أسطرها."
+  },
+  "statusErr_kit_other_account": {
+    "message": "مجموعة الاسترداد هذه لحساب آخر."
+  },
+  "statusErr_kit_outdated": {
+    "message": "لم تعد مجموعة الاسترداد هذه تعمل. حلت محلها مجموعة أحدث."
+  },
+  "statusErr_kit_mismatch": {
+    "message": "الرمز في هذه المجموعة غير صحيح. قارنه بنسختك."
+  },
+  "statusErr_already_connected": {
+    "message": "هذا المتصفح متصل بالفعل. افصله أولًا."
+  },
+  "statusErr_device_gone": {
+    "message": "تمت إزالة هذا الجهاز بالفعل."
+  },
+  "statusErr_device_unverified": {
+    "message": "هناك جهاز بلا اسم لم يتأكد أنه من أجهزتك. أزِله أولاً. إن كان لك فيمكنه الانضمام مجددًا."
+  },
+  "statusErr_key_limit": {
+    "message": "بلغ الحساب الحد الأقصى لتغييرات المفاتيح. صدّر بياناتك ثم ابدأ من جديد."
+  },
+  "statusErr_rotation_conflict": {
+    "message": "غيّر جهاز آخر مفاتيح التشفير في الوقت نفسه. مجموعة الاسترداد الخاصة به هي التي تعمل."
+  },
+  "statusErr_untrusted_rotation": {
+    "message": "لم ينشئ أحد أجهزتك مفتاح الحساب الجديد، لذا رُفض. لا تتابع. افصل هذا المتصفح."
+  },
+  "statusErr_rotation_required": {
+    "message": "تمت إزالة جهاز. غيّر مفاتيح التشفير أولًا."
+  },
+  "statusErr_snapshot_changed": {
+    "message": "استمر الحساب في التغير أثناء قراءته. ستعيد المزامنة المحاولة قريبًا."
+  },
+  "statusErr_unreadable_record": {
+    "message": "تعذر فتح سجل بمفاتيح هذا المتصفح، لذا توقفت المزامنة قبله. لم يتغير شيء هنا."
+  },
+  "statusErr_exists": {
+    "message": "أعدّ جهاز آخر هذا الحساب بالفعل. أغلق هذه النافذة وأضف هذا المتصفح من Xenon Account."
+  },
+  "statusErr_quota": {
+    "message": "بلغ هذا الحساب الحد الأقصى لعدد الأجهزة. أزل جهازًا أولًا في Xenon Account."
+  },
+  "statusErr_capacity": {
+    "message": "عدد عمليات تسجيل الدخول المفتوحة لهذا الحساب كبير جدًا. سجّل الخروج من مكان آخر أو حاول بعد 15 دقيقة."
   }
 }

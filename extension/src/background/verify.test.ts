@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { UserSettingsDto } from "../api/client";
 
 // Verifies perf fixes P3 (badge throttle-before-fetch + skip-identical) and
 // P5 (sequential backfills) through the real background module with mocked
@@ -123,7 +124,6 @@ vi.mock("../rulesets", () => ({
 vi.mock("../tabs", () => ({
   captureOpenTabs: vi.fn(),
   flushPendingTitleDebounces: vi.fn(),
-  readCaptureToggles: vi.fn(async () => ({ bookmarksOn: true, tabsOn: true, groupsOn: true })),
   registerCapture: vi.fn(),
   restoreTab: vi.fn(),
   restoreTabs: vi.fn(),
@@ -164,7 +164,7 @@ vi.mock("../api/websocket", () => ({
 }));
 
 // Stateful device mirror (rather than a fixed object `getDevice` always
-// returns): Change 2's ordering test below needs `putDevice`'s write of
+// returns): Change 2's ordering test below needs `changeDevice`'s write of
 // `historyBulkEndMs` to actually be visible to the *next* `getDevice()`
 // call, the same way the real chrome.storage.session-backed cache in
 // storage/db.ts behaves — otherwise a second `initializeCaptureForSettings`
@@ -182,7 +182,7 @@ let mockDevice: Record<string, unknown> = {
   accountKey: "rek",
   accountKeyVersion: 1,
 };
-const putDeviceCalls: Array<Record<string, unknown>> = [];
+const storedDevices: Array<Record<string, unknown>> = [];
 
 vi.mock("../storage/db", () => ({
   clearAllLocalData: vi.fn(async () => {}),
@@ -201,12 +201,13 @@ vi.mock("../storage/db", () => ({
     lastMaintenanceAt: new Date().toISOString(),
   })),
   invalidateDeviceMemory: vi.fn(),
-  putDevice: vi.fn(async (record: Record<string, unknown>) => {
-    mockDevice = record;
-    putDeviceCalls.push(record);
-    if (record.historyBulkEndMs !== undefined) {
-      orderLog.push("putDevice:historyBulkEndMs");
+  changeDevice: vi.fn(async (_deviceId: string, change: (current: object) => Record<string, unknown>) => {
+    mockDevice = change(mockDevice);
+    storedDevices.push(mockDevice);
+    if (mockDevice.historyBulkEndMs !== undefined) {
+      orderLog.push("changeDevice:historyBulkEndMs");
     }
+    return mockDevice;
   }),
   updateSyncState: vi.fn(),
   pruneAppliedOperations: vi.fn(),
@@ -244,6 +245,8 @@ vi.mock("../sync/micro-batch", () => ({
 vi.useFakeTimers();
 
 const bg = await import("./index");
+const { setBookmarkCaptureEnabled } = await import("../bookmarks");
+const { fetchSettings } = await import("../api/client");
 
 describe("sequential backfills (perf fix P5)", () => {
   it("starts history backfill only after bookmarks backfill finishes", async () => {
@@ -292,7 +295,7 @@ describe("historyBulkEndMs set before capture registration (Change 2)", () => {
     // backfills" test above (it awaited the full bookmarks->history chain).
     // `historyBulkEndMs` must have been persisted strictly before
     // `registerCapture` (history) was called — not merely "at some point".
-    const putIndex = orderLog.indexOf("putDevice:historyBulkEndMs");
+    const putIndex = orderLog.indexOf("changeDevice:historyBulkEndMs");
     // Capture is also registered when the worker loads (so an event that wakes
     // a stopped worker isn't missed); that early call is safe because the
     // flush runs a delay after the event, by when initialization has persisted
@@ -307,7 +310,7 @@ describe("historyBulkEndMs set before capture registration (Change 2)", () => {
 
   it("does not overwrite historyBulkEndMs on a later REFRESH_CAPTURE_CONFIG", async () => {
     const persisted = mockDevice.historyBulkEndMs;
-    const putCallsBefore = putDeviceCalls.filter((r) => r.historyBulkEndMs !== undefined).length;
+    const putCallsBefore = storedDevices.filter((r) => r.historyBulkEndMs !== undefined).length;
 
     expect(messageListener).toBeDefined();
     messageListener!(
@@ -317,7 +320,7 @@ describe("historyBulkEndMs set before capture registration (Change 2)", () => {
     );
     await flushMicrotasks();
 
-    const putCallsAfter = putDeviceCalls.filter((r) => r.historyBulkEndMs !== undefined).length;
+    const putCallsAfter = storedDevices.filter((r) => r.historyBulkEndMs !== undefined).length;
     expect(putCallsAfter).toBe(putCallsBefore);
     expect(mockDevice.historyBulkEndMs).toBe(persisted);
   });
@@ -439,6 +442,22 @@ describe("alarm and push wiring (unchanged behavior)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("turns capture on at the next alarm when the settings could not be read before", async () => {
+    vi.mocked(fetchSettings).mockRejectedValueOnce(new Error("offline"));
+    messageListener!(
+      { type: "REFRESH_CAPTURE_CONFIG" },
+      { id: "test-ext", url: "chrome-extension://test-ext/popup.html" },
+      vi.fn(),
+    );
+    await flushMicrotasks();
+    expect(setBookmarkCaptureEnabled).toHaveBeenLastCalledWith(false);
+
+    vi.mocked(fetchSettings).mockResolvedValueOnce({ syncBookmarks: true } as UserSettingsDto);
+    alarmListener!({ name: "xenonsync-periodic-sync" });
+    await flushMicrotasks();
+    expect(setBookmarkCaptureEnabled).toHaveBeenLastCalledWith(true);
   });
 
   it("SYNC_NOW forces a badge recount inside the throttle window", async () => {

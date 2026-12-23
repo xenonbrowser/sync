@@ -3,6 +3,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toB64 } from "../crypto";
 import { createFakeBookmarks, createFakeStorageArea, type FakeBookmarks } from "../test-support/fake-bookmarks";
+import type { DeviceRecord } from "../storage/db";
 import type { LocalOperation, ObjectType, OperationType } from "../sync/types";
 
 // A whole restore against a real IndexedDB, real crypto and an in-memory
@@ -39,10 +40,6 @@ async function load() {
     runtime: { getPlatformInfo: (cb: () => void) => cb() },
   });
 
-  vi.doMock("../storage/db", async (importActual) => ({
-    ...(await importActual<typeof import("../storage/db")>()),
-    getDevice: async () => ({ deviceId: "dev-A", accountKey: AK, accountKeyVersion: 1, serverUrl: "https://x.test" }),
-  }));
   vi.doMock("../api/client", async (importActual) => {
     const actual = await importActual<typeof import("../api/client")>();
     return {
@@ -113,6 +110,14 @@ async function load() {
   const create = await import("./create");
   const state = await import("./state");
   const db = await import("../storage/db");
+  await db.putDevice({
+    id: "self",
+    deviceId: "dev-A",
+    accountKey: AK,
+    accountKeyVersion: 1,
+    refreshToken: "token",
+    serverUrl: "https://x.test",
+  } as DeviceRecord);
   return { bookmarks, restore, create, state, db };
 }
 type Loaded = Awaited<ReturnType<typeof load>>;

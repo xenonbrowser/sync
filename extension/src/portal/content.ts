@@ -7,7 +7,15 @@
   const CHANNEL = "xenon-account-handoff";
   const VERSION = 1;
   const ALLOWED_ORIGIN = "https://account.xenonbrowser.com";
-  const ALLOWED_TYPES = new Set(["hello", "open", "vault.unlock", "vault.read", "vault.mutate", "vault.lock"]);
+  const ALLOWED_TYPES = new Set([
+    "hello",
+    "open",
+    "authorized",
+    "vault.unlock",
+    "vault.read",
+    "vault.mutate",
+    "vault.lock",
+  ]);
 
   if (window.location.origin !== ALLOWED_ORIGIN) return;
 
@@ -28,17 +36,14 @@
     }
 
     const nonce = msg.nonce;
-    // A page script cannot fake user activation, so an unlock prompt only
-    // appears right after the person clicked something on the portal.
-    if (msg.type === "vault.unlock" && !navigator.userActivation?.isActive) {
-      window.postMessage(
-        { channel: CHANNEL, v: VERSION, nonce, type: "vault.denied", reason: "declined" },
-        ALLOWED_ORIGIN,
-      );
-      return;
-    }
+    // A page script cannot fake user activation, so a window of the extension
+    // only opens right after the person clicked something on the portal. The
+    // background refuses the others: only it knows whether to answer at all.
+    const unprompted = (msg.type === "vault.unlock" || msg.type === "open") && !navigator.userActivation?.isActive;
     const payload = {
       type: msg.type,
+      ...(unprompted && { unprompted }),
+      ...((msg.type === "open" || msg.type === "authorized") && { nonce }),
       ...(typeof msg.action === "string" && { action: msg.action }),
       ...(typeof msg.sessionId === "string" && { sessionId: msg.sessionId }),
       ...(msg.mutation !== undefined && { mutation: msg.mutation }),

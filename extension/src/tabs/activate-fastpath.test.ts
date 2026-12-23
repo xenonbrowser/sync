@@ -31,7 +31,14 @@ let onActivatedListener: ((info: { tabId: number; windowId: number }) => void) |
 const getFieldStateMock = vi.fn<(objectId: string, field: string) => Promise<{ value: unknown } | undefined>>();
 const getMappingsByLocalIdsMock = vi.fn(async (_t: unknown, _i: unknown) => new Map());
 
+vi.mock("../api/client", () => ({
+  fetchSettings: vi.fn(async () => ({ syncTabs: true })),
+  fetchTabRestorePolicy: vi.fn(async () => "disabled"),
+}));
+
 vi.mock("../storage/db", () => ({
+  getSyncState: vi.fn(async () => ({})),
+  updateSyncState: vi.fn(async () => {}),
   // A connected device: capture is skipped without one.
   getDevice: vi.fn(async () => ({ deviceId: "device-1" })),
   getFieldState: (objectId: string, field: string) => getFieldStateMock(objectId, field),

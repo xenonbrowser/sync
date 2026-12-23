@@ -10,8 +10,9 @@
 // Nothing else is kept of a remote visit: the browser's history is the store.
 import { createLocalOperationsBatch, registerApplier, registerBatchApplier } from "../sync/engine";
 import type { PendingLocalOperation } from "../sync/engine";
+import { readCaptureSettings } from "../api/capture";
 import { fetchSettings } from "../api/client";
-import { getDevice, putDevice } from "../storage/db";
+import { changeDevice, getDevice } from "../storage/db";
 import { getEffectiveRules, isUrlBlocked } from "../rulesets";
 import { createMicroBatchQueue } from "../sync/micro-batch";
 import { hourKey } from "../util/hour";
@@ -89,9 +90,9 @@ async function flushVisitEvents(items: QueuedVisitEvent[]): Promise<void> {
 
 const enqueueVisitEvent = createMicroBatchQueue<QueuedVisitEvent>(flushVisitEvents);
 
-// Synchronous listener kill-switch, set from the "History" setting. The
-// flush-time settings check is the backstop for events already queued.
-// Fails open so a settings fetch failure never loses history.
+// Synchronous listener kill-switch, set once the settings are known. Until
+// then a visit, such as the one that woke the worker, waits in the in-memory
+// batch; the flush drops it unless history is confirmed on.
 let historyCaptureEnabled = true;
 
 export function setHistoryCaptureEnabled(enabled: boolean): void {
@@ -99,12 +100,7 @@ export function setHistoryCaptureEnabled(enabled: boolean): void {
 }
 
 async function isHistorySyncEnabled(): Promise<boolean> {
-  try {
-    const settings = await fetchSettings();
-    return settings.syncHistory !== false;
-  } catch {
-    return true;
-  }
+  return (await readCaptureSettings()).history;
 }
 
 let captureRegistered = false;
@@ -123,15 +119,6 @@ export function registerCapture(): void {
   });
 }
 
-async function backfillCutoffMs(): Promise<number> {
-  try {
-    const settings = await fetchSettings();
-    return retentionCutoffMs(settings.historyRetention);
-  } catch {
-    return 0; // offline: import everything; the server still enforces retention
-  }
-}
-
 /** One-time import of history that predates the install (onVisited only
  * fires going forward), sent as bulk-import operations (./bulk.ts). */
 export async function backfillExisting(): Promise<void> {
@@ -145,8 +132,9 @@ export async function backfillExisting(): Promise<void> {
     return;
   }
 
-  const cutoffMs = await backfillCutoffMs();
-  await backfillHistoryBulk(cutoffMs);
+  // A failed read throws: the import is retried rather than run unscoped.
+  const settings = await fetchSettings();
+  await backfillHistoryBulk(retentionCutoffMs(settings.historyRetention));
 }
 
 /** Imports history older than what's already imported, down to the current
@@ -172,7 +160,10 @@ function isBulkImport(op: OperationOut, payload: unknown): boolean {
 async function ensureHistoryBulkBoundary(): Promise<void> {
   const device = await getDevice();
   if (!device || device.initialImportCompletedAt || device.historyBulkEndMs !== undefined) return;
-  await putDevice({ ...device, historyBulkEndMs: Date.now() });
+  await changeDevice(device.deviceId, (current) => ({
+    ...current,
+    historyBulkEndMs: current.historyBulkEndMs ?? Date.now(),
+  }));
 }
 
 /** Never throws: a failed replay must not stall the sync (a throw would

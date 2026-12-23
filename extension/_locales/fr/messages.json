@@ -700,5 +700,284 @@
   },
   "about_sourceLink": {
     "message": "Code source"
+  },
+  "setup_customServer": {
+    "message": "Utiliser votre propre serveur"
+  },
+  "approve_unlockTitle": {
+    "message": "Déverrouiller le coffre pour cet onglet ?"
+  },
+  "approve_unlockBody": {
+    "message": "Cette page pourra consulter et modifier vos favoris, onglets et noms d’appareils synchronisés jusqu’à ce que vous la verrouilliez. Vos clés restent dans Xenon Sync."
+  },
+  "approve_unlock": {
+    "message": "Déverrouiller"
+  },
+  "approve_deleteTitle": {
+    "message": "Supprimer le dossier et son contenu ?"
+  },
+  "approve_deleteBody": {
+    "message": "« {folder} » et tout son contenu (éléments : {items}) seront supprimés ici et sur vos appareils connectés."
+  },
+  "approve_deleteBodyUnnamed": {
+    "message": "Ce dossier et tout son contenu (éléments : {items}) seront supprimés ici et sur vos appareils connectés."
+  },
+  "approve_delete": {
+    "message": "Supprimer le dossier"
+  },
+  "hosted_title": {
+    "message": "Xenon Account"
+  },
+  "hosted_choiceBody": {
+    "message": "Inscrivez-vous ou connectez-vous sur {site}. L’adresse e-mail est facultative. Vos clés de chiffrement restent dans vos navigateurs."
+  },
+  "hosted_choose": {
+    "message": "Utiliser Xenon Account"
+  },
+  "hosted_waitTitle": {
+    "message": "Continuez sur Xenon Account"
+  },
+  "hosted_waitBody": {
+    "message": "Connectez-vous, ouvrez Appareils et choisissez de configurer ou d’ajouter un appareil. L’étape suivante s’ouvre dans une fenêtre de cette extension."
+  },
+  "hosted_openPortal": {
+    "message": "Ouvrir Xenon Account"
+  },
+  "hosted_authorizing": {
+    "message": "En attente de la confirmation de votre connexion par Xenon Account…"
+  },
+  "hosted_notAuthorized": {
+    "message": "Xenon Account n’a pas confirmé votre connexion. Fermez cette fenêtre et recommencez depuis ce site."
+  },
+  "hosted_sessionEnded": {
+    "message": "Cette connexion a expiré. Fermez cette fenêtre et recommencez depuis Xenon Account."
+  },
+  "hosted_erasing": {
+    "message": "Les anciennes données du compte sont encore en cours d’effacement. Réessayez plus tard."
+  },
+  "hosted_setupTitle": {
+    "message": "Configurer votre compte"
+  },
+  "hosted_setupBody": {
+    "message": "Ce navigateur crée votre clé de chiffrement. Vous enregistrez ensuite un kit de récupération : sans lui, perdre vos appareils revient à perdre vos données."
+  },
+  "hosted_setupSubmit": {
+    "message": "Configurer"
+  },
+  "hosted_pairTitle": {
+    "message": "Ajouter ce navigateur"
+  },
+  "hosted_pairBody": {
+    "message": "Un appareil déjà connecté à ce compte doit l’approuver."
+  },
+  "hosted_pairSubmit": {
+    "message": "Demander l’approbation"
+  },
+  "hosted_useKit": {
+    "message": "Utiliser un kit de récupération"
+  },
+  "hosted_recoverTitle": {
+    "message": "Récupérer avec votre kit"
+  },
+  "hosted_recoverBody": {
+    "message": "Le kit ne fonctionne qu’une fois. Vous en recevez un nouveau juste après."
+  },
+  "hosted_recoverSubmit": {
+    "message": "Récupérer"
+  },
+  "hosted_useDevice": {
+    "message": "Demander à un autre appareil"
+  },
+  "hosted_pairWaitBody": {
+    "message": "Scannez le code avec un appareil connecté, ou ouvrez-y Xenon Sync et trouvez cette demande. Approuvez-la uniquement si elle affiche cette phrase :"
+  },
+  "hosted_qrLabel": {
+    "message": "QR code de cette demande"
+  },
+  "hosted_newDevice": {
+    "message": "Nouvel appareil"
+  },
+  "hosted_kitField": {
+    "message": "Kit de récupération"
+  },
+  "hosted_kitFile": {
+    "message": "Le lire depuis un fichier"
+  },
+  "hosted_kitTitle": {
+    "message": "Enregistrez votre kit de récupération"
+  },
+  "hosted_kitBody": {
+    "message": "Téléchargez-le ou notez-le et conservez-le hors ligne. Toute personne qui le possède et peut se connecter à votre compte peut lire vos données. Personne ne peut vous en fournir une autre copie."
+  },
+  "hosted_kitDownload": {
+    "message": "Télécharger le kit de récupération"
+  },
+  "hosted_kitSaved": {
+    "message": "Je l’ai enregistré"
+  },
+  "hosted_checkTitle": {
+    "message": "Vérifiez le kit enregistré"
+  },
+  "hosted_checkBody": {
+    "message": "Saisissez-le à partir de la copie enregistrée. Tant que la vérification n’a pas réussi, le kit est considéré comme non enregistré."
+  },
+  "hosted_checkSubmit": {
+    "message": "Vérifier"
+  },
+  "hosted_checkLater": {
+    "message": "Plus tard"
+  },
+  "hosted_checking": {
+    "message": "Vérification…"
+  },
+  "hosted_accessLost": {
+    "message": "Ce navigateur n’a plus accès au compte. Il a été retiré ou son accès a expiré. Déconnectez-le, puis ajoutez-le à nouveau."
+  },
+  "hosted_noCollections": {
+    "message": "Connecté. Ce navigateur ne synchronise pas encore les favoris ni les onglets avec un Xenon Account."
+  },
+  "hosted_noRestore": {
+    "message": "Ce navigateur ne synchronise pas encore les favoris avec un Xenon Account, il ne peut donc pas non plus les restaurer."
+  },
+  "hosted_kitNeeded": {
+    "message": "Vous n’avez pas de kit de récupération vérifié. Si vous perdez vos appareils maintenant, vos données sont perdues. Ouvrez les paramètres pour y remédier."
+  },
+  "hosted_rotateNeeded": {
+    "message": "Un appareil a été retiré. Ouvrez les paramètres et changez les clés de chiffrement pour qu’il ne puisse rien lire de nouveau."
+  },
+  "hosted_rotateTitle": {
+    "message": "Changer les clés de chiffrement"
+  },
+  "hosted_rotateBody": {
+    "message": "Un appareil a été retiré. Rien de nouveau n’est synchronisé tant que les clés n’ont pas changé. Vous recevez un nouveau kit de récupération et l’ancien ne fonctionne plus."
+  },
+  "hosted_rotateSubmit": {
+    "message": "Changer les clés"
+  },
+  "hosted_rotating": {
+    "message": "Changement des clés de chiffrement…"
+  },
+  "hosted_devices": {
+    "message": "Appareils"
+  },
+  "hosted_thisBrowser": {
+    "message": "Ce navigateur"
+  },
+  "hosted_unverified": {
+    "message": "Non confirmé comme étant le vôtre. S'il l'est, retirez-le puis ajoutez-le à nouveau."
+  },
+  "hosted_rename": {
+    "message": "Renommer {name}"
+  },
+  "hosted_remove": {
+    "message": "Retirer {name}"
+  },
+  "hosted_removeConfirm": {
+    "message": "Retirer {name} ? Il perd immédiatement l’accès et ne peut rien lire de nouveau. Ce qu’il a déjà copié y reste. Vous recevez un nouveau kit de récupération et l’ancien ne fonctionne plus."
+  },
+  "hosted_removeSubmit": {
+    "message": "Retirer"
+  },
+  "hosted_kit": {
+    "message": "Kit de récupération"
+  },
+  "hosted_kitConfirmed": {
+    "message": "Enregistré et vérifié"
+  },
+  "hosted_kitUnchecked": {
+    "message": "Pas encore vérifié"
+  },
+  "hosted_kitNone": {
+    "message": "Aucun kit de récupération"
+  },
+  "hosted_kitMeta": {
+    "message": "Le seul moyen de revenir sans l’un de vos appareils."
+  },
+  "hosted_kitReplace": {
+    "message": "Créer un nouveau kit de récupération"
+  },
+  "hosted_kitReplaceConfirm": {
+    "message": "Créer un nouveau kit de récupération ? L’actuel ne fonctionnera plus."
+  },
+  "hosted_kitReplaceSubmit": {
+    "message": "Créer un nouveau kit"
+  },
+  "hosted_data": {
+    "message": "Données du compte"
+  },
+  "hosted_export": {
+    "message": "Exporter les données du compte"
+  },
+  "hosted_exportMeta": {
+    "message": "Un fichier lisible. Toute personne qui l’obtient peut en lire le contenu."
+  },
+  "hosted_exporting": {
+    "message": "Exportation…"
+  },
+  "hosted_delete": {
+    "message": "Repartir de zéro ou supprimer le compte"
+  },
+  "hosted_deleteMeta": {
+    "message": "Sur Xenon Account, après une nouvelle connexion. Les deux effacent tout ce que le service stocke et déconnectent chaque appareil. Personne ne peut l’annuler."
+  },
+  "hosted_disconnectConfirm": {
+    "message": "Déconnecter ce navigateur ? Il perd sa clé. Un autre appareil ou votre kit de récupération lui permet de revenir. Vos autres appareils devront ensuite changer les clés de chiffrement."
+  },
+  "hosted_disconnectLast": {
+    "message": "Déconnecter ce navigateur ? Aucun autre appareil ni kit de récupération vérifié n’est connu. S’il n’en existe pas, tout le contenu du compte est définitivement perdu."
+  },
+  "statusErr_incompatible_service": {
+    "message": "Ce service et cette version de Xenon Sync sont incompatibles. Mettez à jour Xenon Sync."
+  },
+  "statusErr_hosted_error": {
+    "message": "Xenon Account n’a pas pu effectuer cette action. Réessayez."
+  },
+  "statusErr_kit_unreadable": {
+    "message": "Ce kit de récupération est incomplet. Saisissez toutes ses lignes."
+  },
+  "statusErr_kit_other_account": {
+    "message": "Ce kit de récupération est destiné à un autre compte."
+  },
+  "statusErr_kit_outdated": {
+    "message": "Ce kit de récupération ne fonctionne plus. Un plus récent l’a remplacé."
+  },
+  "statusErr_kit_mismatch": {
+    "message": "Le code de ce kit est incorrect. Comparez-le avec votre copie."
+  },
+  "statusErr_already_connected": {
+    "message": "Ce navigateur est déjà connecté. Déconnectez-le d’abord."
+  },
+  "statusErr_device_gone": {
+    "message": "Cet appareil a déjà été retiré."
+  },
+  "statusErr_device_unverified": {
+    "message": "Un appareil sans nom n'est pas confirmé comme étant le vôtre. Retirez-le d'abord. S'il est à vous, il pourra se joindre à nouveau."
+  },
+  "statusErr_key_limit": {
+    "message": "Le compte a atteint sa limite de changements de clés. Exportez vos données, puis recommencez."
+  },
+  "statusErr_rotation_conflict": {
+    "message": "Un autre appareil a changé les clés de chiffrement au même moment. C’est son kit de récupération qui fonctionne."
+  },
+  "statusErr_untrusted_rotation": {
+    "message": "La nouvelle clé du compte n’a pas été créée par l’un de vos appareils et a été refusée. Ne continuez pas. Déconnectez ce navigateur."
+  },
+  "statusErr_rotation_required": {
+    "message": "Un appareil a été retiré. Changez d’abord les clés de chiffrement."
+  },
+  "statusErr_snapshot_changed": {
+    "message": "Le compte a continué de changer pendant sa lecture. La synchronisation réessaiera sous peu."
+  },
+  "statusErr_unreadable_record": {
+    "message": "Un enregistrement ne peut pas être ouvert avec les clés de ce navigateur. La synchronisation s’est arrêtée avant celui-ci. Rien n’a été modifié ici."
+  },
+  "statusErr_exists": {
+    "message": "Ce compte a déjà été configuré par un autre appareil. Fermez cette fenêtre et ajoutez ce navigateur depuis Xenon Account."
+  },
+  "statusErr_quota": {
+    "message": "Ce compte a atteint le nombre maximal d’appareils. Retirez-en d’abord un sur Xenon Account."
+  },
+  "statusErr_capacity": {
+    "message": "Trop de connexions sont ouvertes pour ce compte. Déconnectez-vous ailleurs ou réessayez dans 15 minutes."
   }
 }

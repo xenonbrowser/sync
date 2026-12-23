@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import { fromB64, toB64 } from "../crypto";
+import type { CaptureTypes } from "../api/capture";
 import type { LocalOperation, ObjectType } from "../sync/types";
 import { addSessionStorageChangeListener } from "../util/session-storage";
 import { yieldToEventLoop } from "../util/yield";
@@ -45,12 +46,22 @@ export interface PendingOperationRecord {
 }
 
 export interface DeviceRecord {
-  id: "self";
+  // "joining" is a hosted device whose enrollment the service hasn't answered
+  // for yet (`putJoining`).
+  id: "self" | "joining";
   serverUrl: string;
   // Which account backend this device is enrolled with. Self-hosted installs
-  // leave this unset (or "custom"); hosted enrollment (XSYNC-1) sets "hosted".
-  // Only a hosted-enrolled device answers the hosted account portal bridge.
+  // leave this unset (or "custom"); hosted enrollment sets "hosted" and uses
+  // the fields below it differently (docs/encryption.md §10): `serverUrl` is
+  // the accounts origin, `userId` the account ID, `refreshToken` the device
+  // secret, `accountKey` the current root and `accountKeyVersion` its
+  // generation. `email` and the access token stay empty.
   profile?: "hosted" | "custom";
+  // Hosted only: `HostedKeys` (hosted/crypto.ts) as JSON.
+  hostedKeys?: string;
+  // Hosted only: the service refused this device's grant (it was removed, or
+  // its grant expired). Nothing is sent as it again until the user retries.
+  accessLost?: true;
   deviceId: string;
   userId: string;
   email: string;
@@ -106,6 +117,9 @@ export interface SyncStateRecord {
   deviceSequence: number;
   lastSyncAt?: string;
   lastMaintenanceAt?: string;
+  /** The capture settings the server last confirmed, and for which device
+   * (api/capture.ts). Applies only while the server can't be reached. */
+  confirmedCapture?: { deviceId: string; types: CaptureTypes };
 }
 
 function initialSyncState(): SyncStateRecord {
@@ -221,10 +235,7 @@ export interface RulesetsRecord {
 }
 
 export interface XenonSyncDB extends DBSchema {
-  device: {
-    key: "self";
-    value: DeviceRecord;
-  };
+  device: { key: DeviceRecord["id"]; value: DeviceRecord };
   sync_state: {
     key: "self";
     value: SyncStateRecord;
@@ -414,7 +425,7 @@ interface EncryptedDeviceSecret {
   ciphertext: string;
 }
 
-// F-11: `device.accountKey` and `device.refreshToken` are wrapped with this
+// F-11: `DEVICE_SECRETS` are wrapped with this
 // key before they reach IndexedDB, so the on-disk LevelDB files never hold
 // them in plaintext. The key itself is generated `extractable: false` and
 // stored as a CryptoKey (structured-cloned by IndexedDB), not as raw bytes,
@@ -463,6 +474,20 @@ async function decryptDeviceSecret(stored: string): Promise<string> {
   return deviceSecretTextDecoder.decode(plaintext);
 }
 
+const DEVICE_SECRETS = ["accountKey", "refreshToken", "hostedKeys"] as const;
+
+async function withDeviceSecrets(
+  record: DeviceRecord,
+  change: (value: string) => Promise<string>,
+): Promise<DeviceRecord> {
+  const changed = { ...record };
+  for (const field of DEVICE_SECRETS) {
+    const value = record[field];
+    if (value !== undefined) changed[field] = await change(value);
+  }
+  return changed;
+}
+
 /** Drops only the memory mirror, so the next `getDevice()` re-reads what
  * another context (e.g. the popup) wrote. */
 export function invalidateDeviceMemory(): void {
@@ -474,9 +499,15 @@ addSessionStorageChangeListener((changes) => {
   if (DEVICE_CACHE_STORAGE_KEY in changes) invalidateDeviceMemory();
 });
 
-export async function getDevice(): Promise<DeviceRecord | undefined> {
-  if (deviceCacheLoaded) return deviceCache;
+/** Only one window or worker at a time loads, changes or wipes the device.
+ * Otherwise a write, or a read that fills the caches, could undo a disconnect. */
+const deviceLock = <T>(work: () => Promise<T>): Promise<T> => navigator.locks.request("xenon-device", work);
 
+export const getDevice = async (): Promise<DeviceRecord | undefined> =>
+  deviceCacheLoaded ? deviceCache : deviceLock(loadDevice);
+
+/** Call it with the lock held. */
+async function loadDevice(): Promise<DeviceRecord | undefined> {
   const stored = await chrome.storage.session.get(DEVICE_CACHE_STORAGE_KEY);
   const sessionCached = stored[DEVICE_CACHE_STORAGE_KEY] as DeviceRecord | undefined;
   if (sessionCached !== undefined) {
@@ -486,11 +517,7 @@ export async function getDevice(): Promise<DeviceRecord | undefined> {
   }
 
   const storedRecord = await (await getDb()).get("device", "self");
-  const record = storedRecord && {
-    ...storedRecord,
-    accountKey: await decryptDeviceSecret(storedRecord.accountKey),
-    refreshToken: await decryptDeviceSecret(storedRecord.refreshToken),
-  };
+  const record = storedRecord && (await withDeviceSecrets(storedRecord, decryptDeviceSecret));
   deviceCache = record;
   deviceCacheLoaded = true;
   if (record) {
@@ -503,21 +530,68 @@ export async function getDevice(): Promise<DeviceRecord | undefined> {
   return record;
 }
 
-export async function putDevice(record: DeviceRecord): Promise<void> {
-  const toStore: DeviceRecord = {
-    ...record,
-    accountKey: await encryptDeviceSecret(record.accountKey),
-    refreshToken: await encryptDeviceSecret(record.refreshToken),
-  };
-  await (await getDb()).put("device", toStore);
+async function storeDevice(record: DeviceRecord): Promise<void> {
+  const db = await getDb();
+  const toStore = await withDeviceSecrets(record, encryptDeviceSecret);
+  const tx = db.transaction("device", "readwrite");
+  await tx.store.put(toStore);
+  await tx.store.delete("joining");
+  await tx.done;
   deviceCache = record;
   deviceCacheLoaded = true;
   await chrome.storage.session.set({ [DEVICE_CACHE_STORAGE_KEY]: record });
 }
 
+export const putDevice = (record: DeviceRecord): Promise<void> => deviceLock(() => storeDevice(record));
+
+/** Connects this browser. False if another window did so first. */
+export const addDevice = (record: DeviceRecord): Promise<boolean> =>
+  deviceLock(async () => {
+    invalidateDeviceMemory();
+    if (await loadDevice()) return false;
+    await storeDevice(record);
+    return true;
+  });
+
+/** Applies `change` to the device as it is stored now. Undefined, with nothing
+ * written, if `deviceId` was disconnected or replaced. */
+export const changeDevice = (
+  deviceId: string,
+  change: (current: DeviceRecord) => DeviceRecord,
+): Promise<DeviceRecord | undefined> =>
+  deviceLock(async () => {
+    invalidateDeviceMemory();
+    const current = await loadDevice();
+    if (current?.deviceId !== deviceId) return undefined;
+    const changed = change(current);
+    if (changed !== current) await storeDevice(changed);
+    return changed;
+  });
+
+/** Keeps what a joining device needs before the service is asked to enroll it.
+ * If the answer is lost, the device can still be found and used. */
+export async function putJoining(record: DeviceRecord): Promise<void> {
+  const db = await getDb();
+  await db.put("device", { ...(await withDeviceSecrets(record, encryptDeviceSecret)), id: "joining" });
+}
+
+export async function getJoining(): Promise<DeviceRecord | undefined> {
+  const stored = await (await getDb()).get("device", "joining");
+  return stored && withDeviceSecrets(stored, decryptDeviceSecret);
+}
+
+export async function clearJoining(): Promise<void> {
+  await (await getDb()).delete("device", "joining");
+}
+
 /** Disconnect wipes every store, not just credentials, so a later
  * registration starts clean instead of resuming another account's state. */
-export async function clearAllLocalData(): Promise<void> {
+export const clearAllLocalData = (): Promise<void> => deviceLock(wipe);
+
+async function wipe(): Promise<void> {
+  // First: if the window closes in between, the device is still connected
+  // rather than gone from disk but kept by this cache.
+  await chrome.storage.session.remove(DEVICE_CACHE_STORAGE_KEY);
   const db = await getDb();
   const stores = [
     "device",
@@ -540,7 +614,6 @@ export async function clearAllLocalData(): Promise<void> {
   deviceCache = undefined;
   deviceCacheLoaded = true;
   deviceSecretKeyPromise = null;
-  await chrome.storage.session.remove(DEVICE_CACHE_STORAGE_KEY);
 }
 
 export async function getSyncState(): Promise<SyncStateRecord> {
@@ -559,10 +632,15 @@ export async function getSyncState(): Promise<SyncStateRecord> {
  * that queued or uploaded operations already hold (docs/protocol.md §4.1).
  * The patch type leaves the counters out for that reason. */
 export async function updateSyncState(
-  patch: Partial<Pick<SyncStateRecord, "cursor" | "cursorGeneration" | "lastSyncAt" | "lastMaintenanceAt">>,
+  patch: Partial<
+    Pick<SyncStateRecord, "cursor" | "cursorGeneration" | "lastSyncAt" | "lastMaintenanceAt" | "confirmedCapture">
+  >,
+  /** The device this was read for; dropped if another one is connected now. */
+  deviceId?: string,
 ): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction("sync_state", "readwrite");
+  const tx = db.transaction(["device", "sync_state"], "readwrite");
+  if (deviceId !== undefined && (await tx.objectStore("device").get("self"))?.deviceId !== deviceId) return tx.done;
   const store = tx.objectStore("sync_state");
   const state = (await store.get("self")) ?? initialSyncState();
   await store.put({ ...state, ...patch });
@@ -601,12 +679,16 @@ export async function reserveSequenceBatch(
   return { startDeviceSequence, startLamport };
 }
 
-export async function enqueueOperationsBatch(operations: LocalOperation[]): Promise<void> {
+/** `deviceId` made the operations. They are dropped if it was disconnected
+ * meanwhile, so they never reach another account's queue. */
+export async function enqueueOperationsBatch(operations: LocalOperation[], deviceId: string): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction("pending_operations", "readwrite");
+  const tx = db.transaction(["device", "pending_operations"], "readwrite");
+  if ((await tx.objectStore("device").get("self"))?.deviceId !== deviceId) return tx.done;
+  const store = tx.objectStore("pending_operations");
   const createdAt = new Date().toISOString();
   await putAllChunked(
-    operations.map((operation) => () => tx.store.put({ operation, state: "LOCAL_QUEUED", createdAt, attempts: 0 })),
+    operations.map((operation) => () => store.put({ operation, state: "LOCAL_QUEUED", createdAt, attempts: 0 })),
   );
   await tx.done;
 }
@@ -673,6 +755,8 @@ export async function countPendingOperations(): Promise<number> {
   return (await getDb()).count("pending_operations");
 }
 
+/** Only rewrites rows still queued: a disconnect empties the queue, and a late
+ * answer must not put the old account's operations back. */
 async function rewritePendingRecords(
   records: PendingOperationRecord[],
   update: (record: PendingOperationRecord) => void,
@@ -681,9 +765,10 @@ async function rewritePendingRecords(
   const db = await getDb();
   const tx = db.transaction("pending_operations", "readwrite");
   await putAllChunked(
-    records.map((record) => () => {
+    records.map((record) => async () => {
+      if ((await tx.store.getKey(record.operation.operationId)) === undefined) return;
       update(record);
-      return tx.store.put(record);
+      await tx.store.put(record);
     }),
   );
   await tx.done;
@@ -691,13 +776,19 @@ async function rewritePendingRecords(
 
 /** Swaps queued operations for new ones in one transaction, so a crash can
  * neither lose the change nor leave both versions queued. */
-export async function replaceQueuedOperations(removeIds: string[], added: LocalOperation[]): Promise<void> {
+export async function replaceQueuedOperations(
+  removeIds: string[],
+  added: LocalOperation[],
+  deviceId: string,
+): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction("pending_operations", "readwrite");
+  const tx = db.transaction(["device", "pending_operations"], "readwrite");
+  if ((await tx.objectStore("device").get("self"))?.deviceId !== deviceId) return tx.done;
+  const store = tx.objectStore("pending_operations");
   const createdAt = new Date().toISOString();
-  await putAllChunked(removeIds.map((id) => () => tx.store.delete(id)));
+  await putAllChunked(removeIds.map((id) => () => store.delete(id)));
   await putAllChunked(
-    added.map((operation) => () => tx.store.put({ operation, state: "LOCAL_QUEUED", createdAt, attempts: 0 })),
+    added.map((operation) => () => store.put({ operation, state: "LOCAL_QUEUED", createdAt, attempts: 0 })),
   );
   await tx.done;
 }
@@ -886,6 +977,8 @@ export async function deleteMappingsBatch(objectType: ObjectType, chromiumLocalI
 }
 
 export interface BookmarkBackfillBatch {
+  /** The device the batch was made for (see enqueueOperationsBatch). */
+  deviceId: string;
   mappings: ObjectMappingRecord[];
   operations: LocalOperation[];
   fieldStates: Array<Omit<FieldStateRecord, "key">>;
@@ -896,11 +989,12 @@ export interface BookmarkBackfillBatch {
  * the next backfill would treat those nodes as already synced and never
  * send them. */
 export async function commitBookmarkBackfillBatch(batch: BookmarkBackfillBatch): Promise<void> {
-  const { mappings, operations, fieldStates } = batch;
+  const { deviceId, mappings, operations, fieldStates } = batch;
   if (mappings.length === 0 && operations.length === 0 && fieldStates.length === 0) return;
 
   const db = await getDb();
-  const tx = db.transaction(["object_mappings", "pending_operations", "field_state"], "readwrite");
+  const tx = db.transaction(["device", "object_mappings", "pending_operations", "field_state"], "readwrite");
+  if ((await tx.objectStore("device").get("self"))?.deviceId !== deviceId) return tx.done;
   const createdAt = new Date().toISOString();
   const recordedAt = Date.now();
 

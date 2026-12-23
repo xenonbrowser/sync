@@ -29,7 +29,7 @@ import { hourKey } from "../util/hour";
 
 let device: DeviceRecord | undefined;
 let retention: string = "unlimited";
-let syncHistory: boolean | undefined = undefined;
+let syncHistory = true;
 const uploadOperationsMock = vi.fn<
   (
     ops: LocalOperation[],
@@ -49,10 +49,13 @@ vi.mock("../api/client", () => ({
 }));
 
 vi.mock("../storage/db", () => ({
+  getSyncState: vi.fn(async () => ({})),
+  updateSyncState: vi.fn(async () => {}),
   getRulesetsRecord: vi.fn(async () => undefined),
   getDevice: vi.fn(async () => device),
-  putDevice: vi.fn(async (record: DeviceRecord) => {
-    device = record;
+  changeDevice: vi.fn(async (_deviceId: string, change: (current: DeviceRecord) => DeviceRecord) => {
+    if (!device) return undefined;
+    return (device = change(device));
   }),
   reserveSequenceBatch: vi.fn(async (count: number) => {
     const start = seqCounter;
@@ -237,7 +240,7 @@ async function collectSingleChunk(cutoffMs: number, endMs: number = FAR_FUTURE_E
 beforeEach(() => {
   device = baseDevice();
   retention = "unlimited";
-  syncHistory = undefined;
+  syncHistory = true;
   seqCounter = 0;
   uploadOperationsMock.mockReset();
   uploadOperationsMock.mockImplementation(async (ops) => ({
@@ -1230,7 +1233,7 @@ describe("backfillExisting retention window (bulk)", () => {
     expect(lastUploadOp().visitCount).toBe(1);
   });
 
-  it("falls open to unlimited when settings fetch fails", async () => {
+  it("imports nothing when the settings can't be read", async () => {
     const { fetchSettings } = await import("../api/client");
     vi.mocked(fetchSettings).mockRejectedValueOnce(new Error("offline"));
     const old = Date.now() - 400 * 24 * 60 * 60 * 1000;
@@ -1238,7 +1241,7 @@ describe("backfillExisting retention window (bulk)", () => {
 
     await backfillExisting();
 
-    expect(lastUploadOp().visitCount).toBe(1);
+    expect(uploadOperationsMock).not.toHaveBeenCalled();
   });
 });
 

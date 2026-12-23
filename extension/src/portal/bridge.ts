@@ -7,14 +7,22 @@
 import { chainExcluded, createChainReader, localRules, type LocalRules } from "../bookmarks";
 import { getEffectiveRules, isUrlBlocked, type EffectiveRules } from "../rulesets";
 import { getActiveRemoteObjectsByType, getDevice, type DeviceRecord } from "../storage/db";
-import { readCaptureToggles } from "../tabs";
+import { readCaptureSettings } from "../api/capture";
+import { ReauthRequiredError } from "../api/http";
+import { hostedOptIn, isHosted, PORTAL_ORIGIN } from "../hosted/service";
+import { MAX_DEVICE_NAME } from "../hosted/crypto";
+import { listHostedDevices, renameDevice } from "../hosted/vault";
+import { openPopupWindow } from "../util/popup-window";
 import { isSyncableUrl } from "../util/url-scheme";
 
-export const PORTAL_ORIGIN = "https://account.xenonbrowser.com";
 export const PORTAL_APPROVE_PATH = "/portal-approve.html";
 export const SESSION_IDLE_MS = 15 * 60_000;
 export const SESSION_MAX_MS = 60 * 60_000;
 export const APPROVAL_TIMEOUT_MS = 60_000;
+/** The portal waits five seconds for `opened` (docs/protocol.md §18.2). */
+export const HANDOFF_OPEN_MS = 4_500;
+/** How long a handoff secret counts, here and at the service. */
+export const HANDOFF_SECRET_MS = 2 * 60_000;
 // After a declined or timed-out unlock prompt, the same tab gets no new prompt
 // for this long, so a page cannot reopen the prompt each time it is closed.
 const UNLOCK_RETRY_PAUSE_MS = 10_000;
@@ -31,8 +39,16 @@ const PROTECTED_BOOKMARK_IDS = new Set([
   "mobile______",
 ]);
 
-export function isHostedEnrolledDevice(device: DeviceRecord | undefined): boolean {
-  return device?.profile === "hosted";
+export const HANDOFF_SCREENS = ["setup", "pair", "recover", "restore"] as const;
+/** The screens the portal can ask for. The page never does the work itself. */
+export type HandoffScreen = (typeof HANDOFF_SCREENS)[number];
+export type HandoffAction = HandoffScreen | "vault";
+
+/** What this browser offers the portal. Nothing for a custom server or before
+ * the user chose Xenon Account: the page then can't even tell it is here. */
+export function handoffActions(device: DeviceRecord | undefined, optedIn: boolean): HandoffAction[] {
+  if (device) return isHosted(device) ? ["setup", "pair", "restore", "vault"] : [];
+  return optedIn ? ["setup", "pair", "recover"] : [];
 }
 
 export interface BridgeBookmark {
@@ -97,8 +113,11 @@ export type PortalMutation =
   | { op: "device.rename"; deviceId: string; name: string };
 
 export interface PortalBridgeRequest {
-  type: "hello" | "open" | "vault.unlock" | "vault.read" | "vault.mutate" | "vault.lock";
+  type: "hello" | "open" | "authorized" | "vault.unlock" | "vault.read" | "vault.mutate" | "vault.lock";
+  /** Not sent right after a click on the page (content.ts). */
+  unprompted?: boolean;
   action?: string;
+  nonce?: string;
   sessionId?: string;
   mutation?: unknown;
 }
@@ -128,13 +147,15 @@ export interface PortalBridgeDeps {
   allowedOrigin?: string;
   now?: () => number;
   randomId?: () => string;
-  isHostedEnrolled: () => Promise<boolean>;
+  offeredActions: () => Promise<readonly HandoffAction[]>;
+  /** Opens the extension's own screen, which answers with `screenReady`. */
+  openHandoffScreen: (action: HandoffScreen, requestId: string) => Promise<{ windowId?: number }>;
   openApprovalPrompt: (
     requestId: string,
     origin: string,
     prompt: ApprovalPromptContext,
   ) => Promise<{ windowId?: number }>;
-  closeApprovalPrompt?: (windowId: number) => Promise<void>;
+  closeWindow?: (windowId: number) => Promise<void>;
   readSnapshot: () => Promise<BridgeSnapshot>;
   inspectFolderDelete?: (folderId: string) => Promise<FolderDeleteInspection>;
   applyMutation: (mutation: PortalMutation) => Promise<"ok" | "invalid" | "unsupported">;
@@ -163,6 +184,22 @@ interface PendingApproval {
   resolve: (result: "approved" | "declined" | "timeout") => void;
   timer: ReturnType<typeof setTimeout>;
 }
+
+/** One screen the portal asked for, until its session is authorized. */
+interface Handoff {
+  requestId: string;
+  action: HandoffScreen;
+  nonce: string;
+  tabId: number;
+  windowId?: number;
+  /** Answers the portal's `open`. */
+  answer: (reply: { verifier?: string } | null) => void;
+  /** Tells the waiting screen whether it can redeem its secret. */
+  authorize?: (authorized: boolean) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const VERIFIER = /^[0-9a-f]{64}$/;
 
 export function extractPortalSender(
   sender: chrome.runtime.MessageSender,
@@ -369,6 +406,67 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
   const sessions = new Map<string, BridgeSession>();
   const pending = new Map<string, PendingApproval>();
   const unlockRefusedAt = new Map<number, number>();
+  // One at a time: a newer request replaces a screen left open.
+  let handoff: Handoff | undefined;
+
+  const vaultOffered = async () => (await deps.offeredActions()).includes("vault");
+
+  function closeWindow(windowId: number | undefined): void {
+    if (windowId !== undefined) void deps.closeWindow?.(windowId).catch(() => undefined);
+  }
+
+  function endHandoff(entry: Handoff | undefined, authorized = false): void {
+    if (!entry || handoff !== entry) return;
+    handoff = undefined;
+    clearTimeout(entry.timer);
+    entry.answer(null);
+    entry.authorize?.(authorized);
+  }
+
+  async function openHandoff(action: HandoffScreen, nonce: string, tabId: number) {
+    closeWindow(handoff?.windowId);
+    endHandoff(handoff);
+    const requestId = randomId();
+    const reply = await new Promise<{ verifier?: string } | null>((answer) => {
+      const entry: Handoff = {
+        requestId,
+        action,
+        nonce,
+        tabId,
+        answer,
+        timer: setTimeout(() => {
+          closeWindow(entry.windowId);
+          endHandoff(entry);
+        }, HANDOFF_OPEN_MS),
+      };
+      handoff = entry;
+      deps.openHandoffScreen(action, requestId).then(
+        ({ windowId }) => {
+          entry.windowId = windowId;
+          // Given up on, or replaced, before its window existed.
+          if (handoff !== entry && !entry.authorize) closeWindow(windowId);
+        },
+        () => endHandoff(entry),
+      );
+    });
+    return reply ? { type: "opened", action, ...reply } : { type: "declined", action };
+  }
+
+  /** The screen of `requestId` is showing. With `verifier`, the hash of its
+   * secret, this resolves once the portal reports that the service accepted
+   * it, or to false when that won't happen any more. */
+  function screenReady(requestId: string, verifier?: string): Promise<boolean> {
+    const entry = handoff;
+    if (!entry || entry.requestId !== requestId || entry.authorize) return Promise.resolve(false);
+    if (verifier !== undefined && !VERIFIER.test(verifier)) return Promise.resolve(false);
+    clearTimeout(entry.timer);
+    return new Promise((resolve) => {
+      entry.authorize = resolve;
+      entry.answer(verifier === undefined ? {} : { verifier });
+      if (verifier === undefined) endHandoff(entry, true);
+      else entry.timer = setTimeout(() => endHandoff(entry), HANDOFF_SECRET_MS);
+    });
+  }
 
   function verifySession(sessionId: string | undefined, sender: PortalSenderContext): BridgeSession | null {
     if (!sessionId) return null;
@@ -396,9 +494,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
     if (!entry) return false;
     pending.delete(requestId);
     clearTimeout(entry.timer);
-    if (entry.windowId !== undefined && deps.closeApprovalPrompt) {
-      void deps.closeApprovalPrompt(entry.windowId).catch(() => undefined);
-    }
+    closeWindow(entry.windowId);
     entry.resolve(outcome);
     return true;
   }
@@ -429,8 +525,8 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
           }
           if (pending.has(requestId)) {
             entry.windowId = opened.windowId;
-          } else if (deps.closeApprovalPrompt) {
-            void deps.closeApprovalPrompt(opened.windowId).catch(() => undefined);
+          } else {
+            closeWindow(opened.windowId);
           }
         })
         .catch(() => {
@@ -444,17 +540,29 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
     sender: PortalSenderContext,
   ): Promise<Record<string, unknown> | null> {
     if (sender.origin !== allowedOrigin) return null;
-    if (!(await deps.isHostedEnrolled())) return null;
+    const actions = await deps.offeredActions();
+    if (actions.length === 0) return null;
+    if (request.type.startsWith("vault.") && !actions.includes("vault")) return null;
 
     switch (request.type) {
       case "hello": {
-        return { type: "ready", actions: ["vault"] };
+        return { type: "ready", actions };
       }
       case "open": {
-        return { type: "declined", action: request.action };
+        const action = HANDOFF_SCREENS.find((screen) => screen === request.action);
+        if (!action || !actions.includes(action) || !request.nonce || request.unprompted) {
+          return { type: "declined", action: request.action };
+        }
+        return openHandoff(action, request.nonce, sender.tabId);
+      }
+      case "authorized": {
+        const entry = handoff;
+        if (entry?.authorize && entry.nonce === request.nonce && entry.tabId === sender.tabId) endHandoff(entry, true);
+        return null;
       }
       case "vault.unlock": {
         const refusedAt = unlockRefusedAt.get(sender.tabId);
+        if (request.unprompted) return { type: "vault.denied", reason: "declined" };
         if (refusedAt !== undefined && now() - refusedAt < UNLOCK_RETRY_PAUSE_MS) {
           return { type: "vault.denied", reason: "declined" };
         }
@@ -464,7 +572,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
           unlockRefusedAt.set(sender.tabId, now());
           return { type: "vault.denied", reason: decision };
         }
-        if (!(await deps.isHostedEnrolled())) return null;
+        if (!(await vaultOffered())) return null;
         const sessionId = randomId();
         const ts = now();
         sessions.set(sessionId, {
@@ -483,8 +591,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
         return {
           type: "vault.unlocked",
           sessionId,
-          // Encrypted device inventory and `device.rename` are enabled once XSYNC-1 lands.
-          capabilities: ["bookmarks", "tabs", "edit"],
+          capabilities: ["bookmarks", "tabs", "devices", "edit"],
           expiresAt: ts + SESSION_IDLE_MS,
         };
       }
@@ -516,7 +623,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
         if ((mutation.op === "folder.create" || mutation.op === "folder.rename") && mutation.title.length === 0) {
           return { type: "vault.error", code: "invalid" };
         }
-        if (mutation.op === "device.rename" && mutation.name.length === 0) {
+        if (mutation.op === "device.rename" && !(mutation.name.length > 0 && mutation.name.length <= MAX_DEVICE_NAME)) {
           return { type: "vault.error", code: "invalid" };
         }
         if (!mutationTargetsKnownSnapshot(session, mutation)) {
@@ -545,7 +652,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
             if (decision !== "approved") {
               return { type: "vault.error", code: "declined" };
             }
-            if (!(await deps.isHostedEnrolled()) || !verifySession(request.sessionId, sender)) {
+            if (!(await vaultOffered()) || !verifySession(request.sessionId, sender)) {
               return { type: "vault.error", code: "locked" };
             }
           }
@@ -589,7 +696,8 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
     return settlePending(requestId, approved ? "approved" : "declined");
   }
 
-  function onApprovalWindowClosed(windowId: number): void {
+  function onWindowClosed(windowId: number): void {
+    if (handoff?.windowId === windowId) endHandoff(handoff);
     for (const [requestId, entry] of pending) {
       if (entry.windowId === windowId) settlePending(requestId, "declined");
     }
@@ -602,6 +710,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
     for (const [requestId, entry] of pending) {
       if (entry.tabId === tabId) settlePending(requestId, "declined");
     }
+    if (handoff?.tabId === tabId) endHandoff(handoff);
   }
 
   function onTabUpdated(tabId: number, url: string | undefined): void {
@@ -619,12 +728,14 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
     sessions.clear();
     unlockRefusedAt.clear();
     for (const requestId of pending.keys()) settlePending(requestId, "declined");
+    endHandoff(handoff);
   }
 
   return {
     handleRequest,
+    screenReady,
     resolveApproval,
-    onApprovalWindowClosed,
+    onWindowClosed,
     revokeTab,
     onTabUpdated,
     clearAll,
@@ -720,12 +831,21 @@ function flattenBookmarkTree(
 }
 
 async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
-  const [device, toggles, rules] = await Promise.all([getDevice(), readCaptureToggles(false), getEffectiveRules()]);
+  const [device, toggles, rules, devices] = await Promise.all([
+    getDevice(),
+    readCaptureSettings(),
+    getEffectiveRules(),
+    // Offline, the rest of the snapshot is still there. A removed device shows nothing.
+    listHostedDevices().catch((err: unknown) => {
+      if (err instanceof ReauthRequiredError) throw err;
+      return [];
+    }),
+  ]);
   const selfDeviceId = device?.deviceId ?? "local";
 
   let bookmarks: BridgeBookmark[] = [];
   let folders: BridgeFolder[] = [];
-  if (toggles.bookmarksOn) {
+  if (toggles.bookmarks) {
     const [tree, lr] = await Promise.all([chrome.bookmarks.getTree(), localRules(rules)]);
     ({ bookmarks, folders } = flattenBookmarkTree(tree, rules, lr));
   }
@@ -734,12 +854,12 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
   const windows: BridgeWindow[] = [];
   const tabGroups: BridgeTabGroup[] = [];
 
-  if (toggles.tabsOn) {
+  if (toggles.tabs) {
     const [localTabs, remoteTabs, remoteWindows, remoteGroups] = await Promise.all([
       chrome.tabs.query({}),
       getActiveRemoteObjectsByType("tab"),
       getActiveRemoteObjectsByType("window"),
-      toggles.groupsOn ? getActiveRemoteObjectsByType("tabGroup") : Promise.resolve([]),
+      toggles.tabGroups ? getActiveRemoteObjectsByType("tabGroup") : Promise.resolve([]),
     ]);
 
     const seenWindows = new Set<string>();
@@ -763,9 +883,13 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
       });
     }
 
+    const privateWindows = new Set<string>();
     for (const row of remoteWindows) {
       const p = (row.payload ?? {}) as Record<string, unknown>;
-      if (p.incognito === true) continue;
+      if (p.incognito === true) {
+        privateWindows.add(row.objectId);
+        continue;
+      }
       windows.push({
         id: row.objectId,
         deviceId: row.originDeviceId,
@@ -774,7 +898,7 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
       });
     }
 
-    if (toggles.groupsOn) {
+    if (toggles.tabGroups) {
       for (const row of remoteGroups) {
         const p = (row.payload ?? {}) as Record<string, unknown>;
         tabGroups.push({
@@ -790,11 +914,13 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
     for (const row of remoteTabs) {
       const p = (row.payload ?? {}) as Record<string, unknown>;
       if (typeof p.url !== "string" || !isSyncableUrl(p.url) || isUrlBlocked(p.url, rules)) continue;
+      const windowId = typeof p.windowObjectId === "string" ? p.windowObjectId : "default";
+      if (privateWindows.has(windowId)) continue;
       tabs.push({
         id: row.objectId,
         deviceId: row.originDeviceId,
-        windowId: typeof p.windowId === "string" ? p.windowId : "default",
-        groupId: toggles.groupsOn && typeof p.groupId === "string" ? p.groupId : null,
+        windowId,
+        groupId: toggles.tabGroups && typeof p.groupObjectId === "string" ? p.groupObjectId : null,
         url: p.url,
         title: typeof p.title === "string" ? p.title : "",
         pinned: p.pinned === true,
@@ -810,7 +936,7 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
     tabs,
     windows,
     tabGroups,
-    devices: [],
+    devices: devices.map(({ deviceId, name }) => ({ id: deviceId, name: name ?? "" })),
     loadedAt: Date.now(),
   };
 }
@@ -823,10 +949,13 @@ async function inspectBrowserFolderDelete(folderId: string): Promise<FolderDelet
 }
 
 async function applyBrowserMutation(mutation: PortalMutation): Promise<"ok" | "invalid" | "unsupported"> {
-  if (mutation.op === "device.rename") return "unsupported";
+  if (mutation.op === "device.rename") {
+    await renameDevice(mutation.deviceId, mutation.name);
+    return "ok";
+  }
 
-  const [toggles, rules] = await Promise.all([readCaptureToggles(false), getEffectiveRules()]);
-  if (!toggles.bookmarksOn) return "unsupported";
+  const [toggles, rules] = await Promise.all([readCaptureSettings(), getEffectiveRules()]);
+  if (!toggles.bookmarks) return "unsupported";
   if ((mutation.op === "bookmark.create" || mutation.op === "bookmark.update") && isUrlBlocked(mutation.url, rules)) {
     return "invalid";
   }
@@ -876,7 +1005,8 @@ async function applyBrowserMutation(mutation: PortalMutation): Promise<"ok" | "i
 }
 
 export const portalBridge = createPortalBridge({
-  isHostedEnrolled: async () => isHostedEnrolledDevice(await getDevice()),
+  offeredActions: async () => handoffActions(await getDevice(), await hostedOptIn()),
+  openHandoffScreen: (handoff, request) => openPopupWindow({ handoff, request }),
   openApprovalPrompt: async (requestId, origin, prompt) => {
     const params = new URLSearchParams({ req: requestId, origin, kind: prompt.kind });
     if (prompt.kind === "folder.delete") {
@@ -893,7 +1023,7 @@ export const portalBridge = createPortalBridge({
     });
     return { windowId: created?.id };
   },
-  closeApprovalPrompt: async (windowId) => {
+  closeWindow: async (windowId) => {
     await chrome.windows.remove(windowId);
   },
   readSnapshot: readBrowserSnapshot,

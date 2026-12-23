@@ -13,6 +13,8 @@ export interface ViewContext {
   /** Draws the view again from scratch. */
   rerender: () => Promise<void>;
   confirm: (message: string, confirmLabel: string) => Promise<boolean>;
+  /** Why there are none, if not because of the server. */
+  unavailable?: string;
 }
 
 interface ServiceError {
@@ -153,7 +155,7 @@ export async function renderRestorePointsView(app: HTMLElement, ctx: ViewContext
     return;
   }
   if (!listed.available) {
-    root.append(statusLine(t("rp_unavailable")));
+    root.append(statusLine(ctx.unavailable ?? t("rp_unavailable")));
     return;
   }
 

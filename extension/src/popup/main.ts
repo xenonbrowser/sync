@@ -1,6 +1,6 @@
 import {
   ApiError,
-  NetworkError,
+  assertCustomServerCompatible,
   registerDevice,
   prelogin,
   fetchSettings,
@@ -43,33 +43,63 @@ import {
 } from "../crypto";
 import { retentionCutoffMs } from "../util/retention";
 import { assertSecureServerUrl, InsecureServerUrlError } from "./serverUrl";
+import {
+  aboutHtml,
+  app,
+  bindAbout,
+  bindLanguageField,
+  createSection,
+  errorMessage,
+  escapeAttr,
+  fieldHtml,
+  languageFieldHtml,
+  renderKeyCheck,
+  showConfirmDialog,
+  showError,
+  th,
+  thWithLink,
+} from "./view";
+import {
+  bindHostedChoice,
+  hostedChoiceHtml,
+  hostedNotices,
+  loadPairing,
+  renderHandoff,
+  renderHostedSettings,
+  renderPairingWait,
+  renderPortalWait,
+  stopCollecting,
+  type HostedContext,
+} from "./hosted";
+import { hostedOptIn, hostedService, isHosted, setHostedOptIn } from "../hosted/service";
+import { answerPairing } from "../hosted/vault";
+import type { HandoffScreen } from "../portal/bridge";
+import { openPopupWindow } from "../util/popup-window";
 import { button, iconButton, setStatus, STATUS_LINE_HTML, statusLine } from "./controls";
 import { renderRestorePointsView } from "./restore-points";
 import { failureMessage } from "../send-tab/messages";
 import type { SendTabResult } from "../send-tab/send";
 import { isSyncableUrl } from "../util/url-scheme";
 import { platform } from "@platform";
-import {
-  LANGUAGES,
-  LANGUAGE_STORAGE_KEY,
-  hasMessage,
-  initI18n,
-  isSupportedLanguage,
-  setUiLanguage,
-  t,
-  timeAgo,
-  tp,
-} from "../i18n";
+import { hasMessage, initI18n, t, timeAgo, tp } from "../i18n";
 
 const hostPermissionOrigins = (serverUrl: string): string[] => platform.hostPermissionOrigins(serverUrl);
 
-const app = document.getElementById("app")!;
 const headerActions = document.getElementById("header-actions")!;
 
 // The popup is the extension's only UI; "settings" is reached from "status"
 // through the header gear.
 type ConnectedView = "status" | "settings" | "restorePoints";
 let connectedView: ConnectedView = "status";
+
+// Set in a window this page was opened in: by the account portal for one step
+// (portal/bridge.ts), or by the settings button of a Xenon Account.
+const params = new URLSearchParams(window.location.search);
+let handoff = params.has("handoff")
+  ? { action: params.get("handoff") as HandoffScreen, requestId: params.get("request") ?? "" }
+  : undefined;
+if (params.has("account")) connectedView = "settings";
+const isOwnWindow = params.has("handoff") || params.has("account");
 
 // Registration happens server-side before the slow key derivation finishes,
 // so a double submit (or a click racing the pending-connect resume) would
@@ -214,106 +244,9 @@ function selectById(id: string): HTMLSelectElement {
   return document.getElementById(id) as HTMLSelectElement;
 }
 
-/** The text for a failure: the translated message for a known server code or a
- * network failure (the same `statusErr_*` strings the sync status uses),
- * otherwise the error's own message. */
-function errorMessage(err: unknown): string {
-  const code =
-    err instanceof ApiError
-      ? err.status === 429
-        ? "rate_limited"
-        : err.code
-      : err instanceof NetworkError
-        ? "network"
-        : undefined;
-  if (code && hasMessage(`statusErr_${code}`)) return t(`statusErr_${code}`);
-  return err instanceof Error ? err.message : String(err);
-}
-
-/** `t`, escaped for use inside an innerHTML template. */
-function th(key: string, params?: Record<string, string | number>): string {
-  return escapeAttr(t(key, params));
-}
-
-/** Like `th`, for a message with a {link} placeholder that becomes `linkHtml`
- * (already escaped markup). */
-function thWithLink(key: string, linkHtml: string): string {
-  return th(key, { link: "{link}" }).replace("{link}", linkHtml);
-}
-
-function showError(status: HTMLElement, message: string): void {
-  setStatus(status, message, "error");
-}
-
-/** A labelled form control. Both arguments are already escaped markup. */
-function fieldHtml(label: string, control: string): string {
-  return `<label data-xn-field><span data-xn-label>${label}</span>${control}</label>`;
-}
-
 /** A labelled on/off setting. `rowAttributes` go on the row. */
 function switchHtml(id: string, label: string, rowAttributes = ""): string {
   return `<label class="switch" data-xn-switch-row ${rowAttributes}><span>${label}</span><input type="checkbox" role="switch" id="${id}" data-xn-switch /></label>`;
-}
-
-function escapeAttr(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-// window.confirm() ignores the popup's fixed width and can clip its buttons
-// out of reach, so the dialog is rendered inside the popup instead. As a modal
-// <dialog>, it keeps the focus inside, closes on Escape and gives the focus back.
-function showConfirmDialog(message: string, confirmLabel = t("common_disconnect")): Promise<boolean> {
-  return new Promise((resolve) => {
-    const dialog = document.createElement("dialog");
-    dialog.dataset.xnDialog = "";
-    dialog.setAttribute("role", "alertdialog");
-    dialog.setAttribute("aria-labelledby", "modal-message");
-    const text = document.createElement("p");
-    text.id = "modal-message";
-    text.dataset.xnDialogBody = "";
-    text.textContent = message;
-    const actions = document.createElement("div");
-    actions.dataset.xnDialogActions = "";
-    const cancel = button(t("common_cancel"), "ghost");
-    cancel.id = "modal-cancel";
-    cancel.addEventListener("click", () => dialog.close());
-    const confirm = button(confirmLabel, "danger");
-    confirm.id = "modal-confirm";
-    confirm.addEventListener("click", () => dialog.close("confirm"));
-    actions.append(cancel, confirm);
-    dialog.append(text, actions);
-    dialog.addEventListener("close", () => {
-      dialog.remove();
-      resolve(dialog.returnValue === "confirm");
-    });
-    document.body.append(dialog);
-    dialog.showModal();
-  });
-}
-
-/** The language picker: "browser default" or one of the languages, each
- * named in itself. */
-async function languageFieldHtml(): Promise<string> {
-  const stored = (await chrome.storage.local.get(LANGUAGE_STORAGE_KEY))[LANGUAGE_STORAGE_KEY];
-  const selected = isSupportedLanguage(stored) ? stored : "";
-  const options = [
-    `<option value=""${selected === "" ? " selected" : ""}>${th("language_auto")}</option>`,
-    ...LANGUAGES.map(
-      (l) => `<option value="${l.code}"${selected === l.code ? " selected" : ""}>${escapeAttr(l.name)}</option>`,
-    ),
-  ];
-  return fieldHtml(th("language_label"), `<select id="uiLanguage" data-xn-select>${options.join("")}</select>`);
-}
-
-/** `beforeChange` runs first, to save what the user typed: the view is drawn
- * again in the new language. */
-function bindLanguageField(beforeChange: () => Promise<void>): void {
-  document.getElementById("uiLanguage")?.addEventListener("change", async (e) => {
-    const value = (e.currentTarget as HTMLSelectElement).value;
-    await beforeChange();
-    await setUiLanguage(isSupportedLanguage(value) ? value : null);
-    await render();
-  });
 }
 
 function statusDotClass(status: string): string {
@@ -338,18 +271,7 @@ function statusLabel(status: string): string {
 function defaultDeviceName(): string {
   const ua = navigator.userAgent;
   const platform = /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "Device";
-  return `${platform} - Helium`;
-}
-
-/** A titled part of the status view. */
-function createSection(title = ""): { section: HTMLElement; label: HTMLElement } {
-  const section = document.createElement("section");
-  section.className = "stack";
-  const label = document.createElement("h2");
-  label.className = "section-label";
-  label.textContent = title;
-  section.append(label);
-  return { section, label };
+  return `${platform} - ${/Firefox/.test(ua) ? "Firefox" : "Helium"}`;
 }
 
 // Rendering every pending tab would make each popup open janky for devices
@@ -462,11 +384,40 @@ function renderPendingTabRestores(
   return section;
 }
 
+const hostedContext: HostedContext = {
+  rerender: () => render(),
+  joined: () => announceConnected(),
+  disconnect: () => disconnect(),
+  defaultName: defaultDeviceName(),
+};
+
+/** The step the portal opened this window for. It is shown once: reloading
+ * the window shows the usual views. */
+async function renderPortalStep(device: DeviceRecord | undefined): Promise<boolean> {
+  if (!handoff) return false;
+  const { action, requestId } = handoff;
+  handoff = undefined;
+  window.history.replaceState(null, "", window.location.pathname);
+  if (!device && action !== "restore") {
+    headerActions.replaceChildren();
+    await renderHandoff(action, requestId, hostedContext);
+    return true;
+  }
+  connectedView = action === "setup" ? "settings" : action === "restore" ? "restorePoints" : "status";
+  await chrome.runtime.sendMessage({ type: "HANDOFF_SCREEN", requestId }).catch(() => {});
+  return false;
+}
+
 async function render(): Promise<void> {
   stopDeviceLoginPolling();
+  stopCollecting();
   const device = await getDevice();
+  if (await renderPortalStep(device)) return;
   if (!device) {
     headerActions.replaceChildren();
+    const pairing = await loadPairing();
+    if (pairing) return renderPairingWait(pairing, hostedContext);
+    if (await hostedOptIn()) return renderPortalWait(hostedContext);
     const pendingLogin = await loadPendingDeviceLogin();
     if (pendingLogin) {
       await renderDeviceLoginWait(pendingLogin);
@@ -476,10 +427,17 @@ async function render(): Promise<void> {
     return;
   }
   if (connectedView === "settings") {
-    await renderSettings(device);
+    if (isHosted(device)) {
+      renderHeaderButtons(backButton());
+      await renderHostedSettings(device, hostedContext);
+    } else await renderSettings(device);
   } else if (connectedView === "restorePoints") {
     renderHeaderButtons(backButton());
-    await renderRestorePointsView(app, { rerender: render, confirm: showConfirmDialog });
+    await renderRestorePointsView(app, {
+      rerender: render,
+      confirm: showConfirmDialog,
+      ...(isHosted(device) && { unavailable: t("hosted_noRestore") }),
+    });
   } else {
     await renderStatusView(device);
   }
@@ -499,6 +457,7 @@ async function renderSetup(): Promise<void> {
   const languageField = await languageFieldHtml();
   app.innerHTML = `
     <h2 class="view-title">${th("setup_title")}</h2>
+    ${hostedService ? `${hostedChoiceHtml()}<details id="custom-server"${draft.serverUrl ? " open" : ""}><summary>${th("setup_customServer")}</summary><div class="stack">` : ""}
     <p class="view-subtitle">${th("setup_subtitle")}</p>
     <form id="setup-form" class="stack">
       ${fieldHtml(
@@ -527,9 +486,11 @@ async function renderSetup(): Promise<void> {
     <p class="view-subtitle">
       <a href="#" id="forgot-password-link">${th("setup_forgotLink")}</a>
     </p>
+    ${hostedService ? "</div></details>" : ""}
     ${languageField}
   `;
 
+  if (hostedService) bindHostedChoice(hostedContext);
   const form = document.getElementById("setup-form") as HTMLFormElement;
   const status = document.getElementById("status")!;
 
@@ -571,7 +532,7 @@ async function renderSetup(): Promise<void> {
   document.getElementById("password")?.addEventListener("input", () => {
     void savePasswordDraft(inputById("password").value);
   });
-  bindLanguageField(async () => {
+  bindLanguageField(render, async () => {
     await saveDraft<SetupDraft>(SETUP_DRAFT_KEY, {
       serverUrl: inputById("serverUrl").value,
       email: inputById("email").value,
@@ -688,6 +649,7 @@ async function startDeviceLogin(
   connectInFlight = true;
   setStatus(status, t("setup_creatingRequest"));
   try {
+    await assertCustomServerCompatible(input.serverUrl);
     const keyPair = await generateAuthRequestKeyPair();
     const created = await createAuthRequest(input.serverUrl, input.email, keyPair.publicKey, input.deviceName);
     const pending: PendingDeviceLogin = {
@@ -802,39 +764,6 @@ async function renderDeviceLoginWait(pending: PendingDeviceLogin): Promise<void>
   deviceLoginPollTimer = setTimeout(() => void tick(), DEVICE_LOGIN_POLL_MS);
 }
 
-/** Shows the key-check phrase of a received approval and waits for the user
- * to confirm it matches the one on the approving browser. */
-async function renderKeyCheck(
-  phrase: string,
-  handlers: { onMatch: () => Promise<void>; onMismatch: () => Promise<void> },
-): Promise<void> {
-  app.innerHTML = `
-    <h2 class="view-title">${th("keycheck_title")}</h2>
-    <p class="view-subtitle">${th("keycheck_body")}</p>
-    <div id="key-check" data-xn-code-block></div>
-    ${STATUS_LINE_HTML}
-    <button type="button" id="key-check-match" data-xn-button="primary">${th("keycheck_matches")}</button>
-    <button type="button" id="key-check-mismatch" data-xn-button="secondary">${th("keycheck_mismatch")}</button>
-  `;
-  document.getElementById("key-check")!.textContent = phrase;
-  const status = document.getElementById("status")!;
-  const match = document.getElementById("key-check-match") as HTMLButtonElement;
-  const mismatch = document.getElementById("key-check-mismatch") as HTMLButtonElement;
-  const run = (handler: () => Promise<void>) => async () => {
-    match.disabled = true;
-    mismatch.disabled = true;
-    try {
-      await handler();
-    } catch (err) {
-      showError(status, errorMessage(err));
-      match.disabled = false;
-      mismatch.disabled = false;
-    }
-  };
-  match.addEventListener("click", () => void run(handlers.onMatch)());
-  mismatch.addEventListener("click", () => void run(handlers.onMismatch)());
-}
-
 /** Finishes a connect that the permission dialog interrupted by destroying
  * the popup, if the permission ended up granted. */
 async function resumePendingConnect(draft: SetupDraft, password: string, status: HTMLElement): Promise<void> {
@@ -886,6 +815,7 @@ async function attemptConnect(input: ConnectInput, status: HTMLElement): Promise
     // SEC-01 / docs/encryption.md §2: the password never leaves the device.
     // It derives the authKey (sent in place of the password) and the KEK
     // (unwraps the account key, never sent).
+    await assertCustomServerCompatible(serverUrl);
     status.textContent = t("setup_deriving");
     const { kdfSalt, kdfParams } = await prelogin(serverUrl, email);
     const masterKey = await deriveMasterKey(password, kdfSalt, kdfParams);
@@ -936,6 +866,13 @@ async function finishConnect(
     accountKeyVersion: credentials.accountKeyVersion,
   };
   await putDevice(record);
+  await announceConnected();
+  await render();
+}
+
+/** What follows a stored device, whichever service it is on. */
+async function announceConnected(): Promise<void> {
+  await setHostedOptIn(false);
   await clearDraft(SETUP_DRAFT_KEY);
   await clearPasswordDraft();
 
@@ -946,7 +883,6 @@ async function finishConnect(
   void chrome.runtime.sendMessage({ type: "REFRESH_CAPTURE_CONFIG" }).catch(() => {});
 
   connectedView = "status";
-  await render();
 }
 
 interface HeaderButton {
@@ -969,6 +905,12 @@ function renderHeaderButtons(...buttons: HeaderButton[]): void {
       const node = iconButton(icon, title, { tone: "ghost", below: true });
       node.id = id;
       node.addEventListener("click", async () => {
+        // Choosing a kit file or saving one would close the toolbar popup.
+        if (targetView === "settings" && !isOwnWindow && isHosted(await getDevice())) {
+          await openPopupWindow({ account: "1" });
+          window.close();
+          return;
+        }
         connectedView = targetView;
         await render();
       });
@@ -996,6 +938,10 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
 
   // The user may have opened another view meanwhile.
   if (connectedView !== "status") return;
+
+  // Asking for requests may just have shown that a hosted device was removed.
+  device = (await getDevice()) ?? device;
+  if (device.accessLost) response.status = "needs_reauth";
 
   // Restore points need bookmark sync, a finished first import and a server
   // that has them; without those the button isn't shown at all.
@@ -1047,6 +993,8 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
     line.id = "rulesets-line";
     view.append(line);
   }
+
+  if (isHosted(device)) view.append(...(await hostedNotices(device)));
 
   if (authRequests.length > 0) view.append(await renderAuthRequests(device, authRequests));
 
@@ -1105,7 +1053,7 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
 
   const footer = document.createElement("div");
   footer.className = "item-meta";
-  footer.textContent = t("statusview_signedInAs", { email: device.email });
+  footer.textContent = isHosted(device) ? t("hosted_title") : t("statusview_signedInAs", { email: device.email });
   view.append(footer);
 }
 
@@ -1207,12 +1155,17 @@ async function renderAuthRequests(device: DeviceRecord, requests: PendingAuthReq
       ? t("auth_passwordReset")
       : request.kind === "web"
         ? t("auth_webSignIn")
-        : t("auth_newBrowser", { name: request.deviceName ?? t("auth_unnamed") });
+        : request.hosted
+          ? t("hosted_newDevice")
+          : t("auth_newBrowser", { name: request.deviceName ?? t("auth_unnamed") });
     if (isReset) card.classList.add("password-reset");
 
     const meta = document.createElement("div");
     meta.className = "item-meta";
-    meta.textContent = `${request.requestIp ?? t("auth_unknownIp")} · ${timeAgo(request.createdAt)}`;
+    // The hosted service keeps no address of a requester.
+    meta.textContent = request.hosted
+      ? timeAgo(request.createdAt)
+      : `${request.requestIp ?? t("auth_unknownIp")} · ${timeAgo(request.createdAt)}`;
     if (request.userAgent) meta.title = request.userAgent;
 
     const consequence = document.createElement("div");
@@ -1257,7 +1210,9 @@ async function renderAuthRequests(device: DeviceRecord, requests: PendingAuthReq
       deny.disabled = true;
       setStatus(error, "");
       try {
-        if (approved) {
+        if (request.hosted) {
+          if (!(await answerPairing(request.hosted, approved))) throw new ApiError("already answered", 404);
+        } else if (approved) {
           const approvalSignature = await signApproval(device.accountKey, request);
           const keys =
             request.kind === "device" || completesReset
@@ -1355,10 +1310,21 @@ async function bindSendTabNotifications(status: HTMLElement): Promise<void> {
   });
 }
 
-const SOURCE_REPOSITORY_URL = "https://github.com/xenonbrowser/sync";
-
-function aboutLinkHtml(url: string, label: string): string {
-  return `<a href="${escapeAttr(url)}" target="_blank" rel="noreferrer" data-xn-link>${label}</a>`;
+/** Leaves the account and wipes what this browser kept of it. */
+async function disconnect(): Promise<void> {
+  // Before the local wipe, which deletes the tokens this call needs. The
+  // outcome is deliberately ignored: offline or failed, this device still
+  // disconnects locally (and can be revoked from the dashboard instead).
+  await revokeThisDevice();
+  await clearAllLocalData();
+  await invalidateSettingsCache();
+  await chrome.runtime.sendMessage({ type: "DEVICE_DISCONNECTED" }).catch(() => {});
+  await setHostedOptIn(false);
+  await clearDraft(SETTINGS_DRAFT_KEY);
+  await clearDraft(LEGACY_SETTINGS_DRAFT_KEY);
+  await chrome.storage.local.remove(OLDER_HISTORY_OFFER_KEY);
+  connectedView = "status";
+  await render();
 }
 
 async function renderSettings(device: DeviceRecord): Promise<void> {
@@ -1422,24 +1388,9 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
     </fieldset>
     <button type="button" id="save-settings" data-xn-button="primary" disabled>${th("settings_save")}</button>
     ${STATUS_LINE_HTML}
-    <fieldset id="about" class="stack">
-      <legend>${th("about_title")}</legend>
-      <p class="item-meta">${th("about_copyright")}</p>
-      <p class="item-meta">${th("about_license")}</p>
-      <div class="link-row">
-        ${aboutLinkHtml(chrome.runtime.getURL("LICENSE"), th("about_licenseLink"))}
-        ${aboutLinkHtml(chrome.runtime.getURL("NOTICE.md"), th("about_noticesLink"))}
-        ${aboutLinkHtml(SOURCE_REPOSITORY_URL, th("about_sourceLink"))}
-      </div>
-    </fieldset>
+    ${aboutHtml()}
   `;
-  // Chromium downloads a file without an extension instead of showing it, so
-  // the packaged LICENSE opens as the plain text it is.
-  app.querySelector('a[href$="/LICENSE"]')!.addEventListener("click", async (e) => {
-    e.preventDefault();
-    const license = await (await fetch(chrome.runtime.getURL("LICENSE"))).arrayBuffer();
-    window.open(URL.createObjectURL(new Blob([license], { type: "text/plain;charset=utf-8" })));
-  });
+  bindAbout();
 
   const disconnectButton = iconButton("disconnect", t("common_disconnect"), { tone: "danger", below: true });
   disconnectButton.id = "disconnect";
@@ -1457,18 +1408,7 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
     if (!confirmed) return;
     disconnectButton.disabled = true;
     setStatus(status, t("settings_disconnecting"));
-    // Before the local wipe, which deletes the tokens this call needs. The
-    // outcome is deliberately ignored: offline or failed, this device still
-    // disconnects locally (and can be revoked from the dashboard instead).
-    await revokeThisDevice();
-    await clearAllLocalData();
-    await invalidateSettingsCache();
-    await chrome.runtime.sendMessage({ type: "DEVICE_DISCONNECTED" }).catch(() => {});
-    await clearDraft(SETTINGS_DRAFT_KEY);
-    await clearDraft(LEGACY_SETTINGS_DRAFT_KEY);
-    await chrome.storage.local.remove(OLDER_HISTORY_OFFER_KEY);
-    connectedView = "status";
-    await render();
+    await disconnect();
   });
 
   const status = document.getElementById("status")!;
@@ -1479,7 +1419,7 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
   let loaded: SettingsForm | undefined;
   // Bound before the settings load, so the language can change at once; the
   // form is kept only once it holds the server's settings.
-  bindLanguageField(async () => {
+  bindLanguageField(render, async () => {
     if (loaded) await saveDraft<SettingsDraft>(SETTINGS_DRAFT_KEY, changedSettings(loaded, readSettingsForm()));
   });
   try {

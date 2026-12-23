@@ -25,6 +25,8 @@
     flex-direction: column;
     inline-size: 21.25rem;
     max-block-size: 600px;
+    /* Centered where the page has a window of its own. */
+    margin-inline: auto;
   }
 
   .popup > header {
@@ -143,6 +145,38 @@
     padding-block: var(--xn-space-2);
     font-size: var(--xn-text-base);
     letter-spacing: var(--xn-tracking-wide);
+  }
+
+  .kit {
+    margin: 0;
+    font-size: var(--xn-text-xs);
+    letter-spacing: normal;
+    text-align: start;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
+  /* Dark on light in both themes, or a scanner can't read it. */
+  .qr {
+    /* An SVG has no content height that would keep a full column from squashing it. */
+    flex: none;
+    align-self: center;
+    inline-size: 14.25rem;
+    max-inline-size: 100%;
+    aspect-ratio: 1;
+    border-radius: var(--xn-radius-sm);
+    background: white;
+    fill: black;
+  }
+
+  summary {
+    font-size: var(--xn-text-sm);
+    cursor: pointer;
+  }
+
+  details[open] > summary {
+    margin-block-end: var(--xn-space-3);
   }
 
   [data-xn-dialog] {

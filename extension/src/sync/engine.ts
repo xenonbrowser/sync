@@ -25,11 +25,14 @@ import {
   tickLamportClock,
   type PendingOperationRecord,
 } from "../storage/db";
+import { rootFor } from "../hosted/crypto";
+import { isHosted } from "../hosted/service";
 import { recordLocalFieldStatesBatch } from "./conflict";
 import {
   ApiError,
   NetworkError,
   ReauthRequiredError,
+  acknowledgeChanges,
   downloadChanges,
   fetchSnapshot,
   uploadOperations,
@@ -117,6 +120,7 @@ export function syncErrorCode(err: unknown): string | undefined {
   if (err instanceof ApiError) return err.status === 429 ? "rate_limited" : err.code;
   // Other TypeErrors are bugs and keep their own message.
   if (err instanceof NetworkError) return "network";
+  if (err instanceof UnreadableRecordError) return err.code;
   return undefined;
 }
 
@@ -152,6 +156,9 @@ export async function createLocalOperationsBatch(
 
   const device = await getDevice();
   if (!device) throw new Error("cannot create operation: no device registered");
+  // Whatever captured it: a Xenon Account never holds history (docs/protocol.md §18.2).
+  if (isHosted(device)) items = items.filter((item) => item.objectType !== "historyVisit");
+  if (items.length === 0) return [];
 
   const { startDeviceSequence, startLamport } = await reserveSequenceBatch(items.length);
   const sdek = await getSdek(device.accountKey, device.accountKeyVersion);
@@ -183,7 +190,7 @@ export async function createLocalOperationsBatch(
   }
 
   if (options?.enqueue !== false) {
-    await enqueueOperationsBatch(operations);
+    await enqueueOperationsBatch(operations, device.deviceId);
   }
   return operations.map((operation) => ({ operation, deviceId: device.deviceId }));
 }
@@ -238,7 +245,7 @@ function isBookmarkRestore(op: LocalOperation): boolean {
 async function reissueRestoresAsCreate(records: PendingOperationRecord[]): Promise<void> {
   const device = await getDevice();
   if (!device) return;
-  const resolveSdek = createSdekResolver(device.accountKey);
+  const resolveSdek = createSdekResolver(device);
   const sdek = await getSdek(device.accountKey, device.accountKeyVersion);
 
   const decoded: Array<{ record: PendingOperationRecord; payload: BookmarkPayload }> = [];
@@ -282,6 +289,7 @@ async function reissueRestoresAsCreate(records: PendingOperationRecord[]): Promi
   await replaceQueuedOperations(
     records.map((r) => r.operation.operationId),
     replacements,
+    device.deviceId,
   );
 
   await recordLocalFieldStatesBatch(
@@ -311,6 +319,9 @@ async function reissueRestoresAsCreate(records: PendingOperationRecord[]): Promi
 /** Returns true when the batch budget ran out with a full final batch, i.e.
  * more backlog may remain. */
 export async function uploadPending(): Promise<boolean> {
+  // Read before the queue, so its operations are only ever sent as the device
+  // that made them.
+  const deviceId = (await getDevice())?.deviceId;
   // Ops requeued as object_not_found in this call are skipped by later
   // batches, so they neither block the head of the queue nor burn through
   // attempts before a download can land their dependency.
@@ -348,7 +359,11 @@ export async function uploadPending(): Promise<boolean> {
     // the same call should send them.
     let reissued = false;
     try {
-      const response = await uploadOperations(retryable.map((p) => p.operation));
+      const response = await uploadOperations(
+        retryable.map((p) => p.operation),
+        undefined,
+        deviceId,
+      );
       const resolved = [...response.accepted, ...response.duplicate];
       await removeFromQueue(resolved);
       progressed = progressed || resolved.length > 0;
@@ -408,6 +423,15 @@ export async function uploadPending(): Promise<boolean> {
 
 // --- Download -------------------------------------------------------------
 
+/** The device as it is now: a request may have picked up changed keys. Throws
+ * if it was disconnected or replaced while the request was pending, so what
+ * the old connection returned is dropped. */
+async function stillConnected(device: DeviceRecord): Promise<DeviceRecord> {
+  const current = await getDevice();
+  if (current?.deviceId !== device.deviceId) throw new Error("the device was disconnected");
+  return current;
+}
+
 const MAX_DOWNLOAD_PAGES_PER_CYCLE = 50;
 
 // How many applied operations are recorded per applied_operations write. An
@@ -417,12 +441,14 @@ const MAX_DOWNLOAD_PAGES_PER_CYCLE = 50;
 const MARK_APPLIED_CHUNK = 50;
 
 /** Derives each key version's SDEK once per batch instead of per operation. */
-function createSdekResolver(rekB64: string): (keyVersion: number) => Promise<Uint8Array> {
+export function createSdekResolver(device: DeviceRecord): (keyVersion: number) => Promise<Uint8Array> {
   const sdekByVersion = new Map<number, Uint8Array>();
   return async (keyVersion: number): Promise<Uint8Array> => {
     let sdek = sdekByVersion.get(keyVersion);
     if (!sdek) {
-      sdek = await getSdek(rekB64, keyVersion);
+      const root = rootFor(device, keyVersion);
+      if (!root) throw new Error(`no key for generation ${keyVersion}`);
+      sdek = await getSdek(root, keyVersion);
       sdekByVersion.set(keyVersion, sdek);
     }
     return sdek;
@@ -449,8 +475,15 @@ function assertEnvelopeVersionsSupported(op: Pick<OperationOut, "objectType" | "
   assertSupportedEnvelopeVersion(op.payload);
 }
 
+/** A hosted record this device can't authenticate. The hosted service gives no
+ * reason to have one, so it is never skipped (docs/encryption.md §10.3): the
+ * cycle stops in front of it, like for an unsupported envelope. */
+class UnreadableRecordError extends Error {
+  readonly code = "unreadable_record";
+}
+
 /** Returns undefined for an operation that can't be decrypted, so it is
- * skipped instead of wedging the loop.
+ * skipped instead of wedging the loop. For a hosted device it throws instead.
  *
  * SEC-13: an unencrypted operation (`encryptionVersion < 1`) is treated the
  * same way. This client never produces one, so a server sending one is
@@ -464,7 +497,15 @@ function assertEnvelopeVersionsSupported(op: Pick<OperationOut, "objectType" | "
 async function decryptWithResolver(
   op: OperationOut,
   resolveSdek: (keyVersion: number) => Promise<Uint8Array>,
+  hosted: boolean,
 ): Promise<{ payload: unknown } | undefined> {
+  if (hosted) {
+    // History is no hosted collection, encrypted or not.
+    if (op.objectType === "historyVisit") throw new UnreadableRecordError("unsupported collection");
+    const decrypted = await decryptWithResolver(op, resolveSdek, false);
+    if (!decrypted) throw new UnreadableRecordError("a synced record could not be authenticated");
+    return decrypted;
+  }
   if (op.encryptionVersion < 1) {
     console.warn("Xenon Sync: rejecting unencrypted operation, skipping", op.operationId);
     return undefined;
@@ -492,11 +533,10 @@ async function decryptWithResolver(
 
 /** Returns true when the page budget ran out with more still available. */
 export async function downloadAndApply(): Promise<boolean> {
-  const device = await getDevice();
+  let device = await getDevice();
   if (!device) return false;
 
   let sinceYield = 0;
-  const resolveSdek = createSdekResolver(device.accountKey);
   // One snapshot per call: a cursor still stale right after a snapshot
   // (compaction race) must not trigger a snapshot on every page.
   let snapshotTaken = false;
@@ -516,6 +556,7 @@ export async function downloadAndApply(): Promise<boolean> {
         if (snapshotTaken) throw err;
         snapshotTaken = true;
         const snapshot = await fetchSnapshot();
+        device = await stillConnected(device);
         await applySnapshot(snapshot, device);
         cycleMovedOps += snapshot.objects.length + snapshot.tombstones.length;
         for (const obj of snapshot.objects) {
@@ -527,6 +568,9 @@ export async function downloadAndApply(): Promise<boolean> {
       }
       throw err;
     }
+
+    device = await stillConnected(device);
+    const resolveSdek = createSdekResolver(device);
 
     cycleMovedOps += response.operations.length;
     for (const op of response.operations) {
@@ -579,13 +623,13 @@ export async function downloadAndApply(): Promise<boolean> {
 
       let decrypted;
       try {
-        decrypted = await decryptWithResolver(op, resolveSdek);
+        decrypted = await decryptWithResolver(op, resolveSdek, isHosted(device));
       } catch (err) {
         // Everything before this operation was applied; record that so the
         // retry (this page is re-downloaded, since its cursor is never
         // persisted) doesn't apply it twice. This operation and everything
         // after it stay unmarked.
-        if (err instanceof UnsupportedEnvelopeVersionError) {
+        if (err instanceof UnsupportedEnvelopeVersionError || err instanceof UnreadableRecordError) {
           await flushAllBatchBuffers();
           await flushAppliedBuffer();
         }
@@ -594,6 +638,7 @@ export async function downloadAndApply(): Promise<boolean> {
       if (++sinceYield >= CRYPTO_YIELD_CHUNK) {
         sinceYield = 0;
         await yieldToEventLoop();
+        await stillConnected(device);
       }
       if (!decrypted) {
         await markApplied(op.operationId);
@@ -619,10 +664,8 @@ export async function downloadAndApply(): Promise<boolean> {
       // Not `{ ...state }`: applying a page can take a while, and operations
       // captured meanwhile have advanced the device sequence since `state`
       // was read. Only the cursor is ours to write.
-      await updateSyncState({
-        cursor: response.nextCursor,
-        lastSyncAt: new Date().toISOString(),
-      });
+      await updateSyncState({ cursor: response.nextCursor, lastSyncAt: new Date().toISOString() }, device.deviceId);
+      if (isHosted(device)) await acknowledgeChanges(device, response.nextCursor);
     }
 
     if (!response.hasMore) return false;
@@ -708,6 +751,13 @@ export async function applySnapshot(snapshot: SnapshotResponse, device: DeviceRe
     if (obj.encryptionVersion >= 1) assertEnvelopeVersionsSupported(obj);
   }
 
+  const resolveSdek = createSdekResolver(device);
+  if (isHosted(device)) {
+    for (const obj of snapshot.objects) {
+      await decryptWithResolver(syntheticSnapshotOp(snapshot, 0, obj), resolveSdek, true);
+    }
+  }
+
   for (const hook of preSnapshotHooks) {
     try {
       await hook();
@@ -729,15 +779,15 @@ export async function applySnapshot(snapshot: SnapshotResponse, device: DeviceRe
       await yieldToEventLoop();
     }
   };
-  const resolveSdek = createSdekResolver(device.accountKey);
 
   for (let start = 0; start < snapshot.objects.length; start += SNAPSHOT_DISPATCH_CHUNK) {
     const objectsChunk = snapshot.objects.slice(start, start + SNAPSHOT_DISPATCH_CHUNK);
     const decryptedByType = new Map<ObjectType, DecryptedItem[]>();
 
+    await stillConnected(device);
     for (const obj of objectsChunk) {
       const op = syntheticSnapshotOp(snapshot, lamportTimestamp, obj);
-      const decrypted = await decryptWithResolver(op, resolveSdek);
+      const decrypted = await decryptWithResolver(op, resolveSdek, isHosted(device));
       await maybeYield();
       if (!decrypted) continue;
       pushToGroup(decryptedByType, { op, payload: decrypted.payload });
@@ -773,11 +823,14 @@ export async function applySnapshot(snapshot: SnapshotResponse, device: DeviceRe
     for (let i = 0; i < batch.length; i++) await maybeYield();
   }
 
-  await updateSyncState({
-    cursor: snapshot.snapshotCursor,
-    cursorGeneration: snapshot.cursorGeneration,
-    lastSyncAt: new Date().toISOString(),
-  });
+  await updateSyncState(
+    {
+      cursor: snapshot.snapshotCursor,
+      cursorGeneration: snapshot.cursorGeneration,
+      lastSyncAt: new Date().toISOString(),
+    },
+    device.deviceId,
+  );
 }
 
 // --- Rate-limit cooldown --------------------------------------------------
@@ -903,11 +956,13 @@ export function resetDownloadSkipStateForTesting(): void {
 }
 
 export async function runSyncCycle(): Promise<void> {
+  // Nothing may wait between the check below and taking the slot, or signals
+  // arriving together would each start a cycle and apply the same page.
+  await ensureSyncBlockedUntilHydrated();
   if (syncInFlight) {
     rerunRequested = true;
     return;
   }
-  await ensureSyncBlockedUntilHydrated();
   if (Date.now() < syncBlockedUntil) {
     scheduleCooldownRetry();
     return;
@@ -921,6 +976,7 @@ export async function runSyncCycle(): Promise<void> {
       cycleMovedOps = 0;
       cycleMovedSignificantOps = 0;
       emitStatus("syncing");
+      const deviceId = (await getDevice())?.deviceId;
       try {
         const moreUpload = await uploadPending();
         let moreDownload = false;
@@ -945,6 +1001,12 @@ export async function runSyncCycle(): Promise<void> {
           }
         }
       } catch (err) {
+        if ((await getDevice())?.deviceId !== deviceId) {
+          // About a connection that is gone. The new one may have asked for
+          // its own cycle meanwhile, which then runs next.
+          emitStatus("idle");
+          continue;
+        }
         if (err instanceof ReauthRequiredError) {
           // Not a fault: the server no longer accepts this device (revoked,
           // account deleted, session expired). The popup says so and offers
@@ -984,10 +1046,10 @@ export async function runSyncCycle(): Promise<void> {
  * runs it before its first bookmark import, so its bookmarks can be linked
  * to the account's instead of uploaded again. */
 export async function downloadEverything(): Promise<void> {
+  await ensureSyncBlockedUntilHydrated();
   while (syncInFlight) {
     await new Promise<void>((resolve) => syncSlotWaiters.push(resolve));
   }
-  await ensureSyncBlockedUntilHydrated();
   if (Date.now() < syncBlockedUntil) {
     throw new Error("Xenon Sync: sync is rate limited, account download postponed");
   }

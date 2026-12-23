@@ -1812,8 +1812,16 @@ with a kit, request pairing, read the inventory and sign out, but cannot
 change sign-in methods, remove a device, start over, delete the account or
 authorize another client.
 
-For `vault`, only clients enrolled with the hosted service answer `hello` or
-serve the bridge; self-hosted and unconfigured clients stay silent. The portal
+A client answers `hello` only once the user chose a Xenon Account in the
+client itself. Until it is enrolled it offers `setup`, `pair` and `recover`,
+and forgets the choice on cancelling or when the browser closes. An enrolled
+client offers `setup` (its settings, to confirm the kit or rotate), `pair`
+(requests waiting for approval), `restore` (its restore points) and `vault`.
+Self-hosted and unconfigured clients stay silent on every message, including
+one they would otherwise refuse. A client opens a screen only for an `open`
+sent while the page has transient user activation, and a new one replaces it.
+
+`vault` is served by enrolled hosted clients only. The portal
 never auto-unlocks on page load. `vault.unlock` MUST open an approval prompt in
 the installed client's own trusted UI (never in the page) and wait for explicit
 user approval bound to that approval window. The client opens that prompt only
@@ -1835,6 +1843,8 @@ a dedicated confirmation prompt in the client's own UI before deleting any
 folder that has children. That prompt names the folder by the title it had
 before the session first renamed it, so it never shows a name the page chose.
 Hosted clients never expose browsing history or incognito tabs over the bridge.
+A device whose label the client cannot open comes with an empty `name`; the
+portal then keeps its generic alias.
 
 #### Hosted vault API
 
@@ -1879,6 +1889,12 @@ false or `denied`.
 | `vault:rotate` | Proof, `wraps` (`deviceId`, `wrap`) for exactly the active devices, a new `kit` and optional `keyring` | The new generation, or null if the set, kit or generation is wrong. |
 | `vault:rekey` (query) | `accountId`, `deviceId` and `token`, no generation | `generation`, this device's `wrap` and any `keyring`, after a rotation. |
 | `vault:describe` | Proof, optional `target` device, `sealed` and `revision` | `accepted`, `conflict` unless `revision` is exactly one more, `rotation_required`, or `denied`. Without `target`, sets the account profile. |
+
+A client that asks to join shows the approval phrase and a QR code of
+`xenon-pair:1:<requestId>:<deviceId>:<publicKey>`, the three values as
+`vault:pending` lists them. A scanning approver reads the request from
+`vault:pending` and refuses unless all three match. The code holds nothing
+secret, but only the user's own scan or comparison shows that a request is theirs.
 
 Pairing hints come from `vault:pending`. A decision never travels in a hint.
 After a lost `vault:approve` reply, read `vault:pending` again. After a

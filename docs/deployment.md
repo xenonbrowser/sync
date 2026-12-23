@@ -193,6 +193,23 @@ with `hosted.backups` and `hosted.privacy.provider` in every locale of
 it under `vercel.json` against a synthetic account service and a synthetic
 installed client, so the configuration is checked without a deployment.
 
+### Xenon Accounts in the extension
+
+The extension offers Xenon Accounts only in a package built with both origins:
+
+```sh
+export VITE_XENON_ACCOUNTS_URL=https://<deployment>.convex.site
+export VITE_XENON_DEPLOYMENT_URL=https://<deployment>.convex.cloud
+pnpm --dir extension run build && pnpm --dir extension run build:firefox
+```
+
+The first is the portal's own setting, the second serves the functions and
+subscriptions of the same deployment. Each must be an HTTPS origin; with either
+one missing or invalid the popup asks for a server directly. The release
+workflow sets neither, so released packages connect to self-hosted servers only
+until it does. Such a package still contacts neither origin before the user
+chooses Xenon Account.
+
 ### Status page
 
 `https://status.xenonbrowser.com` reports sign-in, synchronization, storage

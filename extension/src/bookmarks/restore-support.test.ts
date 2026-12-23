@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeBookmarks, createFakeStorageArea, type FakeBookmarks } from "../test-support/fake-bookmarks";
+import type { DeviceRecord } from "../storage/db";
 import type { LocalOperation, OperationType, ObjectType } from "../sync/types";
 
 // The bookmark code against a real IndexedDB (fake-indexeddb) and an
@@ -24,10 +25,6 @@ async function load() {
     bookmarks: fake.api,
     storage: { session: createFakeStorageArea(), local: createFakeStorageArea() },
   });
-  vi.doMock("../storage/db", async (importActual) => ({
-    ...(await importActual<typeof import("../storage/db")>()),
-    getDevice: async () => ({ deviceId: "dev-A" }),
-  }));
   vi.doMock("../api/client", () => ({ fetchSettings: async () => ({ syncBookmarks: true }) }));
   vi.doMock("../sync/engine", () => ({
     registerApplier: vi.fn(),
@@ -52,6 +49,7 @@ async function load() {
   }));
   const bookmarks = await import("./index");
   const db = await import("../storage/db");
+  await db.putDevice({ id: "self", deviceId: "dev-A", accountKey: "key", refreshToken: "token" } as DeviceRecord);
   bookmarks.setMassDeleteHandler((event) => {
     massDeletes.push({ origin: event.origin, count: event.count });
   });

@@ -1085,6 +1085,45 @@ expired grants and ends pending requests and listeners. Each remaining
 device fetches its own wrap with its unchanged secret and continues at the
 new generation. A grant lasts 400 days from enrollment or the last rotation.
 
+Every client must build these values alike. Each associated data string is the
+compact UTF-8 JSON array shown, and `generation` is a number:
+
+| Value | Sealed with | Associated data |
+| --- | --- | --- |
+| Kit `wrap` | The §9.1 recovery KEK, as an account key wrap | `["xenon-sync/recovery-kit/v1",accountId,kitId]` |
+| Pairing `grant` | §9.2's device-login key agreement, from `approverKey` to the requester's pairing key | `["xenon-sync/pairing/v1",accountId,generation,requestId,deviceId]` |
+| Rotation `wrap` | The same agreement, to the device's identity key, sent as `[senderPublicKey,sealed]` | `["xenon-sync/rekey/v1",accountId,generation,deviceId]` with the new generation |
+| `keyring` | A §6 envelope under the new SDEK, holding `[[generation,root],...]`, oldest first | `["keyring",accountId,generation]` with the new generation |
+| Device `label` | A §6 envelope under the current SDEK, holding `{"name":...,"key":...}`: a name of at most 64 characters and the device's identity public key | `["deviceLabel",deviceId,generation,revision]` |
+
+A device takes a rotated root only if the keyring sealed under it holds the
+root the device already had. The service knows every public key and could seal
+a root of its own to one, but it never held an earlier root.
+
+The service also writes the device list, so it could add a device, swap an
+identity key or keep a removed device listed to be given the next root. A
+rotating client therefore seals the root only to a device whose label opens
+under the account's key and holds the listed identity key, and never to the
+device it just removed. While any other device is listed it refuses to rotate,
+and shows that device without a name so the user can remove it. A device seals
+its own label when it joins, repeats that on its next live connection if it
+failed, and only relabels another device it can verify this way. A removed
+device that works together with the service still knows the root labels were
+sealed under before its removal. A client never leaves an earlier root out
+of a keyring, because the records under it would become unreadable. It
+refuses a rotation whose keyring would pass the service's limit, after about
+130 rotations.
+
+Setting up a vault or spending a kit takes effect even if the reply is lost.
+The client therefore stores the new device's secret, root and identity key,
+encrypted like a connected device's, before it sends the request. With its
+next session for that account it looks for a device its secret opens, takes
+it up and makes a new kit.
+
+A saved kit is text with the fixed English names `Service`, `Account`,
+`Generation`, `Kit` and `Code`, one `Name: value` per line. A client refuses a
+kit of another service or account before it sends anything derived from it.
+
 An installed client seals the account nickname and appearance, and each
 device label, with the current SDEK. The service keeps them opaque, each
 with a revision that advances by exactly one. The portal sees enrolled

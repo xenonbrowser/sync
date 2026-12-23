@@ -129,7 +129,7 @@ async function inspectPage() {
     if (rect.width && (rect.left < box.left - 1 || rect.right > box.right + 1))
       issues.push(`<${node.localName} class="${node.className}"> leaves the page box`);
   }
-  for (const node of document.querySelectorAll("button, a, input, select")) {
+  for (const node of document.querySelectorAll("button, a, input, select, textarea, summary")) {
     const name = node.ariaLabel || node.labels?.[0]?.innerText || node.innerText;
     if (node.checkVisibility() && !name?.trim()) issues.push(`Unnamed control ${node.outerHTML.slice(0, 120)}`);
   }
@@ -156,9 +156,11 @@ async function checkKeyboard(page, label) {
   const expected = await page.evaluate(
     () =>
       // An open dialog keeps the focus inside, and a radio group takes it once.
-      [...(document.querySelector("dialog[open]") ?? document).querySelectorAll("button, a, input, select")].filter(
-        (n) => n.checkVisibility() && !n.disabled && !(n.type === "radio" && !n.checked),
-      ).length,
+      [
+        ...(document.querySelector("dialog[open]") ?? document).querySelectorAll(
+          "button, a, input, select, textarea, summary",
+        ),
+      ].filter((n) => n.checkVisibility() && !n.disabled && !(n.type === "radio" && !n.checked)).length,
   );
   // Tab continues from the last focus, so each check starts over from the top.
   await page.evaluate(() => {
@@ -171,7 +173,7 @@ async function checkKeyboard(page, label) {
     await page.keyboard.press("Tab");
     const focus = await page.evaluate(() => {
       const node = document.activeElement;
-      if (!node?.matches("button, a, input, select")) return null;
+      if (!node?.matches("button, a, input, select, textarea, summary")) return null;
       const rect = node.getBoundingClientRect();
       const style = getComputedStyle(node);
       return {
@@ -216,18 +218,21 @@ async function checkState({ browser, origin, name, state, variant, fixtureDir })
   await state.prepare?.(page);
   await page.locator(state.ready).first().waitFor({ timeout: 10_000 });
   await page.waitForLoadState("networkidle");
-  if (variant === "ar" && !state.path && (await page.evaluate(() => document.documentElement.dir)) !== "rtl")
+  if (variant === "ar" && (await page.evaluate(() => document.documentElement.dir)) !== "rtl")
     problem("Arabic is not laid out right to left");
 
   for (const issue of await page.evaluate(inspectPage)) problem(issue);
-  const written = (await page.evaluate(() => globalThis.sentMessages)).filter((type) => !READ_MESSAGES.includes(type));
+  const written = (await page.evaluate(() => globalThis.sentMessages)).filter(
+    (type) => !READ_MESSAGES.includes(type) && !state.sends?.includes(type),
+  );
   if (written.length) problem(`Opening it sent ${written.join(", ")}`);
   if (state.service && !service.requests.includes(state.service)) problem(`${state.service} never reached the service`);
   await page.screenshot({ path: join(SCREENSHOTS, `${label}.png`) });
 
   if (variant === "light") {
     writeFileSync(join(fixtureDir, `${state.name}.html`), await page.evaluate(serializePage));
-    await page.reload();
+    // Not a reload: a window the account portal opened shows its step only once.
+    await page.goto(`${origin}/${state.path ?? "popup.html"}`);
     await state.prepare?.(page);
     await page.locator(state.ready).first().waitFor({ timeout: 10_000 });
     await checkKeyboard(page, label);

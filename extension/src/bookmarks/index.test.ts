@@ -76,7 +76,7 @@ vi.mock("../sync/conflict", () => ({
   resolveFields: vi.fn(),
 }));
 
-let syncBookmarks: boolean | undefined = undefined;
+let syncBookmarks = true;
 
 vi.mock("../api/client", () => ({
   fetchSettings: vi.fn(async () => ({ syncBookmarks })),
@@ -911,7 +911,7 @@ describe("moveIndex", () => {
 describe("capture toggle (perf audit: disabled-type gate)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    syncBookmarks = undefined;
+    syncBookmarks = true;
   });
 
   it("flushBookmarkEvents no-ops while Bookmarks sync is disabled", async () => {
@@ -921,7 +921,7 @@ describe("capture toggle (perf audit: disabled-type gate)", () => {
       expect(createLocalOperationsBatchMock).not.toHaveBeenCalled();
       expect(scheduleLocalSyncMock).not.toHaveBeenCalled();
     } finally {
-      syncBookmarks = undefined;
+      syncBookmarks = true;
     }
   });
 
@@ -932,7 +932,7 @@ describe("capture toggle (perf audit: disabled-type gate)", () => {
       expect(getTreeMock).not.toHaveBeenCalled();
       expect(commitBookmarkBackfillBatchMock).not.toHaveBeenCalled();
     } finally {
-      syncBookmarks = undefined;
+      syncBookmarks = true;
     }
   });
 });

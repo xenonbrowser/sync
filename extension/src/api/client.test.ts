@@ -20,8 +20,9 @@ let device: DeviceRecord;
 
 vi.mock("../storage/db", () => ({
   getDevice: vi.fn(async () => device),
-  putDevice: vi.fn(async (record: DeviceRecord) => {
-    device = record;
+  changeDevice: vi.fn(async (deviceId: string, change: (current: DeviceRecord) => DeviceRecord) => {
+    if (device?.deviceId !== deviceId) return undefined;
+    return (device = change(device));
   }),
 }));
 

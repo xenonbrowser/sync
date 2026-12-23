@@ -30,16 +30,19 @@ describe("portal content script", () => {
     vi.unstubAllGlobals();
   });
 
-  it("answers vault.unlock without a click as declined and never contacts the background", async () => {
+  it("marks what was sent without a click, and says nothing itself", async () => {
     const { page, sendMessage, post } = await loadContentScript(false);
+    sendMessage.mockImplementation(() => {});
 
     post({ nonce: "n-1", type: "vault.unlock" });
+    post({ nonce: "n-3", type: "open", action: "setup" });
 
-    expect(sendMessage).not.toHaveBeenCalled();
-    expect(page.postMessage).toHaveBeenCalledWith(
-      { channel: CHANNEL, v: 1, nonce: "n-1", type: "vault.denied", reason: "declined" },
-      ORIGIN,
-    );
+    expect(sendMessage.mock.calls.map(([message]) => message)).toEqual([
+      { type: "PORTAL_BRIDGE", payload: { type: "vault.unlock", unprompted: true } },
+      { type: "PORTAL_BRIDGE", payload: { type: "open", unprompted: true, action: "setup", nonce: "n-3" } },
+    ]);
+    // Only the background knows whether the user wants this page to know.
+    expect(page.postMessage).not.toHaveBeenCalled();
   });
 
   it("relays vault.unlock that follows a click", async () => {
@@ -53,5 +56,25 @@ describe("portal content script", () => {
       { channel: CHANNEL, v: 1, nonce: "n-2", type: "vault.unlocked", sessionId: "s-1" },
       ORIGIN,
     );
+  });
+
+  it("passes the nonce of an open that follows a click on", async () => {
+    const clicked = await loadContentScript(true);
+    clicked.post({ nonce: "n-4", type: "open", action: "setup" });
+    expect(clicked.sendMessage.mock.calls[0][0]).toEqual({
+      type: "PORTAL_BRIDGE",
+      payload: { type: "open", action: "setup", nonce: "n-4" },
+    });
+  });
+
+  it("relays authorized with its nonce, which needs no click of its own", async () => {
+    const { sendMessage, post } = await loadContentScript(false);
+
+    post({ nonce: "n-5", type: "authorized", action: "setup" });
+
+    expect(sendMessage.mock.calls[0][0]).toEqual({
+      type: "PORTAL_BRIDGE",
+      payload: { type: "authorized", action: "setup", nonce: "n-5" },
+    });
   });
 });

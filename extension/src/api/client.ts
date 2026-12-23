@@ -1,103 +1,42 @@
 import type { DownloadResponse, LocalOperation, SnapshotResponse, UploadResponse } from "../sync/types";
-import { getDevice, putDevice } from "../storage/db";
+import { isHosted } from "../hosted/service";
+import { acknowledge, hostedChanges, hostedSnapshot } from "../hosted/replication";
+import { callAsDevice, pendingPairings, type PairingRequest } from "../hosted/vault";
+import { changeDevice, getDevice, type DeviceRecord } from "../storage/db";
 import { addSessionStorageChangeListener } from "../util/session-storage";
 import { singleFlight } from "../util/single-flight";
+import { assertCompatible } from "./negotiate";
+import { ApiError, ReauthRequiredError, SYNC_FETCH_TIMEOUT_MS, buildApiError, fetchWithTimeout } from "./http";
+
+export { ApiError, NetworkError, ReauthRequiredError, SYNC_FETCH_TIMEOUT_MS } from "./http";
 
 export const SYNC_API_PATH = "/api/xenon/v1";
 
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    public status: number,
-    public code?: string,
-    // From a 429's `Retry-After` header; undefined when missing or invalid so
-    // the caller picks its own fallback instead of this layer guessing.
-    public retryAfterSeconds?: number,
-  ) {
-    super(message);
-  }
+/** The connected device if its account is on a custom server. Everything in
+ * this file that has no hosted counterpart goes through here, so a hosted
+ * device never sends its secrets to a custom server's paths. */
+async function customDevice(): Promise<DeviceRecord | undefined> {
+  const device = await getDevice();
+  if (isHosted(device)) throw new ApiError("not available with a Xenon Account", 404, "unsupported");
+  return device;
 }
 
-// The server always sends whole seconds, but the value came over the
-// network, so it is validated rather than trusted.
-function parseRetryAfterSeconds(res: Response): number | undefined {
-  const header = res.headers.get("Retry-After");
-  if (header === null) return undefined;
-  const seconds = Number(header);
-  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+/** docs/protocol.md §13, §18.1: asked before any credential is sent. */
+export async function assertCustomServerCompatible(serverUrl: string): Promise<void> {
+  const res = await fetchWithTimeout(`${serverUrl}${SYNC_API_PATH}/version`, { redirect: "error" });
+  if (!res.ok) throw await buildApiError(res, `version check failed (${res.status})`);
+  assertCompatible("custom", await res.json().catch(() => undefined));
 }
-
-async function buildApiError(res: Response, fallbackMessage: string): Promise<ApiError> {
-  const body = await res.json().catch(() => ({}));
-  return new ApiError(body.message ?? fallbackMessage, res.status, body.error, parseRetryAfterSeconds(res));
-}
-
-/** The access token was rejected and refreshing failed too; the device needs
- * re-authentication (docs/protocol.md §15.6). */
-export class ReauthRequiredError extends Error {}
 
 /** docs/protocol.md §13: lets the server refuse writes (426) from clients
  * too old to sync safely. */
 const PROTOCOL_VERSION = 1;
 
-/** Without a timeout a hung socket would pin the sync engine's in-flight
- * flag forever, so every later trigger would stall behind it. */
-export const SYNC_FETCH_TIMEOUT_MS = 30_000;
-
-function combinedSignal(ms: number, outer?: AbortSignal | null): { signal: AbortSignal; cleanup: () => void } {
-  const timeout = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout;
-  if (typeof timeout === "function") {
-    const t = timeout.call(AbortSignal, ms);
-    if (!outer) return { signal: t, cleanup: () => {} };
-    const anyFn = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
-    if (typeof anyFn === "function") return { signal: anyFn.call(AbortSignal, [outer, t]), cleanup: () => {} };
-  }
-  const controller = new AbortController();
-  const onOuterAbort = () => controller.abort((outer as AbortSignal).reason);
-  if (outer) {
-    if (outer.aborted) controller.abort(outer.reason);
-    else outer.addEventListener("abort", onOuterAbort, { once: true });
-  }
-  // Manual fallback for runtimes without AbortSignal.timeout. The timer must
-  // always be cleared, or a finished request would keep the service worker
-  // awake for the full timeout.
-  const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), ms);
-  const cleanup = () => {
-    clearTimeout(timer);
-    if (outer) outer.removeEventListener("abort", onOuterAbort);
-  };
-  controller.signal.addEventListener("abort", cleanup, { once: true });
-  return { signal: controller.signal, cleanup };
-}
-
-function fetchWithTimeout(
-  input: RequestInfo | URL,
-  init: RequestInit = {},
-  ms: number = SYNC_FETCH_TIMEOUT_MS,
-): Promise<Response> {
-  const { signal, cleanup } = combinedSignal(ms, init.signal ?? null);
-  return fetch(input, { ...init, signal })
-    .catch((err: unknown) => {
-      // fetch() rejects with a TypeError when the request never got an answer.
-      throw err instanceof TypeError ? new NetworkError(err.message) : err;
-    })
-    .finally(cleanup);
-}
-
-/** The request never reached the server (offline, DNS, refused). Still a
- * TypeError, so existing `instanceof TypeError` checks keep working. */
-export class NetworkError extends TypeError {
-  constructor(message: string) {
-    super(message);
-    this.name = "NetworkError";
-  }
-}
-
 // The server rotates refresh tokens on every use (docs/security.md §1.2), so
 // concurrent 401s must share one refresh: a second request presenting the
 // just-rotated token would be rejected and wrongly force re-authentication.
 const refreshAccessTokenOnce = singleFlight(async (serverUrl: string): Promise<string> => {
-  const device = await getDevice();
+  const device = await customDevice();
   if (!device) throw new ReauthRequiredError("no device registered");
 
   const res = await fetchWithTimeout(`${serverUrl}${SYNC_API_PATH}/devices/credentials/refresh`, {
@@ -117,18 +56,13 @@ const refreshAccessTokenOnce = singleFlight(async (serverUrl: string): Promise<s
 
   // SEC-15: the device may have been disconnected or replaced while the
   // request was in flight; writing over it would resurrect wiped credentials.
-  const current = await getDevice();
-  if (!current || current.deviceId !== device.deviceId) {
-    throw new ReauthRequiredError("device disconnected during refresh");
-  }
-
-  const updated = {
+  const updated = await changeDevice(device.deviceId, (current) => ({
     ...current,
     accessToken: body.accessToken as string,
     refreshToken: body.refreshToken as string,
     accessTokenExpiresAt: body.accessTokenExpiresAt as string,
-  };
-  await putDevice(updated);
+  }));
+  if (!updated) throw new ReauthRequiredError("device disconnected during refresh");
   return updated.accessToken;
 });
 
@@ -142,9 +76,13 @@ async function authedFetch(
   path: string,
   init: RequestInit = {},
   timeoutMs: number = SYNC_FETCH_TIMEOUT_MS,
+  /** The device the request was prepared for; refused for any other. */
+  deviceId?: string,
 ): Promise<Response> {
-  const device = await getDevice();
-  if (!device) throw new ReauthRequiredError("no device registered");
+  const device = await customDevice();
+  if (!device || (deviceId !== undefined && device.deviceId !== deviceId)) {
+    throw new ReauthRequiredError("no device registered");
+  }
 
   const send = (token: string) =>
     fetchWithTimeout(
@@ -179,6 +117,12 @@ async function authedFetch(
  * this long before the device is disconnected locally regardless. */
 export const SELF_REVOKE_TIMEOUT_MS = 5_000;
 
+async function revokeSelf(timeoutMs: number): Promise<boolean> {
+  const device = await getDevice();
+  if (device && isHosted(device)) return callAsDevice("mutation", "vault:revoke", { target: device.deviceId });
+  return (await authedFetch("/devices/self/revoke", { method: "POST" }, timeoutMs)).ok;
+}
+
 /** Revokes this device on the server (`POST /devices/self/revoke`) so its
  * credentials stop working and it stops holding back compaction and counting
  * toward the device cap, instead of lingering until revoked from the
@@ -192,7 +136,7 @@ export async function revokeThisDevice(timeoutMs: number = SELF_REVOKE_TIMEOUT_M
   const timedOut = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), timeoutMs);
   });
-  const attempt = authedFetch("/devices/self/revoke", { method: "POST" }, timeoutMs);
+  const attempt = revokeSelf(timeoutMs);
   // If the timeout wins, a later rejection must not surface as unhandled.
   attempt.catch(() => {});
 
@@ -202,10 +146,8 @@ export async function revokeThisDevice(timeoutMs: number = SELF_REVOKE_TIMEOUT_M
       console.warn("Xenon Sync: timed out revoking this device on the server; disconnecting locally anyway");
       return false;
     }
-    if (!outcome.ok) {
-      console.warn(
-        `Xenon Sync: server refused to revoke this device (${outcome.status}); disconnecting locally anyway`,
-      );
+    if (!outcome) {
+      console.warn(`Xenon Sync: server refused to revoke this device; disconnecting locally anyway`);
       return false;
     }
     return true;
@@ -360,9 +302,26 @@ export interface PendingAuthRequest {
   /** Devices that already approved this request. A password reset needs two
    * different ones; older servers omit it. */
   approvals?: number;
+  /** Set for a request on the hosted service (hosted/vault.ts answers it). */
+  hosted?: PairingRequest;
 }
 
+const HOSTED_PAIRING_MS = 5 * 60_000;
+
 export async function listAuthRequests(): Promise<PendingAuthRequest[]> {
+  if (isHosted(await getDevice())) {
+    return (await pendingPairings()).map(({ requestId, deviceId, publicKey, expiresAt }) => ({
+      id: requestId,
+      kind: "device",
+      publicKey,
+      deviceName: null,
+      requestIp: null,
+      userAgent: null,
+      createdAt: new Date(expiresAt - HOSTED_PAIRING_MS).toISOString(),
+      expiresAt: new Date(expiresAt).toISOString(),
+      hosted: { requestId, deviceId, publicKey, expiresAt },
+    }));
+  }
   const res = await authedFetch("/devices/auth-requests");
   if (!res.ok) {
     throw await buildApiError(res, `listing sign-in requests failed (${res.status})`);
@@ -396,7 +355,11 @@ export async function respondAuthRequest(
 
 /** `timeoutMs` is raised only for the bulk history import, whose single op
  * can be large enough to outlast the standard timeout. */
-export async function uploadOperations(operations: LocalOperation[], timeoutMs?: number): Promise<UploadResponse> {
+export async function uploadOperations(
+  operations: LocalOperation[],
+  timeoutMs?: number,
+  deviceId?: string,
+): Promise<UploadResponse> {
   const res = await authedFetch(
     "/sync/operations",
     {
@@ -405,6 +368,7 @@ export async function uploadOperations(operations: LocalOperation[], timeoutMs?:
       body: JSON.stringify({ operations }),
     },
     timeoutMs ?? SYNC_FETCH_TIMEOUT_MS,
+    deviceId,
   );
   if (!res.ok) {
     throw await buildApiError(res, `upload failed (${res.status})`);
@@ -413,6 +377,7 @@ export async function uploadOperations(operations: LocalOperation[], timeoutMs?:
 }
 
 export async function downloadChanges(cursor: number, limit = 500, generation?: string): Promise<DownloadResponse> {
+  if (isHosted(await getDevice())) return hostedChanges(cursor);
   const query = new URLSearchParams({ cursor: String(cursor), limit: String(limit) });
   if (generation) query.set("cursorGeneration", generation);
   const res = await authedFetch(`/sync/changes?${query}`);
@@ -422,7 +387,14 @@ export async function downloadChanges(cursor: number, limit = 500, generation?: 
   return res.json();
 }
 
+/** Called once a page is durably applied. A custom server learns the cursor
+ * from the next download instead. */
+export async function acknowledgeChanges(device: DeviceRecord, cursor: number): Promise<void> {
+  if (isHosted(device)) await acknowledge(device, cursor);
+}
+
 export async function fetchSnapshot(): Promise<SnapshotResponse> {
+  if (isHosted(await getDevice())) return hostedSnapshot();
   const res = await authedFetch("/sync/snapshot");
   if (!res.ok) {
     throw await buildApiError(res, `snapshot failed (${res.status})`);
@@ -447,6 +419,7 @@ type TabRestorePolicy = UserSettingsDto["tabRestorePolicy"];
 
 interface TtlCacheEntry<T> {
   value: T;
+  deviceId?: string;
   expiresAt: number;
 }
 
@@ -480,12 +453,14 @@ function createTtlSessionCache<T>(storageKey: string, ttlMs: number) {
 
   return {
     storageKey,
-    async readFresh(): Promise<TtlCacheEntry<T> | undefined> {
+    /** Only what was stored for this device: a write can land after the
+     * browser was connected to another account. */
+    async readFresh(deviceId: string | undefined): Promise<TtlCacheEntry<T> | undefined> {
       const entry = await read();
-      return entry && Date.now() < entry.expiresAt ? entry : undefined;
+      return entry && entry.deviceId === deviceId && Date.now() < entry.expiresAt ? entry : undefined;
     },
-    store(value: T): Promise<void> {
-      return write({ value, expiresAt: Date.now() + ttlMs });
+    store(value: T, deviceId: string | undefined): Promise<void> {
+      return write({ value, deviceId, expiresAt: Date.now() + ttlMs });
     },
     clear(): Promise<void> {
       return write(undefined);
@@ -528,38 +503,59 @@ export async function invalidateSettingsCache(): Promise<void> {
   await policyCache.clear();
 }
 
+// A hosted device selects no collections yet, and history is never one of
+// them (docs/protocol.md "Hosted collection scope"). Not a request, so there
+// is no answer that could turn anything on.
+const HOSTED_SETTINGS: UserSettingsDto = {
+  syncBookmarks: false,
+  syncHistory: false,
+  syncTabs: false,
+  syncTabGroups: false,
+  syncExtensions: false,
+  tabRestorePolicy: "disabled",
+  historyRetention: "7d",
+  requireEncryption: true,
+  restorePointsAutomatic: false,
+};
+
 // Single-flight so callers that all find the cache expired at once send one
 // request, not a burst that could trip the route's rate limit.
-const loadSettings = singleFlight(async (): Promise<UserSettingsDto> => {
+const loadSettings = singleFlight(async (): Promise<{ deviceId?: string; settings: UserSettingsDto }> => {
+  const deviceId = (await getDevice())?.deviceId;
   const res = await authedFetch("/sync/settings");
   if (!res.ok) {
     throw await buildApiError(res, `failed to fetch settings (${res.status})`);
   }
   const settings: UserSettingsDto = await res.json();
-  await settingsCache.store(settings);
-  return settings;
-});
-
-const loadTabRestorePolicy = singleFlight(async (): Promise<TabRestorePolicy> => {
-  const settings = await fetchSettings();
-  await policyCache.store(settings.tabRestorePolicy);
-  return settings.tabRestorePolicy;
+  await settingsCache.store(settings, deviceId);
+  return { deviceId, settings };
 });
 
 /** `fresh` skips the cache, for the popup's settings form: it must show what
  * the server holds now, not what another device changed up to a minute ago. */
 export async function fetchSettings(options?: { fresh?: boolean }): Promise<UserSettingsDto> {
+  const device = await getDevice();
+  if (isHosted(device)) return HOSTED_SETTINGS;
   if (!options?.fresh) {
-    const cached = await settingsCache.readFresh();
+    const cached = await settingsCache.readFresh(device?.deviceId);
     if (cached) return cached.value;
   }
-  return loadSettings();
+  const { deviceId, settings } = await loadSettings();
+  // It joined a request the previous connection had started.
+  if (deviceId !== device?.deviceId) return fetchSettings(options);
+  // An answer for a connection that ended meanwhile is no one's settings now.
+  if ((await getDevice())?.deviceId !== deviceId) throw new ReauthRequiredError("the device was disconnected");
+  return settings;
 }
 
 export async function fetchTabRestorePolicy(): Promise<TabRestorePolicy> {
-  const cached = await policyCache.readFresh();
+  const device = await getDevice();
+  if (isHosted(device)) return HOSTED_SETTINGS.tabRestorePolicy;
+  const cached = await policyCache.readFresh(device?.deviceId);
   if (cached) return cached.value;
-  return loadTabRestorePolicy();
+  const { tabRestorePolicy } = await fetchSettings();
+  await policyCache.store(tabRestorePolicy, device?.deviceId);
+  return tabRestorePolicy;
 }
 
 export type UpdateSettingsRequest = Partial<
@@ -578,6 +574,7 @@ export type UpdateSettingsRequest = Partial<
 
 /** Bearer-token requests need no CSRF protection (docs/security.md §2). */
 export async function updateSettings(patch: UpdateSettingsRequest): Promise<UserSettingsDto> {
+  const deviceId = (await getDevice())?.deviceId;
   const res = await authedFetch("/sync/settings", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -587,8 +584,8 @@ export async function updateSettings(patch: UpdateSettingsRequest): Promise<User
     throw await buildApiError(res, `failed to update settings (${res.status})`);
   }
   const settings: UserSettingsDto = await res.json();
-  await settingsCache.store(settings);
-  await policyCache.store(settings.tabRestorePolicy);
+  await settingsCache.store(settings, deviceId);
+  await policyCache.store(settings.tabRestorePolicy, deviceId);
   return settings;
 }
 
@@ -634,7 +631,7 @@ const RESTORE_POINTS_SUPPORT_TTL_MS = 10 * 60_000;
  * unsupported without being cached. */
 export async function serverSupportsRestorePoints(): Promise<boolean> {
   const device = await getDevice();
-  if (!device) return false;
+  if (!device || isHosted(device)) return false;
   const cached = restorePointsSupportCache;
   if (cached && cached.serverUrl === device.serverUrl && Date.now() - cached.at < RESTORE_POINTS_SUPPORT_TTL_MS) {
     return cached.supported;
@@ -765,7 +762,7 @@ const SEND_TAB_SUPPORT_TTL_MS = 10 * 60_000;
  * being cached. */
 export async function serverSupportsSendTab(): Promise<boolean> {
   const device = await getDevice();
-  if (!device) return false;
+  if (!device || isHosted(device)) return false;
   const cached = sendTabSupportCache;
   if (cached && cached.serverUrl === device.serverUrl && Date.now() - cached.at < SEND_TAB_SUPPORT_TTL_MS) {
     return cached.supported;
@@ -805,7 +802,7 @@ const RULESETS_SUPPORT_TTL_MS = 10 * 60_000;
  * rulesets" would import everything unfiltered. Cached for a few minutes. */
 export async function serverSupportsRulesets(): Promise<boolean> {
   const device = await getDevice();
-  if (!device) return false;
+  if (!device || isHosted(device)) return false;
   const cached = rulesetsSupportCache;
   if (cached && cached.serverUrl === device.serverUrl && Date.now() - cached.at < RULESETS_SUPPORT_TTL_MS) {
     return cached.supported;

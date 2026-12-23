@@ -700,5 +700,284 @@
   },
   "about_sourceLink": {
     "message": "Source code"
+  },
+  "setup_customServer": {
+    "message": "Use your own server"
+  },
+  "approve_unlockTitle": {
+    "message": "Unlock Vault for this tab?"
+  },
+  "approve_unlockBody": {
+    "message": "This page can then view and edit your synced bookmarks, tabs and device names until you lock it. Your keys stay in Xenon Sync."
+  },
+  "approve_unlock": {
+    "message": "Unlock"
+  },
+  "approve_deleteTitle": {
+    "message": "Delete folder and its contents?"
+  },
+  "approve_deleteBody": {
+    "message": "“{folder}” and everything in it (items: {items}) is deleted here and on your connected devices."
+  },
+  "approve_deleteBodyUnnamed": {
+    "message": "This folder and everything in it (items: {items}) is deleted here and on your connected devices."
+  },
+  "approve_delete": {
+    "message": "Delete folder"
+  },
+  "hosted_title": {
+    "message": "Xenon Account"
+  },
+  "hosted_choiceBody": {
+    "message": "Sign up or sign in at {site}. An email address is optional. Your encryption keys stay in your browsers."
+  },
+  "hosted_choose": {
+    "message": "Use Xenon Account"
+  },
+  "hosted_waitTitle": {
+    "message": "Continue at Xenon Account"
+  },
+  "hosted_waitBody": {
+    "message": "Sign in there, open Devices and choose to set up or add a device. The next step opens in a window of this extension."
+  },
+  "hosted_openPortal": {
+    "message": "Open Xenon Account"
+  },
+  "hosted_authorizing": {
+    "message": "Waiting for Xenon Account to confirm your sign-in…"
+  },
+  "hosted_notAuthorized": {
+    "message": "Xenon Account did not confirm your sign-in. Close this window and start again from there."
+  },
+  "hosted_sessionEnded": {
+    "message": "This sign-in has ended. Close this window and start again from Xenon Account."
+  },
+  "hosted_erasing": {
+    "message": "The account's earlier data is still being erased. Try again later."
+  },
+  "hosted_setupTitle": {
+    "message": "Set up your account"
+  },
+  "hosted_setupBody": {
+    "message": "This browser makes your encryption key. You then save a recovery kit: without it, losing your devices means losing your data."
+  },
+  "hosted_setupSubmit": {
+    "message": "Set up"
+  },
+  "hosted_pairTitle": {
+    "message": "Add this browser"
+  },
+  "hosted_pairBody": {
+    "message": "A device already connected to this account has to approve it."
+  },
+  "hosted_pairSubmit": {
+    "message": "Ask for approval"
+  },
+  "hosted_useKit": {
+    "message": "Use a recovery kit instead"
+  },
+  "hosted_recoverTitle": {
+    "message": "Recover with your kit"
+  },
+  "hosted_recoverBody": {
+    "message": "The kit works once. You get a new one right after."
+  },
+  "hosted_recoverSubmit": {
+    "message": "Recover"
+  },
+  "hosted_useDevice": {
+    "message": "Ask another device instead"
+  },
+  "hosted_pairWaitBody": {
+    "message": "Scan the code with a connected device, or open Xenon Sync there and find this request. Approve only if it shows this phrase:"
+  },
+  "hosted_qrLabel": {
+    "message": "QR code of this request"
+  },
+  "hosted_newDevice": {
+    "message": "New device"
+  },
+  "hosted_kitField": {
+    "message": "Recovery kit"
+  },
+  "hosted_kitFile": {
+    "message": "Read it from a file"
+  },
+  "hosted_kitTitle": {
+    "message": "Save your recovery kit"
+  },
+  "hosted_kitBody": {
+    "message": "Download or write it down and keep it offline. Whoever has it and can sign in to your account can read your data. Nobody can make you another copy."
+  },
+  "hosted_kitDownload": {
+    "message": "Download recovery kit"
+  },
+  "hosted_kitSaved": {
+    "message": "I saved it"
+  },
+  "hosted_checkTitle": {
+    "message": "Check your saved kit"
+  },
+  "hosted_checkBody": {
+    "message": "Enter it from the copy you saved. Until this passes, the kit counts as unsaved."
+  },
+  "hosted_checkSubmit": {
+    "message": "Check"
+  },
+  "hosted_checkLater": {
+    "message": "Later"
+  },
+  "hosted_checking": {
+    "message": "Checking…"
+  },
+  "hosted_accessLost": {
+    "message": "This browser no longer has access to the account. It was removed, or its access expired. Disconnect it, then add it again."
+  },
+  "hosted_noCollections": {
+    "message": "Connected. This browser does not sync bookmarks or tabs with a Xenon Account yet."
+  },
+  "hosted_noRestore": {
+    "message": "This browser does not sync bookmarks with a Xenon Account yet, so it can't restore them either."
+  },
+  "hosted_kitNeeded": {
+    "message": "You have no checked recovery kit. If you lose your devices now, your data is gone. Open Settings to fix this."
+  },
+  "hosted_rotateNeeded": {
+    "message": "A device was removed. Open Settings and change the encryption keys so it can't read anything new."
+  },
+  "hosted_rotateTitle": {
+    "message": "Change encryption keys"
+  },
+  "hosted_rotateBody": {
+    "message": "A device was removed. Nothing new syncs until the keys change. You get a new recovery kit and the old one stops working."
+  },
+  "hosted_rotateSubmit": {
+    "message": "Change keys"
+  },
+  "hosted_rotating": {
+    "message": "Changing the encryption keys…"
+  },
+  "hosted_devices": {
+    "message": "Devices"
+  },
+  "hosted_thisBrowser": {
+    "message": "This browser"
+  },
+  "hosted_unverified": {
+    "message": "Not confirmed as one of yours. If it is, remove it and let it join again."
+  },
+  "hosted_rename": {
+    "message": "Rename {name}"
+  },
+  "hosted_remove": {
+    "message": "Remove {name}"
+  },
+  "hosted_removeConfirm": {
+    "message": "Remove {name}? It loses access at once and can't read anything new. What it already copied stays on it. You get a new recovery kit and the old one stops working."
+  },
+  "hosted_removeSubmit": {
+    "message": "Remove"
+  },
+  "hosted_kit": {
+    "message": "Recovery kit"
+  },
+  "hosted_kitConfirmed": {
+    "message": "Saved and checked"
+  },
+  "hosted_kitUnchecked": {
+    "message": "Not checked yet"
+  },
+  "hosted_kitNone": {
+    "message": "No recovery kit"
+  },
+  "hosted_kitMeta": {
+    "message": "The only way back in without one of your devices."
+  },
+  "hosted_kitReplace": {
+    "message": "Make a new recovery kit"
+  },
+  "hosted_kitReplaceConfirm": {
+    "message": "Make a new recovery kit? The current one stops working."
+  },
+  "hosted_kitReplaceSubmit": {
+    "message": "Make new kit"
+  },
+  "hosted_data": {
+    "message": "Account data"
+  },
+  "hosted_export": {
+    "message": "Export account data"
+  },
+  "hosted_exportMeta": {
+    "message": "A readable file. Anyone who gets it can read what it holds."
+  },
+  "hosted_exporting": {
+    "message": "Exporting…"
+  },
+  "hosted_delete": {
+    "message": "Start over or delete the account"
+  },
+  "hosted_deleteMeta": {
+    "message": "At Xenon Account, with a new sign-in. Both erase everything the service stores and disconnect every device. Nobody can undo it."
+  },
+  "hosted_disconnectConfirm": {
+    "message": "Disconnect this browser? It loses its key. Another device or your recovery kit lets it back in. Your other devices then have to change the encryption keys."
+  },
+  "hosted_disconnectLast": {
+    "message": "Disconnect this browser? No other device and no checked recovery kit is known. If there is none, everything in the account is lost for good."
+  },
+  "statusErr_incompatible_service": {
+    "message": "This service and this version of Xenon Sync don't work together. Update Xenon Sync."
+  },
+  "statusErr_hosted_error": {
+    "message": "Xenon Account could not do this. Try again."
+  },
+  "statusErr_kit_unreadable": {
+    "message": "This is no complete recovery kit. Enter all of its lines."
+  },
+  "statusErr_kit_other_account": {
+    "message": "This recovery kit is for another account."
+  },
+  "statusErr_kit_outdated": {
+    "message": "This recovery kit no longer works. A newer one replaced it."
+  },
+  "statusErr_kit_mismatch": {
+    "message": "The code in this kit is wrong. Compare it with your copy."
+  },
+  "statusErr_already_connected": {
+    "message": "This browser is already connected. Disconnect it first."
+  },
+  "statusErr_device_gone": {
+    "message": "That device was already removed."
+  },
+  "statusErr_device_unverified": {
+    "message": "A device without a name is not confirmed as one of yours. Remove it first. If it is yours, it can join again."
+  },
+  "statusErr_key_limit": {
+    "message": "The account has reached its limit of key changes. Export your data, then start over."
+  },
+  "statusErr_rotation_conflict": {
+    "message": "Another device changed the encryption keys at the same time. Its recovery kit is the one that works."
+  },
+  "statusErr_untrusted_rotation": {
+    "message": "The account's new key was not made by one of your devices, so it was refused. Do not continue. Disconnect this browser."
+  },
+  "statusErr_rotation_required": {
+    "message": "A device was removed. Change the encryption keys first."
+  },
+  "statusErr_snapshot_changed": {
+    "message": "The account kept changing while it was read. Sync will retry shortly."
+  },
+  "statusErr_unreadable_record": {
+    "message": "A record can't be opened with this browser's keys, so sync stopped before it. Nothing here was changed."
+  },
+  "statusErr_exists": {
+    "message": "This account was already set up by another device. Close this window and add this browser from Xenon Account."
+  },
+  "statusErr_quota": {
+    "message": "This account has the maximum number of devices. Remove one at Xenon Account first."
+  },
+  "statusErr_capacity": {
+    "message": "Too many sign-ins are open for this account. Sign out elsewhere or try again in 15 minutes."
   }
 }

@@ -622,6 +622,7 @@ describe("applySnapshot synthetic ID write prevention (EXT-02 fix)", () => {
       accountKeyVersion: 1,
     };
 
+    vi.mocked(getDevice).mockResolvedValue(device);
     await applySnapshot(snapshot, device);
 
     // Verified: markAppliedBatch must NOT be called for synthetic IDs

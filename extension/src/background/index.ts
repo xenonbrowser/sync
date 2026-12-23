@@ -7,13 +7,12 @@ import "../history";
 import "../tabs";
 
 import { ensureCryptoReady } from "../crypto";
+import { readCaptureSettings, type CaptureTypes } from "../api/capture";
 import {
-  fetchSettings,
   fetchTabRestorePolicy,
   invalidatePolicyMemory,
   invalidateSettingsMemory,
   listAuthRequests,
-  type UserSettingsDto,
 } from "../api/client";
 import {
   disconnect as disconnectWebSocket,
@@ -24,6 +23,7 @@ import {
   onTabSend,
 } from "../api/websocket";
 import {
+  changeDevice,
   clearAllLocalData,
   countPendingTabRestores,
   gcFieldStates,
@@ -31,7 +31,6 @@ import {
   getPendingTabRestores,
   getSyncState,
   invalidateDeviceMemory,
-  putDevice,
   updateSyncState,
   pruneAppliedOperations,
   pruneConflicts,
@@ -87,6 +86,8 @@ import {
   setTabGroupsCaptureEnabled,
   setTabsCaptureEnabled,
 } from "../tabs";
+import { isHosted } from "../hosted/service";
+import { retryAccess } from "../hosted/vault";
 import { failedRulesetCount, onRulesChanged, refreshRulesets } from "../rulesets/fetch";
 import { getLoadedRulesets, invalidateRulesetsMemory } from "../rulesets";
 import { handleTabSend } from "../send-tab/receive";
@@ -255,9 +256,9 @@ export async function updateBadge(force = false): Promise<void> {
   }
 }
 
-// Set while the first import waits for a rulesets fetch the server could not
-// answer; the periodic sync tries again.
-let rulesetsDelayedImport = false;
+// Set while the server could not answer for the settings, or for the rulesets
+// the first import waits for; the periodic sync tries again.
+let captureSetupIncomplete = false;
 
 // Dedupes concurrent initial imports within one worker. The message that
 // wakes a fresh worker races that worker's own startup chain; both would see
@@ -266,12 +267,12 @@ let rulesetsDelayedImport = false;
 let initialImportInFlight: Promise<void> | null = null;
 
 /** The per-type flags are synchronous listener kill-switches; each module's
- * flush-time check is the backstop. Unset settings count as enabled. */
-function applyCaptureToggles(settings: UserSettingsDto): void {
-  setBookmarkCaptureEnabled(settings.syncBookmarks !== false);
-  setHistoryCaptureEnabled(settings.syncHistory !== false);
-  setTabsCaptureEnabled(settings.syncTabs !== false);
-  setTabGroupsCaptureEnabled(settings.syncTabGroups !== false);
+ * flush-time check is the backstop. */
+function applyCaptureToggles(capture: CaptureTypes): void {
+  setBookmarkCaptureEnabled(capture.bookmarks);
+  setHistoryCaptureEnabled(capture.history);
+  setTabsCaptureEnabled(capture.tabs);
+  setTabGroupsCaptureEnabled(capture.tabGroups);
 }
 
 async function runInitialImport(device: DeviceRecord): Promise<void> {
@@ -305,12 +306,11 @@ async function runInitialImport(device: DeviceRecord): Promise<void> {
       console.log("Xenon Sync: bookmark backfill returned", { elapsedMs: Date.now() - importStartedAt });
       await backfillHistory();
       console.log("Xenon Sync: history backfill returned", { elapsedMs: Date.now() - importStartedAt });
-      // SEC-15: re-read, and stamp only if it's still the same device.
+      // SEC-15: stamped only if it's still the same device.
       // Writing the stale snapshot back after a mid-import disconnect would
       // resurrect the wiped credentials.
-      const current = await getDevice();
-      if (current && current.deviceId === device.deviceId) {
-        await putDevice({ ...current, initialImportCompletedAt: new Date().toISOString() });
+      const initialImportCompletedAt = new Date().toISOString();
+      if (await changeDevice(device.deviceId, (current) => ({ ...current, initialImportCompletedAt }))) {
         console.log("Xenon Sync: initial import completed, initialImportCompletedAt stamped");
       } else {
         console.log("Xenon Sync: device disconnected or replaced during initial import, not stamping completion");
@@ -349,37 +349,43 @@ async function initializeCaptureForSettings(): Promise<void> {
   // Independent of settings, so an offline settings fetch doesn't skip it.
   void ensureWebSocketConnected();
 
+  // Nothing of this browser is part of a Xenon Account yet: no import to do or
+  // to mark as done, and no listener to attach. Reading what the account holds
+  // needs none of it.
+  if (isHosted(device)) {
+    applyCaptureToggles({ bookmarks: false, history: false, tabs: false, tabGroups: false });
+    void runSyncCycle().catch((e) => console.error("Xenon Sync: first sync after connecting failed", e));
+    return;
+  }
+
   // The live/bulk history boundary must be fixed before live capture can
   // see a single visit, or a visit during the bookmark backfill would be
   // counted by both paths. Set once per device and never recomputed.
   if (!device.initialImportCompletedAt && device.historyBulkEndMs === undefined) {
-    const current = await getDevice();
-    if (current && current.historyBulkEndMs === undefined) {
-      await putDevice({ ...current, historyBulkEndMs: Date.now() });
-    }
+    await changeDevice(device.deviceId, (current) => ({
+      ...current,
+      historyBulkEndMs: current.historyBulkEndMs ?? Date.now(),
+    }));
   }
 
-  // Fail-open, same as each module's flush-time settings check: register
-  // capture before the settings fetch so a transient/offline settings
-  // failure never permanently strands a device with no listeners attached.
+  // Before the settings are known, so a slow or failed fetch never strands a
+  // device with no listeners attached. Listening captures nothing by itself:
+  // each module's flush drops what the settings don't confirm as on.
   registerBookmarkCapture();
   registerHistoryCapture();
 
-  let settings;
-  try {
-    settings = await fetchSettings();
-  } catch {
-    return; // offline; toggles, tab capture, and initial import retried on the next wake
-  }
+  const capture = await readCaptureSettings();
+  applyCaptureToggles(capture);
 
-  applyCaptureToggles(settings);
-
-  // Tab sync defaults to off, so only it is gated on the setting.
-  if (settings.syncTabs) {
+  if (capture.tabs) {
     registerTabCapture();
     // Every time, not only at first registration: see captureOpenTabs.
     captureOpenTabs();
   }
+
+  // Offline: capture, rulesets and the first import are retried.
+  captureSetupIncomplete = !capture.fresh;
+  if (!capture.fresh) return;
 
   if (!device.initialImportCompletedAt) {
     // Rulesets before the first import (docs/protocol.md §17): bookmarks and
@@ -388,9 +394,8 @@ async function initializeCaptureForSettings(): Promise<void> {
     // retried on the next periodic sync and the next start.
     try {
       await refreshRulesets(true);
-      rulesetsDelayedImport = false;
     } catch (e) {
-      rulesetsDelayedImport = true;
+      captureSetupIncomplete = true;
       console.warn("Xenon Sync: rulesets could not be fetched, delaying the initial import", e);
       return;
     }
@@ -454,7 +459,7 @@ async function runPeriodicSync(): Promise<void> {
   void ensureWebSocketConnected();
   refreshSendTabMenuQuietly();
   try {
-    if (rulesetsDelayedImport) {
+    if (captureSetupIncomplete) {
       await initializeCaptureForSettings();
     } else {
       // Cheap: skipped while the last fetch is under a minute old.
@@ -517,6 +522,7 @@ function invalidateMemoryCaches(): void {
 }
 
 type PopupMessage =
+  | { type: "HANDOFF_SCREEN"; requestId: string; verifier?: string }
   | { type: "SYNC_NOW" }
   | { type: "RESTORE_TAB"; objectId: string }
   | { type: "RESTORE_ALL_TABS" }
@@ -538,7 +544,11 @@ type PopupMessage =
 
 async function handleMessage(message: PopupMessage | undefined): Promise<unknown> {
   switch (message?.type) {
+    case "HANDOFF_SCREEN":
+      return portalBridge.screenReady(message.requestId, message.verifier);
     case "SYNC_NOW": {
+      await retryAccess();
+      void ensureWebSocketConnected();
       await runSyncCycle();
       await updateBadge(true);
       return { ok: true };
@@ -638,7 +648,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
 });
 
 chrome.windows?.onRemoved?.addListener((windowId) => {
-  portalBridge.onApprovalWindowClosed(windowId);
+  portalBridge.onWindowClosed(windowId);
 });
 
 chrome.runtime.onMessage.addListener(
