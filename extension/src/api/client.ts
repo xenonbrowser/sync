@@ -142,9 +142,13 @@ async function authedFetch(
   path: string,
   init: RequestInit = {},
   timeoutMs: number = SYNC_FETCH_TIMEOUT_MS,
+  /** The device the request was prepared for; refused for any other. */
+  deviceId?: string,
 ): Promise<Response> {
   const device = await getDevice();
-  if (!device) throw new ReauthRequiredError("no device registered");
+  if (!device || (deviceId !== undefined && device.deviceId !== deviceId)) {
+    throw new ReauthRequiredError("no device registered");
+  }
 
   const send = (token: string) =>
     fetchWithTimeout(
@@ -396,7 +400,11 @@ export async function respondAuthRequest(
 
 /** `timeoutMs` is raised only for the bulk history import, whose single op
  * can be large enough to outlast the standard timeout. */
-export async function uploadOperations(operations: LocalOperation[], timeoutMs?: number): Promise<UploadResponse> {
+export async function uploadOperations(
+  operations: LocalOperation[],
+  timeoutMs?: number,
+  deviceId?: string,
+): Promise<UploadResponse> {
   const res = await authedFetch(
     "/sync/operations",
     {
@@ -405,6 +413,7 @@ export async function uploadOperations(operations: LocalOperation[], timeoutMs?:
       body: JSON.stringify({ operations }),
     },
     timeoutMs ?? SYNC_FETCH_TIMEOUT_MS,
+    deviceId,
   );
   if (!res.ok) {
     throw await buildApiError(res, `upload failed (${res.status})`);

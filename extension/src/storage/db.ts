@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import { fromB64, toB64 } from "../crypto";
+import type { CaptureTypes } from "../api/capture";
 import type { LocalOperation, ObjectType } from "../sync/types";
 import { addSessionStorageChangeListener } from "../util/session-storage";
 import { yieldToEventLoop } from "../util/yield";
@@ -106,6 +107,9 @@ export interface SyncStateRecord {
   deviceSequence: number;
   lastSyncAt?: string;
   lastMaintenanceAt?: string;
+  /** The capture settings the server last confirmed, and for which device
+   * (api/capture.ts). Applies only while the server can't be reached. */
+  confirmedCapture?: { deviceId: string; types: CaptureTypes };
 }
 
 function initialSyncState(): SyncStateRecord {
@@ -559,10 +563,15 @@ export async function getSyncState(): Promise<SyncStateRecord> {
  * that queued or uploaded operations already hold (docs/protocol.md §4.1).
  * The patch type leaves the counters out for that reason. */
 export async function updateSyncState(
-  patch: Partial<Pick<SyncStateRecord, "cursor" | "cursorGeneration" | "lastSyncAt" | "lastMaintenanceAt">>,
+  patch: Partial<
+    Pick<SyncStateRecord, "cursor" | "cursorGeneration" | "lastSyncAt" | "lastMaintenanceAt" | "confirmedCapture">
+  >,
+  /** The device this was read for; dropped if another one is connected now. */
+  deviceId?: string,
 ): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction("sync_state", "readwrite");
+  const tx = db.transaction(["device", "sync_state"], "readwrite");
+  if (deviceId !== undefined && (await tx.objectStore("device").get("self"))?.deviceId !== deviceId) return tx.done;
   const store = tx.objectStore("sync_state");
   const state = (await store.get("self")) ?? initialSyncState();
   await store.put({ ...state, ...patch });
@@ -601,12 +610,16 @@ export async function reserveSequenceBatch(
   return { startDeviceSequence, startLamport };
 }
 
-export async function enqueueOperationsBatch(operations: LocalOperation[]): Promise<void> {
+/** `deviceId` made the operations. They are dropped if it was disconnected
+ * meanwhile, so they never reach another account's queue. */
+export async function enqueueOperationsBatch(operations: LocalOperation[], deviceId: string): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction("pending_operations", "readwrite");
+  const tx = db.transaction(["device", "pending_operations"], "readwrite");
+  if ((await tx.objectStore("device").get("self"))?.deviceId !== deviceId) return tx.done;
+  const store = tx.objectStore("pending_operations");
   const createdAt = new Date().toISOString();
   await putAllChunked(
-    operations.map((operation) => () => tx.store.put({ operation, state: "LOCAL_QUEUED", createdAt, attempts: 0 })),
+    operations.map((operation) => () => store.put({ operation, state: "LOCAL_QUEUED", createdAt, attempts: 0 })),
   );
   await tx.done;
 }
@@ -673,6 +686,8 @@ export async function countPendingOperations(): Promise<number> {
   return (await getDb()).count("pending_operations");
 }
 
+/** Only rewrites rows still queued: a disconnect empties the queue, and a late
+ * answer must not put the old account's operations back. */
 async function rewritePendingRecords(
   records: PendingOperationRecord[],
   update: (record: PendingOperationRecord) => void,
@@ -681,9 +696,10 @@ async function rewritePendingRecords(
   const db = await getDb();
   const tx = db.transaction("pending_operations", "readwrite");
   await putAllChunked(
-    records.map((record) => () => {
+    records.map((record) => async () => {
+      if ((await tx.store.getKey(record.operation.operationId)) === undefined) return;
       update(record);
-      return tx.store.put(record);
+      await tx.store.put(record);
     }),
   );
   await tx.done;
@@ -691,13 +707,19 @@ async function rewritePendingRecords(
 
 /** Swaps queued operations for new ones in one transaction, so a crash can
  * neither lose the change nor leave both versions queued. */
-export async function replaceQueuedOperations(removeIds: string[], added: LocalOperation[]): Promise<void> {
+export async function replaceQueuedOperations(
+  removeIds: string[],
+  added: LocalOperation[],
+  deviceId: string,
+): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction("pending_operations", "readwrite");
+  const tx = db.transaction(["device", "pending_operations"], "readwrite");
+  if ((await tx.objectStore("device").get("self"))?.deviceId !== deviceId) return tx.done;
+  const store = tx.objectStore("pending_operations");
   const createdAt = new Date().toISOString();
-  await putAllChunked(removeIds.map((id) => () => tx.store.delete(id)));
+  await putAllChunked(removeIds.map((id) => () => store.delete(id)));
   await putAllChunked(
-    added.map((operation) => () => tx.store.put({ operation, state: "LOCAL_QUEUED", createdAt, attempts: 0 })),
+    added.map((operation) => () => store.put({ operation, state: "LOCAL_QUEUED", createdAt, attempts: 0 })),
   );
   await tx.done;
 }
@@ -886,6 +908,8 @@ export async function deleteMappingsBatch(objectType: ObjectType, chromiumLocalI
 }
 
 export interface BookmarkBackfillBatch {
+  /** The device the batch was made for (see enqueueOperationsBatch). */
+  deviceId: string;
   mappings: ObjectMappingRecord[];
   operations: LocalOperation[];
   fieldStates: Array<Omit<FieldStateRecord, "key">>;
@@ -896,11 +920,12 @@ export interface BookmarkBackfillBatch {
  * the next backfill would treat those nodes as already synced and never
  * send them. */
 export async function commitBookmarkBackfillBatch(batch: BookmarkBackfillBatch): Promise<void> {
-  const { mappings, operations, fieldStates } = batch;
+  const { deviceId, mappings, operations, fieldStates } = batch;
   if (mappings.length === 0 && operations.length === 0 && fieldStates.length === 0) return;
 
   const db = await getDb();
-  const tx = db.transaction(["object_mappings", "pending_operations", "field_state"], "readwrite");
+  const tx = db.transaction(["device", "object_mappings", "pending_operations", "field_state"], "readwrite");
+  if ((await tx.objectStore("device").get("self"))?.deviceId !== deviceId) return tx.done;
   const createdAt = new Date().toISOString();
   const recordedAt = Date.now();
 

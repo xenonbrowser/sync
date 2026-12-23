@@ -38,7 +38,7 @@ import {
 import { createLocalOperationsBatch, registerApplier, registerBatchApplier, scheduleLocalSync } from "../sync/engine";
 import type { CreatedOperation, PendingLocalOperation } from "../sync/engine";
 import { isSyncableUrl } from "../util/url-scheme";
-import { fetchSettings } from "../api/client";
+import { readCaptureSettings } from "../api/capture";
 import { createMicroBatchQueue, flushAllMicroBatchQueuesAndWait } from "../sync/micro-batch";
 import { createSuppressionGuard } from "../sync/suppress";
 import {
@@ -652,9 +652,9 @@ const STAGE_PREFETCH_CONCURRENCY = 25;
 // relative to the folders it touches.
 const SIBLING_WARM_RATIO = 10;
 
-// Synchronous listener kill-switch, set from the "Bookmarks" setting. The
-// flush-time settings check is the backstop for events already queued.
-// Fails open so a settings fetch failure never loses bookmarks.
+// Synchronous listener kill-switch, set once the settings are known. Until
+// then a change, such as the one that woke the worker, waits in the in-memory
+// batch; the flush drops it unless bookmarks are confirmed on.
 let bookmarkCaptureEnabled = true;
 
 export function setBookmarkCaptureEnabled(enabled: boolean): void {
@@ -662,12 +662,7 @@ export function setBookmarkCaptureEnabled(enabled: boolean): void {
 }
 
 async function isBookmarkSyncEnabled(): Promise<boolean> {
-  try {
-    const settings = await fetchSettings();
-    return settings.syncBookmarks !== false;
-  } catch {
-    return true;
-  }
+  return (await readCaptureSettings()).bookmarks;
 }
 
 /** Warms every cache the staging loop would otherwise fill one IPC or
@@ -1029,7 +1024,9 @@ async function flattenForBackfill(
  * live per-node check could see a mapping this very walk just minted and
  * skip the node without ever emitting its create. */
 export async function backfillExisting(): Promise<void> {
-  if (!(await isBookmarkSyncEnabled())) return;
+  const device = await getDevice();
+  if (!device || !(await isBookmarkSyncEnabled())) return;
+  const { deviceId } = device;
   // Live capture is already registered, and a queued event hasn't written
   // its mapping yet; draining first keeps such a node from being minted twice.
   await flushAllMicroBatchQueuesAndWait();
@@ -1067,9 +1064,9 @@ export async function backfillExisting(): Promise<void> {
 
   async function flushBackfillChunk(): Promise<void> {
     if (pendingNodes.length === 0) return;
-    // Disconnected mid-import: the committed prefix stays valid and the
-    // disconnect path wipes the rest.
-    if (!(await getDevice())) {
+    // Disconnected (and perhaps connected again) mid-import: the disconnect
+    // wiped the committed prefix, and the rest belongs to no one.
+    if ((await getDevice())?.deviceId !== deviceId) {
       pendingMappings = [];
       pendingNodes = [];
       return;
@@ -1090,7 +1087,7 @@ export async function backfillExisting(): Promise<void> {
     const created = await createLocalOperationsBatch(pending, { enqueue: false });
 
     const fieldStates: Array<Omit<FieldStateRecord, "key">> = [];
-    created.forEach(({ operation, deviceId }, idx) => {
+    created.forEach(({ operation }, idx) => {
       const { objectId, payload } = nodeChunk[idx];
       const fieldValues: Array<[string, unknown]> = [
         ["title", payload.title],
@@ -1112,6 +1109,7 @@ export async function backfillExisting(): Promise<void> {
     });
 
     await commitBookmarkBackfillBatch({
+      deviceId,
       mappings: mappingChunk,
       operations: created.map((c) => c.operation),
       fieldStates,

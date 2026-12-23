@@ -16,6 +16,8 @@ let mockRemoteWindows: RemoteObjectRecord[] = [];
 let mockRemoteGroups: RemoteObjectRecord[] = [];
 
 vi.mock("../storage/db", () => ({
+  getSyncState: vi.fn(async () => ({})),
+  updateSyncState: vi.fn(async () => {}),
   getDevice: vi.fn(async () => mockDevice),
   getActiveRemoteObjectsByType: vi.fn(async (type: string) => {
     if (type === "tab") return mockRemoteTabs;
@@ -699,7 +701,39 @@ describe("portal Vault bridge", () => {
         objectId: "rt-1",
         objectType: "tab",
         originDeviceId: "dev-2",
-        payload: { url: "https://xenonbrowser.com/sync", title: "Sync", windowId: "rw-1", groupId: "rg-1", index: 0 },
+        payload: {
+          url: "https://xenonbrowser.com/sync",
+          title: "Sync",
+          windowObjectId: "rw-1",
+          groupObjectId: "rg-1",
+          index: 0,
+        },
+        deleted: 0,
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        objectId: "rt-private",
+        objectType: "tab",
+        originDeviceId: "dev-2",
+        payload: { url: "https://xenonbrowser.com/private", title: "Private", windowObjectId: "rw-2", index: 0 },
+        deleted: 0,
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+    mockRemoteWindows = [
+      {
+        objectId: "rw-1",
+        objectType: "window",
+        originDeviceId: "dev-2",
+        payload: { focused: true, incognito: false },
+        deleted: 0,
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        objectId: "rw-2",
+        objectType: "window",
+        originDeviceId: "dev-2",
+        payload: { focused: false, incognito: true },
         deleted: 0,
         updatedAt: new Date().toISOString(),
       },
@@ -733,6 +767,8 @@ describe("portal Vault bridge", () => {
       "https://xenonbrowser.com/",
       "https://xenonbrowser.com/sync",
     ]);
+    expect(read1.snapshot.tabs[1]).toMatchObject({ windowId: "rw-1", groupId: "rg-1" });
+    expect(read1.snapshot.windows.map((w) => w.id)).toEqual(["local-win-1", "rw-1"]);
     expect(read1.snapshot.tabGroups).toHaveLength(1);
 
     // Mutations targeting blocked URLs or excluded folders/unseen IDs are refused.

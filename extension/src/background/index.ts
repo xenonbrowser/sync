@@ -7,13 +7,12 @@ import "../history";
 import "../tabs";
 
 import { ensureCryptoReady } from "../crypto";
+import { readCaptureSettings, type CaptureTypes } from "../api/capture";
 import {
-  fetchSettings,
   fetchTabRestorePolicy,
   invalidatePolicyMemory,
   invalidateSettingsMemory,
   listAuthRequests,
-  type UserSettingsDto,
 } from "../api/client";
 import {
   disconnect as disconnectWebSocket,
@@ -266,12 +265,12 @@ let rulesetsDelayedImport = false;
 let initialImportInFlight: Promise<void> | null = null;
 
 /** The per-type flags are synchronous listener kill-switches; each module's
- * flush-time check is the backstop. Unset settings count as enabled. */
-function applyCaptureToggles(settings: UserSettingsDto): void {
-  setBookmarkCaptureEnabled(settings.syncBookmarks !== false);
-  setHistoryCaptureEnabled(settings.syncHistory !== false);
-  setTabsCaptureEnabled(settings.syncTabs !== false);
-  setTabGroupsCaptureEnabled(settings.syncTabGroups !== false);
+ * flush-time check is the backstop. */
+function applyCaptureToggles(capture: CaptureTypes): void {
+  setBookmarkCaptureEnabled(capture.bookmarks);
+  setHistoryCaptureEnabled(capture.history);
+  setTabsCaptureEnabled(capture.tabs);
+  setTabGroupsCaptureEnabled(capture.tabGroups);
 }
 
 async function runInitialImport(device: DeviceRecord): Promise<void> {
@@ -359,27 +358,23 @@ async function initializeCaptureForSettings(): Promise<void> {
     }
   }
 
-  // Fail-open, same as each module's flush-time settings check: register
-  // capture before the settings fetch so a transient/offline settings
-  // failure never permanently strands a device with no listeners attached.
+  // Before the settings are known, so a slow or failed fetch never strands a
+  // device with no listeners attached. Listening captures nothing by itself:
+  // each module's flush drops what the settings don't confirm as on.
   registerBookmarkCapture();
   registerHistoryCapture();
 
-  let settings;
-  try {
-    settings = await fetchSettings();
-  } catch {
-    return; // offline; toggles, tab capture, and initial import retried on the next wake
-  }
+  const capture = await readCaptureSettings();
+  applyCaptureToggles(capture);
 
-  applyCaptureToggles(settings);
-
-  // Tab sync defaults to off, so only it is gated on the setting.
-  if (settings.syncTabs) {
+  if (capture.tabs) {
     registerTabCapture();
     // Every time, not only at first registration: see captureOpenTabs.
     captureOpenTabs();
   }
+
+  // Offline: rulesets and the first import are retried on the next wake.
+  if (!capture.fresh) return;
 
   if (!device.initialImportCompletedAt) {
     // Rulesets before the first import (docs/protocol.md §17): bookmarks and

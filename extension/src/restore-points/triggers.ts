@@ -2,7 +2,8 @@
 // §16.6). Every one of them is quiet and best-effort: a failure is logged and
 // the next trigger tries again, and none can hold up sync or capture, because
 // the point goes to the outbox rather than to the network.
-import { fetchSettings, serverSupportsRestorePoints, type RestorePointKind } from "../api/client";
+import { readCaptureSettings } from "../api/capture";
+import { serverSupportsRestorePoints, type RestorePointKind } from "../api/client";
 import { readLiveBookmarks, setMassDeleteHandler, type MassDeleteEvent } from "../bookmarks";
 import { getDevice } from "../storage/db";
 import { registerPreSnapshotHook } from "../sync/engine";
@@ -27,11 +28,7 @@ async function featureAvailable(options: { duringImport?: boolean } = {}): Promi
   const device = await getDevice();
   if (!device) return false;
   if (!options.duringImport && !device.initialImportCompletedAt) return false;
-  try {
-    if ((await fetchSettings()).syncBookmarks === false) return false;
-  } catch {
-    // Offline: the outbox covers the upload, and capture fails open too.
-  }
+  if (!(await readCaptureSettings()).bookmarks) return false;
   return serverSupportsRestorePoints();
 }
 

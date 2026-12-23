@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOperationAad, decryptWithSdek, getSdek, toB64 } from "../crypto";
+import type { DeviceRecord } from "../storage/db";
 import type { LocalOperation, UploadResponse } from "./types";
 
 // A `restore` of an object the server never saw is rejected object_not_found
@@ -10,7 +11,13 @@ import type { LocalOperation, UploadResponse } from "./types";
 // against a real IndexedDB; only the network is scripted.
 
 const AK = toB64(crypto.getRandomValues(new Uint8Array(32)));
-const DEVICE = { deviceId: "dev-A", accountKey: AK, accountKeyVersion: 1 };
+const DEVICE = {
+  id: "self",
+  deviceId: "dev-A",
+  accountKey: AK,
+  accountKeyVersion: 1,
+  refreshToken: "token",
+} as DeviceRecord;
 const uploads: LocalOperation[][] = [];
 let respond: (ops: LocalOperation[]) => UploadResponse;
 
@@ -21,10 +28,6 @@ async function load() {
     storage: { session: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
   });
   uploads.length = 0;
-  vi.doMock("../storage/db", async (importActual) => ({
-    ...(await importActual<typeof import("../storage/db")>()),
-    getDevice: async () => DEVICE,
-  }));
   vi.doMock("../api/client", async (importActual) => ({
     ...(await importActual<typeof import("../api/client")>()),
     uploadOperations: async (ops: LocalOperation[]) => {
@@ -37,6 +40,7 @@ async function load() {
   vi.doMock("../api/websocket", () => ({ isConnected: () => false }));
   const engine = await import("./engine");
   const db = await import("../storage/db");
+  await db.putDevice(DEVICE);
   return { engine, db };
 }
 
@@ -172,7 +176,7 @@ describe("pre-snapshot hooks", () => {
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    await engine.applySnapshot({ snapshotCursor: 9, objects: [], tombstones: [] }, DEVICE as never);
+    await engine.applySnapshot({ snapshotCursor: 9, objects: [], tombstones: [] }, DEVICE);
 
     expect(seen).toEqual(["kept until the hook ran"]);
     expect(await db.getFieldState("o", "title")).toBeUndefined();

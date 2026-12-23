@@ -183,7 +183,7 @@ export async function createLocalOperationsBatch(
   }
 
   if (options?.enqueue !== false) {
-    await enqueueOperationsBatch(operations);
+    await enqueueOperationsBatch(operations, device.deviceId);
   }
   return operations.map((operation) => ({ operation, deviceId: device.deviceId }));
 }
@@ -282,6 +282,7 @@ async function reissueRestoresAsCreate(records: PendingOperationRecord[]): Promi
   await replaceQueuedOperations(
     records.map((r) => r.operation.operationId),
     replacements,
+    device.deviceId,
   );
 
   await recordLocalFieldStatesBatch(
@@ -311,6 +312,9 @@ async function reissueRestoresAsCreate(records: PendingOperationRecord[]): Promi
 /** Returns true when the batch budget ran out with a full final batch, i.e.
  * more backlog may remain. */
 export async function uploadPending(): Promise<boolean> {
+  // Read before the queue, so its operations are only ever sent as the device
+  // that made them.
+  const deviceId = (await getDevice())?.deviceId;
   // Ops requeued as object_not_found in this call are skipped by later
   // batches, so they neither block the head of the queue nor burn through
   // attempts before a download can land their dependency.
@@ -348,7 +352,11 @@ export async function uploadPending(): Promise<boolean> {
     // the same call should send them.
     let reissued = false;
     try {
-      const response = await uploadOperations(retryable.map((p) => p.operation));
+      const response = await uploadOperations(
+        retryable.map((p) => p.operation),
+        undefined,
+        deviceId,
+      );
       const resolved = [...response.accepted, ...response.duplicate];
       await removeFromQueue(resolved);
       progressed = progressed || resolved.length > 0;
@@ -407,6 +415,14 @@ export async function uploadPending(): Promise<boolean> {
 }
 
 // --- Download -------------------------------------------------------------
+
+/** The device was disconnected or replaced while a request was pending.
+ * Whatever the old connection returned is dropped. */
+class DeviceChangedError extends Error {}
+
+async function assertStillConnected(device: DeviceRecord): Promise<void> {
+  if ((await getDevice())?.deviceId !== device.deviceId) throw new DeviceChangedError("the device was disconnected");
+}
 
 const MAX_DOWNLOAD_PAGES_PER_CYCLE = 50;
 
@@ -516,6 +532,7 @@ export async function downloadAndApply(): Promise<boolean> {
         if (snapshotTaken) throw err;
         snapshotTaken = true;
         const snapshot = await fetchSnapshot();
+        await assertStillConnected(device);
         await applySnapshot(snapshot, device);
         cycleMovedOps += snapshot.objects.length + snapshot.tombstones.length;
         for (const obj of snapshot.objects) {
@@ -527,6 +544,8 @@ export async function downloadAndApply(): Promise<boolean> {
       }
       throw err;
     }
+
+    await assertStillConnected(device);
 
     cycleMovedOps += response.operations.length;
     for (const op of response.operations) {
@@ -594,6 +613,7 @@ export async function downloadAndApply(): Promise<boolean> {
       if (++sinceYield >= CRYPTO_YIELD_CHUNK) {
         sinceYield = 0;
         await yieldToEventLoop();
+        await assertStillConnected(device);
       }
       if (!decrypted) {
         await markApplied(op.operationId);
@@ -619,10 +639,7 @@ export async function downloadAndApply(): Promise<boolean> {
       // Not `{ ...state }`: applying a page can take a while, and operations
       // captured meanwhile have advanced the device sequence since `state`
       // was read. Only the cursor is ours to write.
-      await updateSyncState({
-        cursor: response.nextCursor,
-        lastSyncAt: new Date().toISOString(),
-      });
+      await updateSyncState({ cursor: response.nextCursor, lastSyncAt: new Date().toISOString() }, device.deviceId);
     }
 
     if (!response.hasMore) return false;
@@ -735,6 +752,7 @@ export async function applySnapshot(snapshot: SnapshotResponse, device: DeviceRe
     const objectsChunk = snapshot.objects.slice(start, start + SNAPSHOT_DISPATCH_CHUNK);
     const decryptedByType = new Map<ObjectType, DecryptedItem[]>();
 
+    await assertStillConnected(device);
     for (const obj of objectsChunk) {
       const op = syntheticSnapshotOp(snapshot, lamportTimestamp, obj);
       const decrypted = await decryptWithResolver(op, resolveSdek);
@@ -773,11 +791,14 @@ export async function applySnapshot(snapshot: SnapshotResponse, device: DeviceRe
     for (let i = 0; i < batch.length; i++) await maybeYield();
   }
 
-  await updateSyncState({
-    cursor: snapshot.snapshotCursor,
-    cursorGeneration: snapshot.cursorGeneration,
-    lastSyncAt: new Date().toISOString(),
-  });
+  await updateSyncState(
+    {
+      cursor: snapshot.snapshotCursor,
+      cursorGeneration: snapshot.cursorGeneration,
+      lastSyncAt: new Date().toISOString(),
+    },
+    device.deviceId,
+  );
 }
 
 // --- Rate-limit cooldown --------------------------------------------------
@@ -945,6 +966,11 @@ export async function runSyncCycle(): Promise<void> {
           }
         }
       } catch (err) {
+        if (err instanceof DeviceChangedError) {
+          emitStatus("idle");
+          rerunRequested = false;
+          break;
+        }
         if (err instanceof ReauthRequiredError) {
           // Not a fault: the server no longer accepts this device (revoked,
           // account deleted, session expired). The popup says so and offers

@@ -91,7 +91,6 @@ vi.mock("../rulesets", () => ({
 vi.mock("../tabs", () => ({
   captureOpenTabs: vi.fn(),
   flushPendingTitleDebounces: vi.fn(),
-  readCaptureToggles: vi.fn(async () => ({ bookmarksOn: true, tabsOn: true, groupsOn: true })),
   registerCapture: vi.fn(),
   restoreTab: vi.fn(),
   restoreTabs: vi.fn(),

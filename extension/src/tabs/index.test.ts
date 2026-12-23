@@ -40,6 +40,8 @@ vi.mock("../storage/db", () => ({
   getDevice: vi.fn(async () => ({ deviceId: "device-1" })),
   getFieldState: (objectId: string, field: string) => getFieldStateMock(objectId, field),
   getMappingsByLocalIds: vi.fn(async () => new Map()),
+  getSyncState: vi.fn(async () => ({})),
+  updateSyncState: vi.fn(async () => {}),
   putRemoteObject: (...args: unknown[]) => putRemoteObjectMock(...args),
 }));
 
@@ -89,7 +91,7 @@ vi.mock("../sync/engine", () => ({
 }));
 
 vi.mock("../api/client", () => ({
-  fetchSettings: vi.fn(async () => ({ tabRestorePolicy: "disabled" })),
+  fetchSettings: vi.fn(async () => ({ tabRestorePolicy: "disabled", syncTabs: true, syncTabGroups: true })),
 }));
 
 const {
@@ -103,8 +105,10 @@ const {
   handleTabRemoved,
   flushTabEvents,
   registerCapture,
+  captureOpenTabs,
   resetCaptureStateForTesting,
 } = await import("./index");
+const { flushAllMicroBatchQueuesAndWait } = await import("../sync/micro-batch");
 
 describe("EXT-05: Redundant Tab Update Op Churn During Progressive Navigation", () => {
   beforeEach(() => {
@@ -980,5 +984,31 @@ describe("EXT-05: Redundant Tab Update Op Churn During Progressive Navigation", 
         setTabsCaptureEnabled(true);
       }
     });
+  });
+});
+
+describe("private windows", () => {
+  it("captures an open tab but never one from a private window", async () => {
+    vi.useRealTimers();
+    clearAllTitleDebounce();
+    await flushAllMicroBatchQueuesAndWait();
+    vi.clearAllMocks();
+    getFieldStateMock.mockResolvedValue(undefined);
+    const tab = (id: number, url: string, incognito: boolean) =>
+      ({ id, windowId: 1, index: id, url, title: url, active: false, pinned: false, incognito }) as chrome.tabs.Tab;
+    vi.mocked(chrome.tabs.query as () => Promise<chrome.tabs.Tab[]>).mockResolvedValueOnce([
+      tab(1, "https://open.test/", false),
+      tab(2, "https://private.test/", true),
+    ]);
+
+    captureOpenTabs();
+    await vi.waitFor(async () => {
+      await flushAllMicroBatchQueuesAndWait();
+      expect(createLocalOperationsBatchMock).toHaveBeenCalled();
+    });
+
+    const sent = JSON.stringify(createLocalOperationsBatchMock.mock.calls);
+    expect(sent).toContain("https://open.test/");
+    expect(sent).not.toContain("https://private.test/");
   });
 });

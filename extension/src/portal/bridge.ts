@@ -7,7 +7,7 @@
 import { chainExcluded, createChainReader, localRules, type LocalRules } from "../bookmarks";
 import { getEffectiveRules, isUrlBlocked, type EffectiveRules } from "../rulesets";
 import { getActiveRemoteObjectsByType, getDevice, type DeviceRecord } from "../storage/db";
-import { readCaptureToggles } from "../tabs";
+import { readCaptureSettings } from "../api/capture";
 import { isSyncableUrl } from "../util/url-scheme";
 
 export const PORTAL_ORIGIN = "https://account.xenonbrowser.com";
@@ -720,12 +720,12 @@ function flattenBookmarkTree(
 }
 
 async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
-  const [device, toggles, rules] = await Promise.all([getDevice(), readCaptureToggles(false), getEffectiveRules()]);
+  const [device, toggles, rules] = await Promise.all([getDevice(), readCaptureSettings(), getEffectiveRules()]);
   const selfDeviceId = device?.deviceId ?? "local";
 
   let bookmarks: BridgeBookmark[] = [];
   let folders: BridgeFolder[] = [];
-  if (toggles.bookmarksOn) {
+  if (toggles.bookmarks) {
     const [tree, lr] = await Promise.all([chrome.bookmarks.getTree(), localRules(rules)]);
     ({ bookmarks, folders } = flattenBookmarkTree(tree, rules, lr));
   }
@@ -734,12 +734,12 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
   const windows: BridgeWindow[] = [];
   const tabGroups: BridgeTabGroup[] = [];
 
-  if (toggles.tabsOn) {
+  if (toggles.tabs) {
     const [localTabs, remoteTabs, remoteWindows, remoteGroups] = await Promise.all([
       chrome.tabs.query({}),
       getActiveRemoteObjectsByType("tab"),
       getActiveRemoteObjectsByType("window"),
-      toggles.groupsOn ? getActiveRemoteObjectsByType("tabGroup") : Promise.resolve([]),
+      toggles.tabGroups ? getActiveRemoteObjectsByType("tabGroup") : Promise.resolve([]),
     ]);
 
     const seenWindows = new Set<string>();
@@ -763,9 +763,13 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
       });
     }
 
+    const privateWindows = new Set<string>();
     for (const row of remoteWindows) {
       const p = (row.payload ?? {}) as Record<string, unknown>;
-      if (p.incognito === true) continue;
+      if (p.incognito === true) {
+        privateWindows.add(row.objectId);
+        continue;
+      }
       windows.push({
         id: row.objectId,
         deviceId: row.originDeviceId,
@@ -774,7 +778,7 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
       });
     }
 
-    if (toggles.groupsOn) {
+    if (toggles.tabGroups) {
       for (const row of remoteGroups) {
         const p = (row.payload ?? {}) as Record<string, unknown>;
         tabGroups.push({
@@ -790,11 +794,13 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
     for (const row of remoteTabs) {
       const p = (row.payload ?? {}) as Record<string, unknown>;
       if (typeof p.url !== "string" || !isSyncableUrl(p.url) || isUrlBlocked(p.url, rules)) continue;
+      const windowId = typeof p.windowObjectId === "string" ? p.windowObjectId : "default";
+      if (privateWindows.has(windowId)) continue;
       tabs.push({
         id: row.objectId,
         deviceId: row.originDeviceId,
-        windowId: typeof p.windowId === "string" ? p.windowId : "default",
-        groupId: toggles.groupsOn && typeof p.groupId === "string" ? p.groupId : null,
+        windowId,
+        groupId: toggles.tabGroups && typeof p.groupObjectId === "string" ? p.groupObjectId : null,
         url: p.url,
         title: typeof p.title === "string" ? p.title : "",
         pinned: p.pinned === true,
@@ -825,8 +831,8 @@ async function inspectBrowserFolderDelete(folderId: string): Promise<FolderDelet
 async function applyBrowserMutation(mutation: PortalMutation): Promise<"ok" | "invalid" | "unsupported"> {
   if (mutation.op === "device.rename") return "unsupported";
 
-  const [toggles, rules] = await Promise.all([readCaptureToggles(false), getEffectiveRules()]);
-  if (!toggles.bookmarksOn) return "unsupported";
+  const [toggles, rules] = await Promise.all([readCaptureSettings(), getEffectiveRules()]);
+  if (!toggles.bookmarks) return "unsupported";
   if ((mutation.op === "bookmark.create" || mutation.op === "bookmark.update") && isUrlBlocked(mutation.url, rules)) {
     return "invalid";
   }

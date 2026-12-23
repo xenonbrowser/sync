@@ -110,6 +110,7 @@ setCpuPaceTargetForTesting(1);
 
 const { registerCapture, setHistoryCaptureEnabled } = await import("./index");
 const { resetReplayStateForTesting } = await import("./replay");
+const { flushAllMicroBatchQueuesAndWait } = await import("../sync/micro-batch");
 
 beforeEach(() => {
   vi.useRealTimers();
@@ -124,7 +125,7 @@ beforeEach(() => {
   addUrlMock.mockImplementation(async () => {});
   getVisitsMock.mockReset();
   getVisitsMock.mockImplementation(async () => []);
-  syncHistory = undefined;
+  syncHistory = true;
   resetReplayStateForTesting();
   registerCapture();
 });
@@ -159,6 +160,16 @@ describe("live visit capture (Change 3: visitHours)", () => {
     } finally {
       setHistoryCaptureEnabled(true);
     }
+  });
+});
+
+describe("live visit capture while the settings are unknown", () => {
+  it("captures no visit when the server's answer leaves the history setting out", async () => {
+    syncHistory = undefined;
+    visitedListener?.({ url: "https://missing-setting.test/page", lastVisitTime: Date.now() });
+    await flushAllMicroBatchQueuesAndWait();
+
+    expect(createLocalOperationsBatchMock).not.toHaveBeenCalled();
   });
 });
 

@@ -37,7 +37,8 @@ import { createMicroBatchQueue } from "../sync/micro-batch";
 import { isSyncableUrl } from "../util/url-scheme";
 import { createSuppressionGuard } from "../sync/suppress";
 import { tabGroupUpdateProps, tabsGroupOptions } from "./groupSync";
-import { fetchSettings, fetchTabRestorePolicy } from "../api/client";
+import { readCaptureSettings } from "../api/capture";
+import { fetchTabRestorePolicy } from "../api/client";
 import { createKeyedLock } from "../util/keyed-lock";
 import type {
   ObjectType,
@@ -186,8 +187,8 @@ async function prefetchTabFlushCaches(events: QueuedTabEvent[]): Promise<TabFlus
 }
 
 // Synchronous listener kill-switches for the independent "Tabs" and "Tab
-// groups" settings; the flush-time settings check is the backstop. Both
-// fail open.
+// groups" settings, set once those are known. The flush drops whatever is not
+// confirmed on.
 let tabsCaptureEnabled = true;
 let tabGroupsCaptureEnabled = true;
 
@@ -197,21 +198,6 @@ export function setTabsCaptureEnabled(enabled: boolean): void {
 
 export function setTabGroupsCaptureEnabled(enabled: boolean): void {
   tabGroupsCaptureEnabled = enabled;
-}
-
-export async function readCaptureToggles(
-  fallback = true,
-): Promise<{ bookmarksOn: boolean; tabsOn: boolean; groupsOn: boolean }> {
-  try {
-    const settings = await fetchSettings();
-    return {
-      bookmarksOn: settings.syncBookmarks !== false,
-      tabsOn: settings.syncTabs !== false,
-      groupsOn: settings.syncTabGroups !== false,
-    };
-  } catch {
-    return { bookmarksOn: fallback, tabsOn: fallback, groupsOn: fallback };
-  }
 }
 
 async function restorePolicy(): Promise<RestorePolicy> {
@@ -693,12 +679,12 @@ export async function flushTabEvents(events: QueuedTabEvent[]): Promise<void> {
   }
   // Backstop for the listener flags: with Tabs off the whole batch (and any
   // pending titles) is dropped; with only Tab groups off, group events are.
-  const { tabsOn, groupsOn } = await readCaptureToggles();
-  if (!tabsOn) {
+  const capture = await readCaptureSettings();
+  if (!capture.tabs) {
     clearAllTitleDebounce();
     return;
   }
-  if (!groupsOn) {
+  if (!capture.tabGroups) {
     events = events.filter((e) => e.kind !== "groupUpdated" && e.kind !== "groupRemoved");
     if (events.length === 0) return;
   }
@@ -758,7 +744,14 @@ export async function flushTabEvents(events: QueuedTabEvent[]): Promise<void> {
   if (hasMeaningfulOp) scheduleLocalSync();
 }
 
-export const enqueueTabEvent = createMicroBatchQueue<QueuedTabEvent>(flushTabEvents);
+const queueTabEvent = createMicroBatchQueue<QueuedTabEvent>(flushTabEvents);
+
+/** Private windows never enter the queue. The manifests already keep the
+ * extension out of them (`incognito: "not_allowed"`). */
+export function enqueueTabEvent(event: QueuedTabEvent): void {
+  if (("tab" in event && event.tab.incognito) || ("win" in event && event.win.incognito)) return;
+  queueTabEvent(event);
+}
 
 export function handleTabUpdated(
   tabId: number,
@@ -774,7 +767,7 @@ export function handleTabUpdated(
   ) {
     return;
   }
-  if (!tabsCaptureEnabled) return;
+  if (!tabsCaptureEnabled || tab.incognito) return;
   if (guard.isSuppressed()) return;
 
   const isPureTitle =

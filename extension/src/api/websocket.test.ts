@@ -88,6 +88,25 @@ describe("push messages", () => {
   }, 30000);
 });
 
+describe("a dropped socket", () => {
+  it("routes nothing after disconnect, even while another account is connected", async () => {
+    const changes = vi.fn();
+    onChangesAvailable(changes);
+    await disconnect();
+    await ensureConnected();
+    const first = FakeSocket.last!;
+    await disconnect();
+    await ensureConnected();
+
+    for (const listener of first.listeners.get("message") ?? []) {
+      (listener as (event: { data: string }) => void)({ data: JSON.stringify({ type: "changes_available" }) });
+    }
+
+    expect(FakeSocket.last).not.toBe(first);
+    expect(changes).not.toHaveBeenCalled();
+  });
+});
+
 describe("tab_send frames", () => {
   beforeEach(async () => {
     await disconnect();

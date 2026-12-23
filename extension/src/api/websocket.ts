@@ -51,7 +51,8 @@ let changesHandler: ChangesAvailableHandler | undefined;
 let authRequestHandler: AuthRequestHandler | undefined;
 let tabSendHandler: TabSendHandler | undefined;
 let rulesetChangedHandler: RulesetChangedHandler | undefined;
-let disconnectRequested = false;
+// Raised by `disconnect`, so an attempt begun before it never opens a socket.
+let epoch = 0;
 
 const RECONNECT_DELAY_STORAGE_KEY = "reconnectDelayMs";
 const RECONNECT_BLOCKED_UNTIL_STORAGE_KEY = "reconnectBlockedUntil";
@@ -147,27 +148,26 @@ export async function ensureConnected(): Promise<void> {
  * this can't double-schedule. */
 function startConnect(): Promise<void> {
   if (!connectPromise) {
-    connectPromise = connect()
+    const attempt = connect(epoch)
       .catch((e) => {
         console.warn("Xenon Sync: WebSocket reconnect failed", e);
         scheduleReconnect();
       })
       .finally(() => {
-        connectPromise = undefined;
+        if (connectPromise === attempt) connectPromise = undefined;
       });
+    connectPromise = attempt;
   }
   return connectPromise;
 }
 
-async function connect(): Promise<void> {
+async function connect(startedIn: number): Promise<void> {
   // Must finish before anything can reach scheduleReconnect, so the backoff
   // reflects what was persisted before a restart.
   await ensureReconnectDelayHydrated();
 
   const device = await getDevice();
-  if (!device) return;
-
-  disconnectRequested = false;
+  if (!device || epoch !== startedIn) return;
 
   // Shares client.ts's single-flight refresh, so a WS-triggered and an
   // HTTP-triggered refresh never rotate the token twice.
@@ -177,10 +177,12 @@ async function connect(): Promise<void> {
     try {
       accessToken = await refreshAccessToken(device.serverUrl);
     } catch (e) {
+      if (epoch !== startedIn) return;
       console.warn("Xenon Sync: failed to refresh access token before WebSocket connect", e);
       scheduleReconnect();
       return;
     }
+    if (epoch !== startedIn) return;
   }
 
   let ws: WebSocket;
@@ -206,6 +208,8 @@ async function connect(): Promise<void> {
   });
 
   ws.addEventListener("message", (event) => {
+    // A frame of a dropped socket belongs to the account it was opened for.
+    if (socket !== ws) return;
     let msg: unknown;
     try {
       msg = JSON.parse(event.data as string);
@@ -256,8 +260,8 @@ async function connect(): Promise<void> {
   });
 
   ws.addEventListener("close", () => {
-    if (socket === ws) socket = undefined;
-    if (disconnectRequested) return;
+    if (socket !== ws) return;
+    socket = undefined;
     if (!receivedConnected && !wasRateLimited) {
       void setReconnectDelayMs(Math.max(reconnectDelayMs, MIN_UNAUTHENTICATED_CLOSE_BACKOFF_MS));
     }
@@ -304,7 +308,10 @@ export function isConnected(): boolean {
 /** Called on device disconnect. Awaits the backoff reset so a reconnect to
  * a different account can't inherit this account's cooldown. */
 export async function disconnect(): Promise<void> {
-  disconnectRequested = true;
+  epoch++;
+  const dropped = socket;
+  socket = undefined;
+  dropped?.close();
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
@@ -312,6 +319,4 @@ export async function disconnect(): Promise<void> {
   connectPromise = undefined;
   await setReconnectDelayMs(INITIAL_RECONNECT_DELAY_MS);
   await setReconnectBlockedUntil(0);
-  socket?.close();
-  socket = undefined;
 }
