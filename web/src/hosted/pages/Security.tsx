@@ -9,7 +9,7 @@ import { errorText } from "@/i18n/errors";
 import { formatDate, formatDateTime, formatNumber } from "@/i18n/format";
 import { OAUTH_PROVIDERS, type Inventory, type OAuthProvider } from "../api";
 import { ProviderIcon } from "../ProviderIcon";
-import { useHostedSession } from "../session";
+import { useHostedSession, useSignInMethods } from "../session";
 import { EmailCodeForm, EraseRow, HandoffButton, InventoryView, Row, Rows, Section } from "../ui";
 
 type Pending =
@@ -106,10 +106,14 @@ function ConnectedAccounts({
   const { t } = useTranslation();
   const { linkProvider } = useHostedSession();
   const [busyProvider, setBusyProvider] = useState<OAuthProvider | null>(null);
+  const configured = useSignInMethods().providers;
+  // A linked provider the service no longer offers stays listed, so it can be disconnected.
+  const providers = OAUTH_PROVIDERS.filter((p) => configured.includes(p) || inventory.providers.includes(p));
+  if (providers.length === 0) return null;
   return (
     <Section title={t("hosted.security.social")}>
       <Rows label={t("hosted.security.social")}>
-        {OAUTH_PROVIDERS.map((provider) => {
+        {providers.map((provider) => {
           const linked = inventory.providers.includes(provider);
           const name = t(`hosted.providers.${provider}`);
           return (
@@ -167,6 +171,8 @@ function Email({ inventory, onRemove }: { inventory: Inventory; onRemove: (targe
   const { t } = useTranslation();
   const { requestAttachCode, attachEmail } = useHostedSession();
   const [editing, setEditing] = useState(false);
+  const available = useSignInMethods().email;
+  if (!available && !inventory.email) return null;
   return (
     <Section title={t("hosted.security.email")}>
       <Rows label={t("hosted.security.email")}>
@@ -180,15 +186,17 @@ function Email({ inventory, onRemove }: { inventory: Inventory; onRemove: (targe
           }
           actions={
             <>
-              <IconActionButton
-                label={t(inventory.email ? "hosted.security.changeEmail" : "hosted.security.addEmail")}
-                size="icon-sm"
-                tooltipAlign="end"
-                aria-expanded={editing}
-                onClick={() => setEditing((open) => !open)}
-              >
-                <Mail aria-hidden="true" />
-              </IconActionButton>
+              {available && (
+                <IconActionButton
+                  label={t(inventory.email ? "hosted.security.changeEmail" : "hosted.security.addEmail")}
+                  size="icon-sm"
+                  tooltipAlign="end"
+                  aria-expanded={editing}
+                  onClick={() => setEditing((open) => !open)}
+                >
+                  <Mail aria-hidden="true" />
+                </IconActionButton>
+              )}
               {inventory.email && (
                 <IconActionButton
                   label={t("hosted.security.removeEmail")}

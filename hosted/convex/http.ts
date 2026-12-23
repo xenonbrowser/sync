@@ -10,7 +10,8 @@ import {
 } from "@simplewebauthn/server/helpers";
 import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
-import { emailRoute } from "./email";
+import { configuredProviders } from "./auth";
+import { emailRoute, emailTransport } from "./email";
 import { requestNames, tallyFrom } from "./metrics";
 import { challengeMs, isOAuthProvider, relyingParty, routes, vaultPaths } from "./policy";
 import { vaultRoute } from "./vault";
@@ -318,27 +319,33 @@ async function route(ctx: ActionCtx, request: Request, path: string, rp: Relying
   return result ? Response.json(result) : denied();
 }
 
-for (const path of routes) {
-  for (const method of ["POST", "OPTIONS"] as const) {
-    http.route({
-      path: base + path,
-      method,
-      handler: httpAction(async (ctx, request) => {
-        const rp = relyingParty();
-        const incoming = request.headers.get("Origin");
-        if (!rp || (incoming !== null && incoming !== rp.origin)) return denied();
-        // Never expose parser or WebAuthn exceptions containing request data.
-        const response =
-          method === "OPTIONS"
-            ? new Response(null, { status: 204 })
-            : await handle(ctx, request, path, rp).catch(denied);
-        response.headers.set("Access-Control-Allow-Origin", rp.origin);
-        response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type");
-        response.headers.set("Access-Control-Allow-Methods", "POST");
-        response.headers.set("Cache-Control", "no-store");
-        return response;
-      }),
-    });
-  }
+function serve(
+  path: string,
+  method: "GET" | "POST" | "OPTIONS",
+  respond: (ctx: ActionCtx, request: Request, rp: RelyingParty) => Response | Promise<Response>,
+) {
+  http.route({
+    path: base + path,
+    method,
+    handler: httpAction(async (ctx, request) => {
+      const rp = relyingParty();
+      const incoming = request.headers.get("Origin");
+      if (!rp || (incoming !== null && incoming !== rp.origin)) return denied();
+      const response = await respond(ctx, request, rp);
+      response.headers.set("Access-Control-Allow-Origin", rp.origin);
+      response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type");
+      response.headers.set("Access-Control-Allow-Methods", "POST");
+      response.headers.set("Cache-Control", "no-store");
+      return response;
+    }),
+  });
 }
+
+for (const path of routes) {
+  // Never expose parser or WebAuthn exceptions containing request data.
+  serve(path, "POST", (ctx, request, rp) => handle(ctx, request, path, rp).catch(denied));
+  serve(path, "OPTIONS", () => new Response(null, { status: 204 }));
+}
+// Reads the environment only: no caller data, row or count, so it is outside admission.
+serve("methods", "GET", () => Response.json({ email: !!emailTransport(), providers: configuredProviders() }));
 export default http;

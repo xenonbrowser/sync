@@ -62,6 +62,7 @@ class FakeCredential {
 beforeEach(() => {
   calls = [];
   routes = {
+    methods: () => ({ body: { email: true, providers: ["apple", "google", "github"] } }),
     begin: () => ({ body: { challenge: "options" } }),
     finish: () => ({ body: session() }),
     "email/begin": () => ({ body: { challenge: "challenge", expiresAt: Date.now() + 600_000 } }),
@@ -73,7 +74,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit) => {
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
       const path = url.startsWith(BASE) ? url.slice(BASE.length) : url;
       calls.push({ url, path, body, authorization: new Headers(init.headers).get("Authorization") });
       const reply = routes[path]?.(body) ?? { status: 404 };
@@ -181,6 +182,38 @@ describe("Xenon Account portal", () => {
     expect(await screen.findByText("2 of 10")).toBeInTheDocument();
     expect(screen.getByText("Unknown here")).toBeInTheDocument();
     expect(callsTo("email/finish")[0].body).toEqual({ challenge: "challenge", code: "123456" });
+  });
+
+  it("offers only the sign-in methods the service has configured", async () => {
+    routes.methods = () => ({ body: { email: false, providers: ["google"] } });
+    routes.inventory = () => ({ body: inventory({ providers: ["github"] }) });
+    const user = userEvent.setup();
+    renderPortal();
+
+    expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Continue with (Apple|GitHub)/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign in with an email code" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Create an account" }));
+    expect(screen.getByRole("button", { name: "Create an account without email" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create an account with email" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await signInWithPasskey(user);
+    await openPage(user, "Security");
+    expect(await screen.findByRole("button", { name: "Connect Google" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect Apple" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add an email address" })).not.toBeInTheDocument();
+    // A linked provider the service no longer offers can still be removed.
+    expect(screen.getByRole("button", { name: "Disconnect GitHub" })).toBeInTheDocument();
+  });
+
+  it("offers every method when the service can't say which are configured", async () => {
+    routes.methods = () => ({ status: 503 });
+    renderPortal();
+
+    for (const name of ["Continue with Apple", "Continue with Google", "Continue with GitHub"])
+      expect(await screen.findByRole("button", { name })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in with an email code" })).toBeInTheDocument();
   });
 
   it("warns that only the recovery kit is left when no device holds the keys", async () => {

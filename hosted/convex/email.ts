@@ -43,6 +43,12 @@ function sender() {
   return apiKey && from ? { apiKey, from } : null;
 }
 
+export function emailTransport() {
+  const keys = lookupKeys();
+  const mail = sender();
+  return keys && mail ? { keys, mail } : null;
+}
+
 // Conservative normalization: NFC, surrounding whitespace and case. Dots,
 // plus tags and provider aliases stay significant.
 function normalize(input: unknown) {
@@ -142,9 +148,9 @@ async function link(db: DatabaseWriter, accountId: string, candidates: Lookup[])
 // configured key can no longer be matched and are purged. With email
 // unavailable, nothing is retired.
 export async function retireFingerprints(db: DatabaseWriter) {
-  const keys = lookupKeys();
-  if (!keys || !sender()) return;
-  const oldest = keys.at(-1)!.keyVersion;
+  const transport = emailTransport();
+  if (!transport) return;
+  const oldest = transport.keys.at(-1)!.keyVersion;
   const rows = await db
     .query("emails")
     .withIndex("by_version", (q) => q.lt("keyVersion", oldest))
@@ -267,9 +273,9 @@ const status = (error: string, code: number) => Response.json({ error }, { statu
 
 // Returns null for a malformed request; the router answers it with 401.
 export async function emailRoute(ctx: ActionCtx, path: string, body: Record<string, unknown>, sessionId?: string) {
-  const keys = lookupKeys();
-  const mail = sender();
-  if (!keys || !mail) return status("unavailable", 503);
+  const transport = emailTransport();
+  if (!transport) return status("unavailable", 503);
+  const { keys, mail } = transport;
   const { accountId, email, challenge, code: entered, ...rest } = body;
   if (Object.keys(rest).length) return null;
   let scopedSession: string | undefined;

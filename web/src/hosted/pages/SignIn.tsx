@@ -5,9 +5,8 @@ import Layout from "@/components/Layout";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/i18n/errors";
-import { OAUTH_PROVIDERS, type OAuthProvider } from "../api";
 import { ProviderIcon } from "../ProviderIcon";
-import { useHostedSession } from "../session";
+import { useHostedSession, useSignInMethods } from "../session";
 import { EmailCodeForm } from "../ui";
 
 function Divider({ label }: { label: string }) {
@@ -35,6 +34,7 @@ export default function SignIn() {
     requestEmailCode,
     signInWithEmailCode,
   } = useHostedSession();
+  const methods = useSignInMethods();
   const [mode, setMode] = useState<"signIn" | "register">("signIn");
   const [emailSignIn, setEmailSignIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +64,7 @@ export default function SignIn() {
   }
 
   function socialButtons() {
-    return OAUTH_PROVIDERS.map((provider: OAuthProvider) => (
+    return methods.providers.map((provider) => (
       <Button
         key={provider}
         variant="secondary"
@@ -131,37 +131,41 @@ export default function SignIn() {
               <KeyRound className="h-4 w-4" aria-hidden="true" />
               <span>{t("hosted.signIn.signInWithPasskey")}</span>
             </Button>
-            <Divider label={t("hosted.signIn.or")} />
+            {(methods.email || methods.providers.length > 0) && <Divider label={t("hosted.signIn.or")} />}
             {socialButtons()}
-            <Button
-              variant="secondary"
-              disabled={disabled}
-              className="w-full"
-              onClick={() => {
-                setError(null);
-                clearOAuthError();
-                setEmailSignIn(true);
-              }}
-            >
-              <Mail className="h-4 w-4" aria-hidden="true" />
-              <span>{t("hosted.signIn.signInWithEmail")}</span>
-            </Button>
+            {methods.email && (
+              <Button
+                variant="secondary"
+                disabled={disabled}
+                className="w-full"
+                onClick={() => {
+                  setError(null);
+                  clearOAuthError();
+                  setEmailSignIn(true);
+                }}
+              >
+                <Mail className="h-4 w-4" aria-hidden="true" />
+                <span>{t("hosted.signIn.signInWithEmail")}</span>
+              </Button>
+            )}
           </div>
         )
       ) : (
         <div className="flex flex-col gap-2.5">
           {socialButtons()}
-          <Divider label={t("hosted.signIn.or")} />
-          <Button
-            variant="secondary"
-            disabled={disabled}
-            aria-busy={disabled || undefined}
-            className="w-full"
-            onClick={() => void run(() => register(true))}
-          >
-            <Mail className="h-4 w-4" aria-hidden="true" />
-            <span>{t("hosted.signIn.createWithEmail")}</span>
-          </Button>
+          {methods.providers.length > 0 && <Divider label={t("hosted.signIn.or")} />}
+          {methods.email && (
+            <Button
+              variant="secondary"
+              disabled={disabled}
+              aria-busy={disabled || undefined}
+              className="w-full"
+              onClick={() => void run(() => register(true))}
+            >
+              <Mail className="h-4 w-4" aria-hidden="true" />
+              <span>{t("hosted.signIn.createWithEmail")}</span>
+            </Button>
+          )}
           <Button
             variant="secondary"
             disabled={disabled}

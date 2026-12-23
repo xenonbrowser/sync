@@ -458,7 +458,8 @@ async function attachHostedApi(context, serverPort, state, blockedRequests) {
         expiresAt: Date.now() + 900_000,
         scope: "manage",
       };
-      if (path === "email/begin") await reply(200, { challenge: "synthetic", expiresAt: Date.now() + 600_000 });
+      if (path === "methods") await reply(200, { email: true, providers: ["apple", "google", "github"] });
+      else if (path === "email/begin") await reply(200, { challenge: "synthetic", expiresAt: Date.now() + 600_000 });
       else if (path === "email/finish") await reply(200, session);
       else if (path === "inventory")
         await (state === "unavailable" ? reply(503, { error: "unavailable" }) : reply(200, hostedInventory(state)));

@@ -148,10 +148,20 @@ low-volume suppression, the schema check and retention
 ([aggregate reporting](analytics.md)).
 
 For an additional bundle check in a fresh local checkout with no deployment
-configured, run `CONVEX_AGENT_MODE=anonymous pnpm exec convex dev --once`
-from `hosted/`. This downloads the local backend and regenerates the
-committed bindings under `convex/_generated/`. Do not use a linked cloud
-project or production data for validation.
+configured, run these from `hosted/`:
+
+```sh
+export CONVEX_AGENT_MODE=anonymous
+pnpm exec convex dev --once   # creates the local deployment, then stops at the unset AUTH_* variables
+printf 'AUTH_%s=\n' APPLE_CLIENT_ID APPLE_TEAM_ID APPLE_KEY_ID APPLE_PRIVATE_KEY \
+  GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET |
+  pnpm exec convex env set
+pnpm exec convex dev --once
+```
+
+This downloads the local backend and regenerates the committed bindings under
+`convex/_generated/`. An empty value leaves that provider off. Do not use a
+linked cloud project or production data for validation.
 
 ## Extension (`extension/`) and dashboard (`web/`)
 

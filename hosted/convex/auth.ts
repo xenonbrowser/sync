@@ -117,6 +117,10 @@ const providerConfig = {
   },
 } as const;
 
+const configured = (provider: OAuthProvider) =>
+  providerConfig[provider].requiredEnv.every((key) => process.env[key]?.trim());
+export const configuredProviders = () => oauthProviders.filter(configured);
+
 // Shared user-creation callback for all @convex-dev/auth sign-in methods.
 // Enforces XENON_REGISTRATION, MAX_ACCOUNTS, and SIGNUP_ALLOWANCE atomically.
 export const createAuthAccount = internalMutation({
@@ -481,7 +485,7 @@ export const beginOauth = internalMutation({
     const cfg = providerConfig[provider];
     // Fail before calling the component so disabled providers never insert
     // permanent authorizationRequests rows.
-    if (cfg.requiredEnv.some((key) => !process.env[key]?.trim())) return "unavailable" as const;
+    if (!configured(provider)) return "unavailable" as const;
 
     const state = random();
     const codeVerifier = random();
