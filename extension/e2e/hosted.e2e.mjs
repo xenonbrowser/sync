@@ -9,6 +9,7 @@
 import { chromium } from "playwright-core";
 import { execFileSync } from "child_process";
 import { createHash, X509Certificate } from "crypto";
+import { EventEmitter, once } from "events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import http from "http";
 import https from "https";
@@ -31,6 +32,9 @@ const PORTAL = "https://account.xenonbrowser.com";
 // The two origins `pnpm run test:e2e:hosted` builds the extension and portal for.
 const ACCOUNTS_HOST = "accounts.example.test";
 const DEPLOYMENT_HOST = "deployment.example.test";
+/** A site the user has open. */
+const NEWS_HOST = "news.example.test";
+const HOSTS = [new URL(PORTAL).host, ACCOUNTS_HOST, DEPLOYMENT_HOST, NEWS_HOST];
 
 if (!BROWSER) {
   console.error("Set XENON_SYNC_E2E_BROWSER to a Chromium-based browser, e.g. /usr/bin/chromium.");
@@ -60,6 +64,8 @@ const record = (req, body) =>
     body,
     extension: (req.headers.origin ?? "").startsWith("chrome-extension:"),
   });
+/** Emits the path of each function the backend has answered. */
+const answered = new EventEmitter();
 /** What the extension asked for since `from`. */
 const fromExtension = (from = 0) =>
   requests
@@ -86,6 +92,7 @@ const upstream = (host) => ({ [ACCOUNTS_HOST]: CONVEX_SITE, [DEPLOYMENT_HOST]: C
 async function serve(req, res) {
   const host = req.headers.host.split(":")[0];
   if (host === new URL(PORTAL).host) return servePortal(req, res);
+  if (host === NEWS_HOST) return res.setHeader("Content-Type", "text/html").end("<title>Harbour news</title>");
   const to = upstream(host);
   if (!to) return res.writeHead(404).end();
   const chunks = [];
@@ -96,7 +103,7 @@ async function serve(req, res) {
     { host: to.hostname, port: to.port, path: req.url, method: req.method, headers: req.headers },
     (reply) => {
       res.writeHead(reply.statusCode, reply.headers);
-      reply.pipe(res);
+      reply.pipe(res).on("finish", () => answered.emit(JSON.parse(body.toString() || "{}").path ?? "other"));
     },
   );
   forward.on("error", () => res.writeHead(502).end());
@@ -125,7 +132,7 @@ execFileSync(
   "openssl",
   ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=xenon-e2e"].concat(
     ["-keyout", join(WORK, "key.pem"), "-out", join(WORK, "cert.pem")],
-    ["-addext", `subjectAltName=DNS:${new URL(PORTAL).host},DNS:${ACCOUNTS_HOST},DNS:${DEPLOYMENT_HOST}`],
+    ["-addext", `subjectAltName=${HOSTS.map((host) => `DNS:${host}`).join(",")}`],
   ),
   { stdio: "ignore" },
 );
@@ -159,7 +166,7 @@ async function launch() {
       `--load-extension=${DIST}`,
       "--no-first-run",
       "--no-default-browser-check",
-      `--host-resolver-rules=${[new URL(PORTAL).host, ACCOUNTS_HOST, DEPLOYMENT_HOST].map((host) => `MAP ${host} ${address}`).join(",")},MAP * ~NOTFOUND`,
+      `--host-resolver-rules=${HOSTS.map((host) => `MAP ${host} ${address}`).join(",")},MAP * ~NOTFOUND`,
       `--ignore-certificate-errors-spki-list=${spki}`,
     ],
   });
@@ -241,6 +248,7 @@ async function settings(dev) {
   dev.settings = await opens(dev, () => dev.popup.getByRole("button", { name: "Settings" }).click());
   dev.popup = await dev.ctx.newPage();
   await dev.settings.locator("#disconnect").waitFor();
+  await reopen(dev);
 }
 
 /** What the account's section says once it is loaded. */
@@ -254,6 +262,42 @@ async function disconnect(dev) {
   await dev.settings.locator("#disconnect").click();
   await dev.settings.getByRole("button", { name: "Disconnect", exact: true }).last().click();
   await dev.settings.locator("#use-hosted").waitFor();
+}
+
+/** Turns a switch on in the settings and returns what it asks first. */
+async function turnOn(dev, name, answer) {
+  const toggle = dev.settings.getByRole("switch", { name, exact: true });
+  await toggle.click();
+  const dialog = dev.settings.locator("dialog");
+  const text = await dialog.innerText();
+  await dialog.getByRole("button", { name: answer, exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  await dev.settings.locator("#syncBookmarks:enabled").waitFor();
+  return { text, on: await toggle.isChecked() };
+}
+
+const addBookmark = (dev, bookmark) => dev.popup.evaluate((details) => chrome.bookmarks.create(details), bookmark);
+/** Resolves once this browser has `count` bookmarks of `url`; false when that never happens. */
+const has = (dev, url, count) =>
+  dev.popup.evaluate(
+    ([query, wanted]) =>
+      new Promise((resolve) => {
+        const look = async () => {
+          const found = await chrome.bookmarks.search({ url: query });
+          if (found.length === wanted) resolve(true);
+        };
+        const { onCreated, onRemoved, onChanged } = chrome.bookmarks;
+        for (const event of [onCreated, onRemoved, onChanged]) event.addListener(look);
+        AbortSignal.timeout(30_000).addEventListener("abort", () => resolve(false));
+        void look();
+      }),
+    [url, count],
+  );
+
+async function restorePoints(dev) {
+  await reopen(dev);
+  await dev.popup.locator("#open-restore-points").click();
+  await dev.popup.getByRole("button", { name: "Create restore point" }).waitFor();
 }
 
 /** Asks to join from the portal and returns the phrase to compare. */
@@ -341,12 +385,90 @@ async function run() {
   await settings(a);
   check("each browser reads the other's name", (await accountText(a)).includes("Hallway tablet"));
 
+  // --- Bookmarks that were there before ---
+  const [shared, onlyA, onlyB] = ["shared", "kitchen", "study"].map((path) => `https://${path}.example.test/`);
+  const folder = await addBookmark(a, { parentId: "1", title: "Tide tables" });
+  await addBookmark(a, { parentId: folder.id, title: "Lighthouse", url: onlyA });
+  await addBookmark(a, { parentId: "1", title: "Ferry times", url: shared });
+  await addBookmark(b, { parentId: "1", title: "Ferry times", url: shared });
+  await addBookmark(b, { parentId: "1", title: "Rowing club", url: onlyB });
+  const sentAppends = () => fromExtension().filter((request) => request.endsWith("sync:append")).length;
+  check("a browser that just joined sends none of its bookmarks", sentAppends() === 0);
+  let asked = await turnOn(a, "Bookmarks", "Cancel");
+  check("cancelling the merge leaves bookmarks off and sends nothing", !asked.on && sentAppends() === 0, asked.text);
+  const uploaded = once(answered, "sync:append");
+  asked = await turnOn(a, "Bookmarks", "Merge");
+  check("the merge of a browser into an empty account starts", asked.on, asked.text);
+  await uploaded;
+  await settings(b);
+  asked = await turnOn(b, "Bookmarks", "Merge");
+  check("the merge names what is new on each side and what both have", asked.text.includes("In both: 1"), asked.text);
+  check("both browsers end up with everything once", (await has(b, onlyA, 1)) && (await has(a, onlyB, 1)));
+  check("a bookmark both had is not doubled", (await has(a, shared, 1)) && (await has(b, shared, 1)));
+
+  // --- Tabs and Send Tab ---
+  const news = await b.ctx.newPage();
+  await news.goto(`https://${NEWS_HOST}/harbour`);
+  for (const dev of [a, b]) {
+    await settings(dev);
+    asked = await turnOn(dev, "Tabs", "Share tabs");
+    check("sharing tabs says how many are open", /Open now: \d+/.test(asked.text), asked.text);
+  }
+  const remote = a.popup.locator(".restore-item", { has: a.popup.locator(`[title="${news.url()}"]`) });
+  for (let i = 0; i < 10 && !(await remote.isVisible()); i++) {
+    await reopen(a);
+    await remote.waitFor({ timeout: 2_000 }).catch(() => {});
+  }
+  const copy = await opens(a, () => remote.getByRole("button", { name: "Open a copy" }).click());
+  check("another device's tab opens here as a copy", copy.url() === news.url(), copy.url());
+  await copy.close();
+  const { devices } = await a.popup.evaluate(() => chrome.runtime.sendMessage({ type: "LIST_SEND_TARGETS" }));
+  const sentUrl = `https://${NEWS_HOST}/sent`;
+  const [received, result] = await Promise.all([
+    b.ctx.waitForEvent("page", { predicate: (page) => page.waitForURL(sentUrl).then(() => true) }).catch(() => {}),
+    a.popup.evaluate((message) => chrome.runtime.sendMessage({ type: "SEND_TAB", ...message }), {
+      deviceId: devices[0].id,
+      url: sentUrl,
+    }),
+  ]);
+  check("a sent tab opens in the other browser", !!received && result.ok, JSON.stringify(result));
+  await received?.close();
+
+  // --- Backup and restore ---
+  await restorePoints(a);
+  await a.popup.getByRole("button", { name: "Create restore point" }).click();
+  const manual = (dev) => dev.popup.locator("ul.restore-points li", { hasText: "Manual" }).first();
+  await manual(a).getByRole("button").first().waitFor();
+  await b.popup.evaluate(
+    (url) => chrome.bookmarks.search({ url }).then(([found]) => chrome.bookmarks.remove(found.id)),
+    onlyA,
+  );
+  check("a deletion reaches the other browser", await has(a, onlyA, 0));
+  await restorePoints(b);
+  await manual(b).getByRole("button", { name: "Restore" }).click();
+  await b.popup.getByRole("button", { name: "Preview" }).click();
+  await b.popup.locator("button:enabled", { hasText: /^Restore$/ }).click();
+  await b.popup.locator("#modal-confirm").click();
+  await b.popup.getByText("Done.", { exact: true }).waitFor();
+  check("the other browser's backup restores on both", (await has(b, onlyA, 1)) && (await has(a, onlyA, 1)));
+
   // --- The portal's Vault through the extension ---
   await visit(b, "Vault");
   let approval = await handoff(b, "Unlock with Xenon");
   await approval.locator("#approve:enabled").click();
   await b.portal.getByRole("button", { name: "Lock", exact: false }).first().waitFor();
   check("the Vault opens only after approval in the extension", true);
+  await b.portal.getByText("Rowing club").first().waitFor();
+  const fromPortal = "https://portal.example.test/";
+  await act(b, "Add bookmark");
+  await b.portal.locator("#hosted-bm-title").fill("Harbour master");
+  await b.portal.locator("#hosted-bm-url").fill(fromPortal);
+  await act(b, "Save");
+  await b.portal.getByText("Harbour master").first().waitFor();
+  check(
+    "a bookmark added at the portal reaches both browsers",
+    (await has(b, fromPortal, 1)) && (await has(a, fromPortal, 1)),
+  );
   await visit(b, "Devices");
   await act(b, "Rename Hallway tablet");
   await b.portal.locator("#hosted-device-name").fill("Study tablet");
@@ -374,6 +496,7 @@ async function run() {
   await exported.saveAs(exportFile);
   const content = readFileSync(exportFile, "utf8");
   check("the export names the devices", content.includes("Kitchen laptop") && content.includes("Study tablet"));
+  check("the export holds the bookmarks", content.includes("Rowing club") && content.includes(onlyA));
 
   // --- Removal takes access away and changes the keys ---
   await a.settings.getByRole("button", { name: "Remove Study tablet" }).click();
@@ -411,14 +534,18 @@ async function run() {
 
   // --- What the service got to see ---
   const codes = [kit, kit2, kit3].map((text) => /^Code: (.+)$/m.exec(text)[1]);
-  const secrets = ["Kitchen laptop", "Hallway tablet", "Study tablet", "Attic desktop"].concat(
-    codes.flatMap((code) => [code, code.replace(/[ -]/g, "")]),
-  );
+  const secrets = [
+    "Kitchen laptop,Hallway tablet,Study tablet,Attic desktop".split(","),
+    "Tide tables,Lighthouse,Ferry times,Rowing club,Harbour master,Harbour news".split(","),
+    [shared, onlyA, onlyB, fromPortal, news.url()].map((url) => new URL(url).host),
+    codes,
+    codes.map((code) => code.replace(/[ -]/g, "")),
+  ].flat();
   const sent = requests.map(({ url, body }) => url + body).join("\n");
   const leaked = secrets.filter((secret) => sent.includes(secret));
   const mine = fromExtension().length;
   check(
-    `no kit or device name in ${requests.length} requests, ${mine} of them from the extension`,
+    `no kit, device name, bookmark or tab in ${requests.length} requests, ${mine} of them from the extension`,
     mine > 0 && leaked.length === 0,
     leaked.join(", "),
   );

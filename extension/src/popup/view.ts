@@ -1,4 +1,5 @@
 // What every view of the popup's page is built from.
+import { serverSupportsSendTab } from "../api/client";
 import { ApiError, NetworkError } from "../api/http";
 import { hasMessage, isSupportedLanguage, LANGUAGE_STORAGE_KEY, LANGUAGES, setUiLanguage, t } from "../i18n";
 import { button, setStatus, STATUS_LINE_HTML } from "./controls";
@@ -43,6 +44,50 @@ export function escapeAttr(value: string): string {
 /** A labelled form control. Both arguments are already escaped markup. */
 export function fieldHtml(label: string, control: string): string {
   return `<label data-xn-field><span data-xn-label>${label}</span>${control}</label>`;
+}
+
+// Optional in the manifest: asked for only when tab group sync is turned on.
+export const TAB_GROUPS_PERMISSION: chrome.permissions.Permissions = { permissions: ["tabGroups"] };
+// Optional: lets the extension show a toast when a tab is sent or arrives.
+const NOTIFICATIONS_PERMISSION: chrome.permissions.Permissions = { permissions: ["notifications"] };
+
+/** A labelled on/off setting. `rowAttributes` go on the row. */
+export function switchHtml(id: string, label: string, rowAttributes = ""): string {
+  return `<label class="switch" data-xn-switch-row ${rowAttributes}><span>${label}</span><input type="checkbox" role="switch" id="${id}" data-xn-switch /></label>`;
+}
+
+export const sendTabSettingsHtml = (): string => `
+    <fieldset id="send-tab-settings" hidden>
+      <legend>${th("settings_sendTabLegend")}</legend>
+      ${switchHtml("sendTabNotifications", th("settings_sendTabNotifications"))}
+      <div class="item-meta">${th("settings_sendTabHelp")}</div>
+    </fieldset>`;
+
+/** Not a server setting: the permission is per browser and applies at once,
+ * so the toggle asks the browser itself rather than waiting for Save. */
+export async function bindSendTabNotifications(status: HTMLElement): Promise<void> {
+  const fieldset = document.getElementById("send-tab-settings");
+  const toggle = document.getElementById("sendTabNotifications") as HTMLInputElement | null;
+  if (!fieldset || !toggle) return;
+  if (!(await serverSupportsSendTab().catch(() => false)) || !chrome.notifications) return;
+  toggle.checked = await chrome.permissions.contains(NOTIFICATIONS_PERMISSION);
+  fieldset.hidden = false;
+  toggle.addEventListener("change", async () => {
+    try {
+      if (toggle.checked) {
+        // Must be the first await: the request needs the click's user gesture.
+        if (!(await chrome.permissions.request(NOTIFICATIONS_PERMISSION))) {
+          toggle.checked = false;
+          showError(status, t("settings_sendTabDenied"));
+        }
+      } else {
+        await chrome.permissions.remove(NOTIFICATIONS_PERMISSION);
+      }
+    } catch (err) {
+      toggle.checked = await chrome.permissions.contains(NOTIFICATIONS_PERMISSION).catch(() => false);
+      showError(status, errorMessage(err));
+    }
+  });
 }
 
 // window.confirm() ignores the popup's fixed width and can clip its buttons
@@ -90,8 +135,12 @@ function showDialog(message: string, confirm: HTMLButtonElement, field?: HTMLInp
   });
 }
 
-export function showConfirmDialog(message: string, confirmLabel = t("common_disconnect")): Promise<boolean> {
-  return showDialog(message, button(confirmLabel, "danger"));
+export function showConfirmDialog(
+  message: string,
+  confirmLabel = t("common_disconnect"),
+  tone: "danger" | "primary" = "danger",
+): Promise<boolean> {
+  return showDialog(message, button(confirmLabel, tone));
 }
 
 /** Asks for one line of text. Undefined if the user cancelled. */

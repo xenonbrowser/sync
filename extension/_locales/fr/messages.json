@@ -218,6 +218,9 @@
   "pending_restore": {
     "message": "Restaurer"
   },
+  "pending_openCopy": {
+    "message": "Ouvrir une copie"
+  },
   "pending_showMore": {
     "message": "Afficher {count} de plus"
   },
@@ -834,10 +837,28 @@
     "message": "Ce navigateur n’a plus accès au compte. Il a été retiré ou son accès a expiré. Déconnectez-le, puis ajoutez-le à nouveau."
   },
   "hosted_noCollections": {
-    "message": "Connecté. Ce navigateur ne synchronise pas encore les favoris ni les onglets avec un Xenon Account."
+    "message": "Connecté. Rien n’est encore synchronisé. Choisissez dans les paramètres ce que ce navigateur synchronise."
   },
   "hosted_noRestore": {
-    "message": "Ce navigateur ne synchronise pas encore les favoris avec un Xenon Account, il ne peut donc pas non plus les restaurer."
+    "message": "Activez d’abord les favoris dans les paramètres. Les points de restauration contiennent les favoris de ce navigateur."
+  },
+  "hosted_syncHelp": {
+    "message": "Un Xenon Account ne synchronise ni l’historique, ni les extensions, ni les jeux de règles."
+  },
+  "hosted_previewing": {
+    "message": "Comparaison avec votre compte…"
+  },
+  "hosted_mergeConfirm": {
+    "message": "Fusionner les favoris de ce navigateur avec votre compte ? Nouveaux dans ce navigateur : {toBrowser}. Nouveaux dans votre compte : {toAccount}. Dans les deux : {shared}. Rien n’est supprimé."
+  },
+  "hosted_mergeSubmit": {
+    "message": "Fusionner"
+  },
+  "hosted_tabsConfirm": {
+    "message": "Partager les onglets ouverts dans ce navigateur avec vos autres appareils ? Ouverts maintenant : {count}. Les fenêtres privées ne sont jamais partagées."
+  },
+  "hosted_tabsSubmit": {
+    "message": "Partager les onglets"
   },
   "hosted_kitNeeded": {
     "message": "Vous n’avez pas de kit de récupération vérifié. Si vous perdez vos appareils maintenant, vos données sont perdues. Ouvrez les paramètres pour y remédier."
@@ -979,5 +1000,14 @@
   },
   "statusErr_capacity": {
     "message": "Trop de connexions sont ouvertes pour ce compte. Déconnectez-vous ailleurs ou réessayez dans 15 minutes."
+  },
+  "statusErr_storage_quota_exceeded": {
+    "message": "L’espace de stockage de votre compte est plein. Rien de nouveau n’est enregistré tant qu’il n’y a pas de place. Vos modifications sont conservées dans ce navigateur."
+  },
+  "statusErr_cursor_exhausted": {
+    "message": "Votre compte ne peut plus recevoir de modifications. Vos modifications sont conservées dans ce navigateur."
+  },
+  "statusErr_revision_conflict": {
+    "message": "Les clés du compte ont changé pendant la synchronisation. Un nouvel essai aura lieu sous peu."
   }
 }

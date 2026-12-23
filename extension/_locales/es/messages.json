@@ -218,6 +218,9 @@
   "pending_restore": {
     "message": "Restaurar"
   },
+  "pending_openCopy": {
+    "message": "Abrir una copia"
+  },
   "pending_showMore": {
     "message": "Mostrar {count} más"
   },
@@ -834,10 +837,28 @@
     "message": "Este navegador ya no tiene acceso a la cuenta. Se eliminó o su acceso caducó. Desconéctalo y vuelve a añadirlo."
   },
   "hosted_noCollections": {
-    "message": "Conectado. Este navegador aún no sincroniza marcadores ni pestañas con una Xenon Account."
+    "message": "Conectado. Todavía no se sincroniza nada. Elige en Ajustes qué sincroniza este navegador."
   },
   "hosted_noRestore": {
-    "message": "Este navegador aún no sincroniza marcadores con una Xenon Account, así que tampoco puede restaurarlos."
+    "message": "Activa primero los marcadores en Ajustes. Los puntos de restauración contienen los marcadores de este navegador."
+  },
+  "hosted_syncHelp": {
+    "message": "Una Xenon Account no sincroniza el historial, las extensiones ni los conjuntos de reglas."
+  },
+  "hosted_previewing": {
+    "message": "Comparando con tu cuenta…"
+  },
+  "hosted_mergeConfirm": {
+    "message": "¿Combinar los marcadores de este navegador con tu cuenta? Nuevos en este navegador: {toBrowser}. Nuevos en tu cuenta: {toAccount}. En ambos: {shared}. No se elimina nada."
+  },
+  "hosted_mergeSubmit": {
+    "message": "Combinar"
+  },
+  "hosted_tabsConfirm": {
+    "message": "¿Compartir las pestañas abiertas en este navegador con tus otros dispositivos? Abiertas ahora: {count}. Las ventanas privadas nunca se comparten."
+  },
+  "hosted_tabsSubmit": {
+    "message": "Compartir pestañas"
   },
   "hosted_kitNeeded": {
     "message": "No tienes un kit de recuperación comprobado. Si pierdes tus dispositivos ahora, tus datos desaparecen. Abre Ajustes para solucionarlo."
@@ -979,5 +1000,14 @@
   },
   "statusErr_capacity": {
     "message": "Hay demasiadas sesiones abiertas en esta cuenta. Cierra sesión en otro lugar o inténtalo en 15 minutos."
+  },
+  "statusErr_storage_quota_exceeded": {
+    "message": "El almacenamiento de tu cuenta está lleno. No se guarda nada nuevo hasta que haya espacio. Tus cambios se conservan en este navegador."
+  },
+  "statusErr_cursor_exhausted": {
+    "message": "Tu cuenta no admite más cambios. Tus cambios se conservan en este navegador."
+  },
+  "statusErr_revision_conflict": {
+    "message": "Las claves de la cuenta cambiaron durante la sincronización. Se reintentará en breve."
   }
 }

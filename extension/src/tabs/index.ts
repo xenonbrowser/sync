@@ -27,6 +27,7 @@ import {
   getDevice,
   getFieldState,
   getFieldStatesForObjects,
+  getMappedChromiumIdsByType,
   getMappingsByLocalIds,
   getMappingsByObjectIds,
   putRemoteObject,
@@ -39,6 +40,7 @@ import { createSuppressionGuard } from "../sync/suppress";
 import { tabGroupUpdateProps, tabsGroupOptions } from "./groupSync";
 import { readCaptureSettings } from "../api/capture";
 import { fetchTabRestorePolicy } from "../api/client";
+import { isHosted, isShareableUrl } from "../hosted/service";
 import { createKeyedLock } from "../util/keyed-lock";
 import type {
   ObjectType,
@@ -673,7 +675,8 @@ export async function flushTabEvents(events: QueuedTabEvent[]): Promise<void> {
   // Capture stays registered after Disconnect (and runs before a device is
   // known); with no device there is nothing to sync, as for bookmarks and
   // history. A later connect captures the open tabs again (registerCapture).
-  if (!(await getDevice())) {
+  const device = await getDevice();
+  if (!device) {
     clearAllTitleDebounce();
     return;
   }
@@ -691,6 +694,12 @@ export async function flushTabEvents(events: QueuedTabEvent[]): Promise<void> {
   // Stashed titles are older than anything in `events`, so they go first.
   const stashed = drainStashedBackgroundTitles();
   if (stashed.length > 0) events = [...stashed, ...events];
+  if (isHosted(device)) {
+    events = events.filter((e) => !("tab" in e) || !e.tab.url || isShareableUrl(e.tab.url));
+  }
+  // A tab says nothing about its group while groups are off.
+  if (!capture.tabGroups) events = events.map((e) => ("tab" in e ? { ...e, tab: { ...e.tab, groupId: -1 } } : e));
+  if (events.length === 0) return;
 
   if (events.length === 1 && events[0].kind === "tabActivated") {
     await flushLoneActivation(events[0].activeInfo);
@@ -882,14 +891,53 @@ export function registerCapture(): void {
  * persistent background (Firefox) the open tabs would otherwise wait for
  * their next change. */
 export function captureOpenTabs(): void {
-  void chrome.tabs
-    .query({})
-    .then((tabs) => {
-      for (const tab of tabs) {
-        if (tab.id !== undefined) enqueueTabEvent({ kind: "tabUpdated", tabId: tab.id, tab });
-      }
-    })
-    .catch((e) => console.error("Xenon Sync: could not read open tabs", e));
+  void (async () => {
+    // Read first: a tab mapped by now is either still open below, or its
+    // closing is an event of its own.
+    const mapped = isHosted(await getDevice()) ? await mappedSessionObjects() : undefined;
+    const tabs = await chrome.tabs.query({});
+    const windows = mapped ? await chrome.windows.getAll() : [];
+    const groups = mapped && tabGroupsSupported() ? await chrome.tabGroups.query({}) : [];
+    const known = new Set(mapped?.map(({ type, id }) => `${type}:${id}`));
+    for (const win of windows) {
+      if (!known.has(`${WINDOW_TYPE}:${win.id}`)) enqueueTabEvent({ kind: "windowCreated", win });
+    }
+    for (const tab of tabs) {
+      if (tab.id !== undefined) enqueueTabEvent({ kind: "tabUpdated", tabId: tab.id, tab });
+    }
+    for (const group of groups) enqueueTabEvent({ kind: "groupUpdated", group });
+    // The browser hands out new IDs when it starts. What the last run left
+    // open is gone, and the account's other devices should not list it.
+    const open = new Set([
+      ...tabs.map((t) => `${TAB_TYPE}:${t.id}`),
+      ...windows.map((w) => `${WINDOW_TYPE}:${w.id}`),
+      ...groups.map((g) => `${GROUP_TYPE}:${g.id}`),
+    ]);
+    for (const { type, id } of mapped ?? []) {
+      if (!open.has(`${type}:${id}`)) enqueueTabEvent(removalOf(type, id));
+    }
+  })().catch((e) => console.error("Xenon Sync: could not read open tabs", e));
+}
+
+type SessionObject = { type: ObjectType; id: number };
+
+/** The tabs, windows and groups of this browser that the account knows. */
+async function mappedSessionObjects(types = [TAB_TYPE, WINDOW_TYPE, GROUP_TYPE]): Promise<SessionObject[]> {
+  const ids = await Promise.all(types.map(getMappedChromiumIdsByType));
+  return types.flatMap((type, i) => [...ids[i]].map((id) => ({ type, id: Number(id) })));
+}
+
+function removalOf(type: ObjectType, id: number): QueuedTabEvent {
+  if (type === TAB_TYPE) return { kind: "tabRemoved", tabId: id };
+  if (type === WINDOW_TYPE) return { kind: "windowRemoved", windowId: id };
+  return { kind: "groupRemoved", group: { id } as chrome.tabGroups.TabGroup };
+}
+
+/** Queues the end of what this browser shares of its session, or only of its
+ * tab groups, before the user's choice to stop sharing takes effect. */
+export async function withdrawOpenTabs(groupsOnly: boolean): Promise<void> {
+  const mapped = await mappedSessionObjects(groupsOnly ? [GROUP_TYPE] : undefined);
+  await flushTabEvents(mapped.map(({ type, id }) => removalOf(type, id)));
 }
 
 /** Adds the tab group listeners once chrome.tabGroups exists: at startup when
@@ -979,6 +1027,12 @@ async function applyTabRemote(op: OperationOut, payload: unknown, cachedPolicy?:
  * "automatic" policy and an explicit "Restore". */
 async function materializeTab(objectId: string, p: TabPayload): Promise<void> {
   if (!isSyncableUrl(p.url)) return;
+  if (isHosted(await getDevice())) {
+    // A copy: the other device's tab stays that device's, and this one is
+    // captured like any tab the user opens.
+    await chrome.tabs.create({ url: p.url, active: false });
+    return;
+  }
 
   const existingChromiumId = await lookupChromiumLocalId(objectId);
   let chromiumId: string | undefined = existingChromiumId;

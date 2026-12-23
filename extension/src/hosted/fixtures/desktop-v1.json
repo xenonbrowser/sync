@@ -1,0 +1,121 @@
+{
+  "_comment": "What a desktop browser does with a Xenon Account's log, for every client that keeps bookmarks and tabs. Synthetic data only. docs/testing.md (Hosted desktop scenarios) says how to run it.",
+  "schema": 1,
+  "scenarios": [
+    {
+      "name": "a first merge links what both have, duplicates and nesting included",
+      "local": {
+        "bar": [
+          "News/",
+          "News/Daily/",
+          "News/Daily/Paper https://paper.example/",
+          "News/Daily/Paper https://paper.example/",
+          "News/Paper https://paper.example/",
+          "Mine https://mine.example/"
+        ]
+      },
+      "log": [
+        { "by": "a", "at": 1, "do": "create", "folder": "news", "to": { "title": "News", "url": null, "parent": "bar", "position": "a0" } },
+        { "by": "a", "at": 2, "do": "create", "folder": "daily", "to": { "title": "Daily", "url": null, "parent": "news", "position": "a0" } },
+        { "by": "a", "at": 3, "do": "create", "bookmark": "one", "to": { "title": "Paper", "url": "https://paper.example/", "parent": "daily", "position": "a0" } },
+        { "by": "a", "at": 4, "do": "create", "bookmark": "two", "to": { "title": "Paper", "url": "https://paper.example/", "parent": "daily", "position": "a1" } },
+        { "by": "a", "at": 5, "do": "create", "bookmark": "three", "to": { "title": "Paper", "url": "https://paper.example/", "parent": "news", "position": "a1" } },
+        { "by": "a", "at": 6, "do": "create", "bookmark": "recipes", "to": { "title": "Recipes", "url": "https://recipes.example/", "parent": "other", "position": "a0" } }
+      ],
+      "preview": { "toBrowser": 1, "toAccount": 1, "shared": 5 },
+      "expect": {
+        "bar": [
+          "News/",
+          "News/Daily/",
+          "News/Daily/Paper https://paper.example/",
+          "News/Daily/Paper https://paper.example/",
+          "News/Paper https://paper.example/",
+          "Mine https://mine.example/"
+        ],
+        "other": ["Recipes https://recipes.example/"]
+      }
+    },
+    {
+      "name": "a first merge compares with the account as it is now, not with what it once held",
+      "local": { "bar": ["Gone https://gone.example/", "Before https://renamed.example/"] },
+      "log": [
+        { "by": "a", "at": 1, "do": "create", "bookmark": "gone", "to": { "title": "Gone", "url": "https://gone.example/", "parent": "bar", "position": "a0" } },
+        { "by": "a", "at": 2, "do": "create", "bookmark": "renamed", "to": { "title": "Before", "url": "https://renamed.example/", "parent": "other", "position": "a0" } },
+        { "by": "a", "at": 3, "do": "delete", "bookmark": "gone" },
+        { "by": "a", "at": 4, "do": "update", "bookmark": "renamed", "to": { "title": "After" } }
+      ],
+      "preview": { "toBrowser": 1, "toAccount": 2, "shared": 0 },
+      "expect": {
+        "bar": ["Gone https://gone.example/", "Before https://renamed.example/"],
+        "other": ["After https://renamed.example/"]
+      }
+    },
+    {
+      "name": "siblings follow their positions, whatever order they arrive in",
+      "log": [
+        { "by": "a", "at": 1, "do": "create", "bookmark": "last", "to": { "title": "Last", "url": "https://last.example/", "parent": "bar", "position": "a3" } },
+        { "by": "a", "at": 2, "do": "create", "bookmark": "first", "to": { "title": "First", "url": "https://first.example/", "parent": "bar", "position": "a0" } }
+      ],
+      "later": [
+        { "by": "b", "at": 3, "do": "create", "bookmark": "middle", "to": { "title": "Middle", "url": "https://middle.example/", "parent": "bar", "position": "a1" } },
+        { "by": "b", "at": 4, "do": "move", "bookmark": "first", "to": { "parent": "bar", "position": "a4" } }
+      ],
+      "expect": { "bar": ["Middle https://middle.example/", "Last https://last.example/", "First https://first.example/"] }
+    },
+    {
+      "name": "concurrent edits keep each field's winner, and a tie goes to the greater device",
+      "log": [
+        { "by": "a", "at": 1, "do": "create", "folder": "inner", "to": { "title": "Inner", "url": null, "parent": "bar", "position": "a0" } },
+        { "by": "a", "at": 2, "do": "create", "bookmark": "page", "to": { "title": "Page", "url": "https://page.example/", "parent": "bar", "position": "a1" } },
+        { "by": "a", "at": 3, "do": "create", "bookmark": "tie", "to": { "title": "Tie", "url": "https://tie.example/", "parent": "bar", "position": "a2" } }
+      ],
+      "later": [
+        { "by": "b", "at": 10, "do": "update", "bookmark": "tie", "to": { "title": "By b" } },
+        { "by": "a", "at": 10, "do": "update", "bookmark": "tie", "to": { "title": "By a" } },
+        { "by": "b", "at": 12, "do": "update", "bookmark": "page", "to": { "title": "Newer" } },
+        { "by": "a", "at": 11, "do": "update", "bookmark": "page", "to": { "title": "Older", "url": "https://page.example/new" } },
+        { "by": "a", "at": 12, "do": "move", "bookmark": "page", "to": { "parent": "inner", "position": "a0" } }
+      ],
+      "expect": { "bar": ["Inner/", "Inner/Newer https://page.example/new", "By b https://tie.example/"] }
+    },
+    {
+      "name": "a deletion holds against older edits and every move, until a restore",
+      "log": [
+        { "by": "a", "at": 1, "do": "create", "bookmark": "edited", "to": { "title": "Edited", "url": "https://edited.example/", "parent": "bar", "position": "a0" } },
+        { "by": "a", "at": 2, "do": "create", "bookmark": "moved", "to": { "title": "Moved", "url": "https://moved.example/", "parent": "bar", "position": "a1" } },
+        { "by": "a", "at": 3, "do": "create", "bookmark": "restored", "to": { "title": "Restored", "url": "https://restored.example/", "parent": "bar", "position": "a2" } }
+      ],
+      "later": [
+        { "by": "b", "at": 10, "do": "delete", "bookmark": "edited" },
+        { "by": "b", "at": 10, "do": "delete", "bookmark": "moved" },
+        { "by": "b", "at": 10, "do": "delete", "bookmark": "restored" },
+        { "by": "a", "at": 9, "do": "update", "bookmark": "edited", "to": { "title": "Late" } },
+        { "by": "a", "at": 11, "do": "move", "bookmark": "moved", "to": { "parent": "other", "position": "a0" } },
+        { "by": "a", "at": 12, "do": "restore", "bookmark": "restored", "to": { "title": "Restored", "url": "https://restored.example/", "parent": "bar", "position": "a2" } }
+      ],
+      "expect": { "bar": ["Restored https://restored.example/"], "other": [] }
+    },
+    {
+      "name": "tabs belong to the device that has them open, and open nothing here",
+      "log": [
+        { "by": "a", "at": 1, "do": "create", "window": "w", "to": { "focused": true, "incognito": false } },
+        { "by": "a", "at": 2, "do": "create", "tabGroup": "trip", "to": { "title": "Trip", "color": "blue", "collapsed": false } },
+        { "by": "a", "at": 3, "do": "create", "tab": "flights", "to": { "url": "https://flights.example/", "title": "Flights", "pinned": false, "index": 0, "windowObjectId": "w", "active": true, "groupObjectId": "trip" } },
+        { "by": "a", "at": 4, "do": "create", "tab": "news", "to": { "url": "https://news.example/", "title": "News", "pinned": false, "index": 1, "windowObjectId": "w", "active": false } },
+        { "by": "b", "at": 1, "do": "create", "window": "v", "to": { "focused": true, "incognito": false } },
+        { "by": "b", "at": 2, "do": "create", "tab": "mail", "to": { "url": "https://mail.example/", "title": "Mail", "pinned": true, "index": 0, "windowObjectId": "v", "active": true } }
+      ],
+      "later": [
+        { "by": "a", "at": 5, "do": "close", "tab": "news" },
+        { "by": "b", "at": 3, "do": "update", "tab": "mail", "to": { "url": "https://mail.example/inbox", "title": "Inbox" } }
+      ],
+      "expect": {
+        "open": [],
+        "elsewhere": [
+          { "by": "a", "url": "https://flights.example/", "group": "Trip" },
+          { "by": "b", "url": "https://mail.example/inbox" }
+        ]
+      }
+    }
+  ]
+}

@@ -64,11 +64,20 @@ export interface UploadRejection {
   reason: string;
 }
 
+/** Why the hosted service takes no writes for now. */
+export type HeldReason = "rotation_required" | "storage_quota_exceeded" | "cursor_exhausted" | "revision_conflict";
+
 export interface UploadResponse {
   accepted: string[];
   duplicate: string[];
   rejected: UploadRejection[];
   serverCursor: number;
+  /** Hosted only: refused for now, unchanged and in this order. They stay
+   * queued, and nothing after them is sent until `heldBy` is dealt with. */
+  held?: string[];
+  heldBy?: HeldReason;
+  /** Hosted only: never taken under the sequence number they had. */
+  outOfSequence?: string[];
 }
 
 export interface DownloadResponse {

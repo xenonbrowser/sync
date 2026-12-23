@@ -218,6 +218,9 @@
   "pending_restore": {
     "message": "Restore"
   },
+  "pending_openCopy": {
+    "message": "Open a copy"
+  },
   "pending_showMore": {
     "message": "Show {count} more"
   },
@@ -834,10 +837,28 @@
     "message": "This browser no longer has access to the account. It was removed, or its access expired. Disconnect it, then add it again."
   },
   "hosted_noCollections": {
-    "message": "Connected. This browser does not sync bookmarks or tabs with a Xenon Account yet."
+    "message": "Connected. Nothing syncs yet. Choose in Settings what this browser syncs."
   },
   "hosted_noRestore": {
-    "message": "This browser does not sync bookmarks with a Xenon Account yet, so it can't restore them either."
+    "message": "Turn on bookmarks in Settings first. Restore points hold this browser's bookmarks."
+  },
+  "hosted_syncHelp": {
+    "message": "A Xenon Account does not sync history, extensions or rulesets."
+  },
+  "hosted_previewing": {
+    "message": "Comparing with your account…"
+  },
+  "hosted_mergeConfirm": {
+    "message": "Merge this browser's bookmarks with your account? New in this browser: {toBrowser}. New in your account: {toAccount}. In both: {shared}. Nothing is deleted."
+  },
+  "hosted_mergeSubmit": {
+    "message": "Merge"
+  },
+  "hosted_tabsConfirm": {
+    "message": "Share the tabs open in this browser with your other devices? Open now: {count}. Private windows are never shared."
+  },
+  "hosted_tabsSubmit": {
+    "message": "Share tabs"
   },
   "hosted_kitNeeded": {
     "message": "You have no checked recovery kit. If you lose your devices now, your data is gone. Open Settings to fix this."
@@ -979,5 +1000,14 @@
   },
   "statusErr_capacity": {
     "message": "Too many sign-ins are open for this account. Sign out elsewhere or try again in 15 minutes."
+  },
+  "statusErr_storage_quota_exceeded": {
+    "message": "Your account's storage is full. Nothing new is stored until there is room. Your changes are kept in this browser."
+  },
+  "statusErr_cursor_exhausted": {
+    "message": "Your account can't take any more changes. Your changes are kept in this browser."
+  },
+  "statusErr_revision_conflict": {
+    "message": "The account's keys changed while syncing. Sync will retry shortly."
   }
 }

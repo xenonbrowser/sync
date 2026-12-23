@@ -202,6 +202,14 @@ describe("a key another device changed", () => {
     expect(JSON.parse(device!.hostedKeys!).earlier).toEqual([[1, current]]);
   });
 
+  it("is taken over by a call whose answer is 0 or false", async () => {
+    const { browser, replies } = await rekeyed((root) => root);
+    replies["sync:compact"] = ({ generation }: { generation: number }) => (generation === 2 ? 0 : null);
+
+    expect(await browser.use(({ vault }) => vault.callAsDevice("mutation", "sync:compact"))).toBe(0);
+    expect(await stored(browser)).not.toHaveProperty("accessLost");
+  });
+
   it("opens the changes that came with it in the same cycle", async () => {
     const { browser, next, replies } = await rekeyed((root) => root);
     const aad = buildOperationAad("bookmark", "bookmark-1", "create");
@@ -372,7 +380,7 @@ it("takes no setting over from the custom server it was connected to before", as
     const late = client.fetchSettings();
     await vi.waitFor(() => expect(answer).toBeDefined());
     await db.clearAllLocalData();
-    await db.putDevice(hostedDevice(newRoot(), { deviceId: "device-2" }));
+    await db.putDevice(hostedDevice(newRoot(), { deviceId: "device-2", choices: undefined }));
     answer({ syncBookmarks: true });
 
     await expect(late).rejects.toThrow();
@@ -429,7 +437,9 @@ it("refuses a custom server's requests while connected to a Xenon Account", asyn
   const browser = await hostedBrowser();
   await browser.use(async ({ db, client }) => {
     await db.putDevice(hostedDevice(newRoot()));
-    await expect(client.uploadOperations([])).rejects.toMatchObject({ code: "unsupported" });
+    await expect(client.respondAuthRequest("request", { approve: true })).rejects.toMatchObject({
+      code: "unsupported",
+    });
     expect(await client.fetchSettings()).toMatchObject({ syncHistory: false });
   });
 

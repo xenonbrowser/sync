@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  isPendingTabRestore,
-  selectFieldStateGcCandidates,
-  selectPendingTabRestores,
-  selectStaleDeferredMaterializations,
-} from "./selectors";
+import { isPendingTabRestore, selectFieldStateGcCandidates, selectStaleDeferredMaterializations } from "./selectors";
 import type { FieldStateRecord, RemoteObjectRecord } from "./db";
 
 function tabRecord(objectId: string, overrides: Partial<RemoteObjectRecord> = {}): RemoteObjectRecord {
@@ -26,55 +21,20 @@ function tabRecord(objectId: string, overrides: Partial<RemoteObjectRecord> = {}
   };
 }
 
-describe("selectPendingTabRestores (README.md 'ask' restore policy)", () => {
-  it("returns tabs with no local mapping yet", () => {
-    const records = [tabRecord("a"), tabRecord("b")];
-    const result = selectPendingTabRestores(records, new Set());
-    expect(result.map((r) => r.objectId)).toEqual(["a", "b"]);
-  });
+it("offers the live remote tabs that are not open here, and none of this device's own", () => {
+  const records = [
+    tabRecord("open-elsewhere"),
+    tabRecord("closed", { deleted: 1 }),
+    tabRecord("open-here"),
+    tabRecord("window", { objectType: "window" }),
+    tabRecord("no-payload", { payload: undefined }),
+    tabRecord("own", { originDeviceId: "device-a" }),
+  ];
+  const offered = (self?: string) =>
+    records.filter((r) => isPendingTabRestore(r, new Set(["open-here"]), self)).map((r) => r.objectId);
 
-  it("excludes tabs that already have a local Chromium mapping", () => {
-    const records = [tabRecord("a"), tabRecord("b")];
-    const result = selectPendingTabRestores(records, new Set(["a"]));
-    expect(result.map((r) => r.objectId)).toEqual(["b"]);
-  });
-
-  it("excludes closed (tombstoned) and non-tab records", () => {
-    const records = [
-      tabRecord("a", { deleted: 1 }),
-      tabRecord("b"),
-      { ...tabRecord("c"), objectType: "window" as const },
-    ];
-    const result = selectPendingTabRestores(records, new Set());
-    expect(result.map((r) => r.objectId)).toEqual(["b"]);
-  });
-});
-
-describe("isPendingTabRestore (storage/db.ts's countPendingTabRestores)", () => {
-  // Guards against `countPendingTabRestores` (which walks records one at a
-  // time via a cursor instead of collecting them into an array like
-  // `selectPendingTabRestores` does) drifting out of sync with the actual
-  // "is this pending" semantics — the per-record predicate is exercised
-  // directly here, and cross-checked against `selectPendingTabRestores`
-  // below across a mixed batch, so a future edit to one can't silently
-  // diverge from the other.
-  it("matches selectPendingTabRestores's filtering, record by record", () => {
-    const records = [
-      tabRecord("a"), // pending
-      tabRecord("b", { deleted: 1 }), // tombstoned
-      tabRecord("c"), // materialized
-      { ...tabRecord("d"), objectType: "window" as const }, // wrong type
-      tabRecord("e", { payload: undefined }), // no payload
-      tabRecord("f"), // pending
-    ];
-    const materializedObjectIds = new Set(["c"]);
-
-    const viaPredicate = records.filter((r) => isPendingTabRestore(r, materializedObjectIds)).map((r) => r.objectId);
-    const viaSelector = selectPendingTabRestores(records, materializedObjectIds).map((r) => r.objectId);
-
-    expect(viaPredicate).toEqual(["a", "f"]);
-    expect(viaPredicate).toEqual(viaSelector);
-  });
+  expect(offered()).toEqual(["open-elsewhere", "own"]);
+  expect(offered("device-a")).toEqual(["open-elsewhere"]);
 });
 
 function livenessRecord(

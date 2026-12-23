@@ -44,6 +44,7 @@ vi.mock("idb", () => {
     return cursorAt(rows, 0);
   };
   const db = {
+    get: async () => undefined,
     transaction: (store: string) => ({
       store: {
         index: (index: string) => ({ openCursor: async (range: unknown) => openIndexCursor(store, index, range) }),

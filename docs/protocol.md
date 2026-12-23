@@ -1923,6 +1923,38 @@ visit counts and buckets even if encrypted. Never sync private browsing data,
 passwords, cookies, sessions, authentication links or page images. The service
 can enforce visible types and shape. Only the client can check plaintext.
 
+A desktop client takes part as follows. The choice belongs to the device and is
+kept with it.
+
+- A device that just joined takes part in nothing. Bookmarks, tabs and, only
+  together with tabs, tab groups are chosen one by one. The client stores a
+  choice only once `sync:select` confirmed it. History, extensions and
+  assigned rulesets are not offered.
+- Before bookmarks are turned on, the client reads the account through
+  `archive:read`, which returns everything whatever is selected, and shows how
+  many bookmarks and folders are new here, new in the account and in both.
+  Neither side changes until the user confirms. Before tabs are turned on it
+  shows how many are open.
+- A first merge compares this browser with the account's **final** state, after
+  all pages are read: what the account once held and deleted or renamed says
+  nothing about a bookmark here. An account object takes over a local node with
+  the same title, URL and parent, in order, each node once, so real duplicates
+  stay as many as they were. What only the account has is created, what only
+  this browser has is uploaded, and nothing is deleted. An interrupted merge
+  starts again and links what it already made. Once bookmarks are on, a bookmark
+  made on two devices is two bookmarks.
+- Siblings are ordered by `position`. An incoming object goes between its
+  neighbours by position. Nodes already in place are not moved.
+- Turning bookmarks off keeps the browser's bookmarks and forgets which account
+  objects they are. Turning them on later is a first merge again. Turning tabs
+  or groups off first ends (`close`, `delete`) what this device shared of them.
+- Another device's tab opens only when the user asks, as a copy: it is a new tab
+  of this device, and the original stays open and listed where it is. At start
+  a device ends the tabs of its previous session.
+- Never send, list or offer a tab of a private window, an address other than
+  `http:` and `https:`, one that holds a user name or password, or a page of the
+  account portal or account service.
+
 ### 18.3 Data operations and retries
 
 The custom profile has the same wire format on PostgreSQL and SQLite.
@@ -1981,6 +2013,19 @@ The public functions never issue grants.
   returns `{error: "rate_limited", retryAfterMs}` before anything else is
   checked and changes nothing. Keep the operations pending and retry the
   identical call after `retryAfterMs`.
+- An installed client treats each refused operation of `sync:append` as follows,
+  and the browser keeps the user's local change in every case:
+
+  | Reason | Client |
+  | --- | --- |
+  | `rotation_required`, `storage_quota_exceeded`, `cursor_exhausted`, `revision_conflict`, and `batch_blocked` behind them | Keeps the refused operations queued, unchanged and in order, sends nothing after them, and shows the reason. It still downloads. The next cycle tries again. |
+  | `sequence_retired`, `sequence_out_of_order` | Gives the operation the next free sequence number, behind what is queued. ID and Lamport value stay, so it is arbitrated as when it was made. |
+  | `operation_conflict` | Counts it as accepted. An ID is used for one change only, so the service already holds it: its reply was lost, and the change was sealed again under new keys since. |
+  | `unsupported_collection` for a collection chosen here | Selects its collections again and retries as for a passed sequence. |
+  | Any other | Drops the operation from the queue. |
+
+  An operation queued before a key change is sealed again under the current keys
+  before it is sent ([encryption §10.3](encryption.md#103-record-protection)).
 - `sync:append` takes 1–16 `operations` in §10.2 order and returns that
   section's receipt. Use canonical lowercase UUIDs, UUIDv7 object IDs,
   positive safe integer sequence and Lamport values, `encryptionVersion: 1`

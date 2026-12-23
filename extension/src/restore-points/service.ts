@@ -47,7 +47,7 @@ export function toServiceError(err: unknown): ServiceError {
   return { code: "failed", message: err instanceof Error ? err.message : String(err) };
 }
 
-async function guarded<T>(fn: () => Promise<T>): Promise<ServiceResult<T extends object ? T : { value: T }>> {
+export async function guarded<T>(fn: () => Promise<T>): Promise<ServiceResult<T extends object ? T : { value: T }>> {
   try {
     const value = await fn();
     return { ok: true, ...(typeof value === "object" && value !== null ? value : { value }) } as never;

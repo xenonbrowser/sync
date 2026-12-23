@@ -12,6 +12,26 @@ password form. When another browser or the dashboard asks to log in with this
 device, the toolbar icon shows **!** and the popup lists the request with its
 phrase, to approve or deny.
 
+### With a Xenon Account
+
+A browser that joined a Xenon Account syncs nothing until you turn it on in the
+popup's settings:
+
+- **Bookmarks** first shows how many bookmarks and folders are new in this
+  browser, new in your account and in both. **Merge** adds what is missing on
+  each side and deletes nothing. **Cancel** changes nothing.
+- **Tabs** shows your other browsers what is open here, and the popup lists what
+  is open there. Opening one opens a copy. **Tab Groups** adds the groups' names
+  and colors. Turning either off takes back what this browser shared.
+- **Automatic restore points** makes the daily and safety copies described
+  below. Restore points need bookmarks turned on.
+
+Private windows and the account's own pages are never shared, and history never
+syncs. When changes have to wait, the popup names the reason: offline, storage
+full, a removed device whose keys must be changed first, or access lost. You can
+keep editing meanwhile. The changes stay in this browser and are sent once it
+works again.
+
 ## Restore points
 
 The clock icon in the popup lists the saved copies of your

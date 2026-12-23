@@ -114,20 +114,42 @@ const withKeys = (device: DeviceRecord, changes: Partial<HostedKeys>): DeviceRec
   hostedKeys: JSON.stringify({ ...hostedKeys(device), ...changes }),
 });
 
+/** What a call sends besides the proof. Made anew when the keys changed, for
+ * content that has to be sealed under the current ones. */
+type DeviceArgs = object | ((device: DeviceRecord) => object | Promise<object>);
+
 /** Calls `path` as this device. Null means the service refused the grant: the
  * keys may have changed, so the new ones are fetched once before giving up. */
-export async function callAsDevice<T>(kind: FunctionKind, path: string, args: object = {}): Promise<T> {
+export async function callAsDevice<T>(kind: FunctionKind, path: string, args: DeviceArgs = {}): Promise<T> {
+  const send = async (as: DeviceRecord) =>
+    callFunction<T | null>(kind, path, { ...proofOf(as), ...(typeof args === "function" ? await args(as) : args) });
   const device = await hostedDevice();
   if (device.accessLost) throw new ReauthRequiredError(NO_ACCESS);
-  const reply = await callFunction<T | null>(kind, path, { ...proofOf(device), ...args });
+  const reply = await send(device);
   if (reply !== null) return reply;
   const rekeyed = await adoptRekey(device);
-  const retried = rekeyed && (await callFunction<T | null>(kind, path, { ...proofOf(rekeyed), ...args }));
-  if (!retried) {
+  const retried = rekeyed ? await send(rekeyed) : null;
+  if (retried === null) {
     await updateDevice(device, (current) => ({ ...current, accessLost: true }));
     throw new ReauthRequiredError(NO_ACCESS);
   }
   return retried;
+}
+
+/** How long one call waits for the account's shared rate limit to refill. */
+const MAX_PACE_MS = 10_000;
+
+/** `callAsDevice` for the writes that share one rate limit. A refused call
+ * changed nothing, so it is repeated as it was once the wait is over. */
+export async function callPaced<T>(kind: FunctionKind, path: string, args: DeviceArgs): Promise<T> {
+  for (let waited = 0; ;) {
+    const reply = await callAsDevice<T | { error: "rate_limited"; retryAfterMs: number }>(kind, path, args);
+    if (typeof reply !== "object" || !reply || !("error" in reply)) return reply as T;
+    const wait = Math.max(reply.retryAfterMs, 50);
+    waited += wait;
+    if (waited > MAX_PACE_MS) throw new ApiError(`${path} is rate limited`, 429, reply.error, Math.ceil(wait / 1000));
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
 }
 
 /** Lets the user try a refused device once more. */

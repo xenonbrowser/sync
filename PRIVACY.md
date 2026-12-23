@@ -23,7 +23,7 @@ read, plus the metadata each section below lists.
 |------------------------|----------------------------------------------------------------------|
 | `bookmarks`            | Read and write bookmarks so they can be synced.                      |
 | `history`              | Read and write browsing history so it can be synced, only with a self-hosted server and only while it is on in Settings. |
-| `tabs`                 | Read open tabs/windows to optionally sync them.                      |
+| `tabs`                 | Read open tabs/windows to optionally sync them, never private windows.|
 | `tabGroups` (optional) | Read/apply tab group title, color, and collapsed state, if supported.|
 | `storage`, `unlimitedStorage` | Store your settings and a local sync cache/queue on-device.  |
 | `alarms`               | Schedule periodic background sync checks.                            |

@@ -69,6 +69,7 @@ async function load() {
     };
   });
   vi.doMock("../sync/engine", () => ({
+    UploadHeldError: class extends Error {},
     registerApplier: vi.fn(),
     registerBatchApplier: vi.fn(),
     registerPreSnapshotHook: vi.fn(),

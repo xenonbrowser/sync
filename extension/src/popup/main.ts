@@ -4,6 +4,7 @@ import {
   registerDevice,
   prelogin,
   fetchSettings,
+  listDevices,
   updateSettings,
   invalidateSettingsCache,
   revokeThisDevice,
@@ -48,14 +49,18 @@ import {
   app,
   bindAbout,
   bindLanguageField,
+  bindSendTabNotifications,
   createSection,
   errorMessage,
   escapeAttr,
   fieldHtml,
   languageFieldHtml,
   renderKeyCheck,
+  sendTabSettingsHtml,
   showConfirmDialog,
   showError,
+  switchHtml,
+  TAB_GROUPS_PERMISSION,
   th,
   thWithLink,
 } from "./view";
@@ -71,12 +76,14 @@ import {
   stopCollecting,
   type HostedContext,
 } from "./hosted";
+import { hostedChoices } from "../hosted/collections";
 import { hostedOptIn, hostedService, isHosted, setHostedOptIn } from "../hosted/service";
 import { answerPairing } from "../hosted/vault";
 import type { HandoffScreen } from "../portal/bridge";
 import { openPopupWindow } from "../util/popup-window";
 import { button, iconButton, setStatus, STATUS_LINE_HTML, statusLine } from "./controls";
 import { renderRestorePointsView } from "./restore-points";
+import { otherDevices } from "../send-tab/devices";
 import { failureMessage } from "../send-tab/messages";
 import type { SendTabResult } from "../send-tab/send";
 import { isSyncableUrl } from "../util/url-scheme";
@@ -175,10 +182,6 @@ async function clearPasswordDraft(): Promise<void> {
 const SYNC_TOGGLE_IDS = ["syncBookmarks", "syncHistory", "syncTabs", "syncTabGroups"] as const;
 // Absent on a server without restore points, so the row is hidden then.
 const RESTORE_POINTS_TOGGLE_ID = "restorePointsAutomatic";
-// Optional in the manifest: asked for only when tab group sync is turned on.
-const TAB_GROUPS_PERMISSION: chrome.permissions.Permissions = { permissions: ["tabGroups"] };
-// Optional: lets the extension show a toast when a tab is sent or arrives.
-const NOTIFICATIONS_PERMISSION: chrome.permissions.Permissions = { permissions: ["notifications"] };
 type SyncToggleId = (typeof SYNC_TOGGLE_IDS)[number];
 const SETTINGS_SELECT_IDS = ["tabRestorePolicy", "historyRetention"] as const;
 
@@ -244,11 +247,6 @@ function selectById(id: string): HTMLSelectElement {
   return document.getElementById(id) as HTMLSelectElement;
 }
 
-/** A labelled on/off setting. `rowAttributes` go on the row. */
-function switchHtml(id: string, label: string, rowAttributes = ""): string {
-  return `<label class="switch" data-xn-switch-row ${rowAttributes}><span>${label}</span><input type="checkbox" role="switch" id="${id}" data-xn-switch /></label>`;
-}
-
 function statusDotClass(status: string): string {
   if (status === "syncing") return "syncing";
   if (status === "error" || status === "needs_reauth") return "error";
@@ -289,6 +287,9 @@ function renderPendingTabRestores(
   loadRemaining: () => Promise<PendingTabRestore[]>,
   onRestore: (objectId: string) => Promise<void>,
   onRestoreAll: () => void,
+  /** The names of the devices they are open on. Those stay open there, so what
+   * opens here is a copy and the row stays. */
+  copiesFrom?: ReadonlyMap<string, string>,
 ): HTMLElement | null {
   if (initial.length === 0 && totalCount === 0) return null;
 
@@ -316,7 +317,7 @@ function renderPendingTabRestores(
   };
 
   const renderedObjectIds = new Set<string>();
-  const appendItem = ({ objectId, payload }: PendingTabRestore) => {
+  const appendItem = ({ objectId, originDeviceId, payload }: PendingTabRestore) => {
     if (renderedObjectIds.has(objectId)) return;
     renderedObjectIds.add(objectId);
     const item = document.createElement("li");
@@ -329,13 +330,30 @@ function renderPendingTabRestores(
     info.textContent = payload.title || payload.url;
     info.title = payload.url;
 
-    const restoreButton = iconButton("restore", t("pending_restore"));
+    const main = document.createElement("div");
+    main.dataset.xnRowMain = "";
+    main.append(info);
+    const deviceName = copiesFrom?.get(originDeviceId);
+    if (deviceName) {
+      const meta = document.createElement("div");
+      meta.className = "item-meta";
+      meta.textContent = deviceName;
+      main.append(meta);
+    }
+
+    const restoreButton = copiesFrom
+      ? iconButton("open", t("pending_openCopy"))
+      : iconButton("restore", t("pending_restore"));
     restoreButton.addEventListener("click", () => {
       void (async () => {
         restoreButton.disabled = true;
         section.querySelector(".restore-error")?.remove();
         try {
           await onRestore(objectId);
+          if (copiesFrom) {
+            restoreButton.disabled = false;
+            return;
+          }
           item.remove();
           remainingCount--;
           if (remainingCount === 0) {
@@ -351,7 +369,7 @@ function renderPendingTabRestores(
       })();
     });
 
-    item.append(info, restoreButton);
+    item.append(main, restoreButton);
     list.appendChild(item);
   };
 
@@ -378,8 +396,10 @@ function renderPendingTabRestores(
     section.appendChild(showMoreButton);
   }
 
-  restoreAllButton.addEventListener("click", onRestoreAll);
-  section.appendChild(restoreAllButton);
+  if (!copiesFrom) {
+    restoreAllButton.addEventListener("click", onRestoreAll);
+    section.appendChild(restoreAllButton);
+  }
 
   return section;
 }
@@ -436,7 +456,7 @@ async function render(): Promise<void> {
     await renderRestorePointsView(app, {
       rerender: render,
       confirm: showConfirmDialog,
-      ...(isHosted(device) && { unavailable: t("hosted_noRestore") }),
+      ...(isHosted(device) && !hostedChoices(device).bookmarks && { unavailable: t("hosted_noRestore") }),
     });
   } else {
     await renderStatusView(device);
@@ -1031,11 +1051,18 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
   if (sendTabSupported) view.append(renderSendTabSection());
 
   if (settings?.tabRestorePolicy === "ask") {
-    const { items: initial, total: totalCount } = await getPendingTabRestoresPage(PENDING_RESTORE_PAGE_SIZE);
+    const {
+      items: initial,
+      total: totalCount,
+      all,
+      names,
+    } = isHosted(device)
+      ? await accountTabs(device)
+      : { ...(await getPendingTabRestoresPage(PENDING_RESTORE_PAGE_SIZE)), all: undefined, names: undefined };
     const restoreSection = renderPendingTabRestores(
       initial,
       totalCount,
-      () => getPendingTabRestores(),
+      async () => all ?? getPendingTabRestores(),
       async (objectId) => {
         const response = await chrome.runtime.sendMessage({ type: "RESTORE_TAB", objectId });
         // The worker reports failures in the response rather than rejecting.
@@ -1047,6 +1074,7 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
         await chrome.runtime.sendMessage({ type: "RESTORE_ALL_TABS" });
         await render();
       },
+      names,
     );
     if (restoreSection) view.append(restoreSection);
   }
@@ -1055,6 +1083,18 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
   footer.className = "item-meta";
   footer.textContent = isHosted(device) ? t("hosted_title") : t("statusview_signedInAs", { email: device.email });
   view.append(footer);
+}
+
+/** What is open on a Xenon Account's other devices, one device after the
+ * other. A removed device's tabs are nobody's any more. */
+async function accountTabs(device: DeviceRecord) {
+  const [tabs, devices] = await Promise.all([getPendingTabRestores(), listDevices().catch(() => undefined)]);
+  const others = devices && otherDevices(devices, device.deviceId);
+  const names = new Map(others?.map(({ id, name }) => [id, name]));
+  const all = tabs
+    .filter(({ originDeviceId }) => !others || names.has(originDeviceId))
+    .sort((a, b) => a.originDeviceId.localeCompare(b.originDeviceId));
+  return { items: all.slice(0, PENDING_RESTORE_PAGE_SIZE), total: all.length, all, names };
 }
 
 interface SendTarget {
@@ -1096,10 +1136,14 @@ function renderSendTabSection(): HTMLElement {
         send.disabled = !sendable;
         const name = document.createElement("span");
         name.textContent = device.name;
-        const state = document.createElement("span");
-        state.className = "item-meta";
-        state.textContent = ` · ${device.online ? t("sendtab_online") : t("sendtab_offlineState")}`;
-        send.append(name, state);
+        send.append(name);
+        // Unknown on a Xenon Account until the tab is sent.
+        if (device.online !== undefined) {
+          const state = document.createElement("span");
+          state.className = "item-meta";
+          state.textContent = ` · ${device.online ? t("sendtab_online") : t("sendtab_offlineState")}`;
+          send.append(state);
+        }
         send.addEventListener("click", async () => {
           send.disabled = true;
           setStatus(message, "");
@@ -1283,33 +1327,6 @@ function fillSettingsForm(settings: UserSettingsDto, draft: SettingsDraft): void
   }
 }
 
-/** Not a server setting: the permission is per browser and applies at once,
- * so the toggle asks the browser itself rather than waiting for Save. */
-async function bindSendTabNotifications(status: HTMLElement): Promise<void> {
-  const fieldset = document.getElementById("send-tab-settings");
-  const toggle = document.getElementById("sendTabNotifications") as HTMLInputElement | null;
-  if (!fieldset || !toggle) return;
-  if (!(await serverSupportsSendTab().catch(() => false)) || !chrome.notifications) return;
-  toggle.checked = await chrome.permissions.contains(NOTIFICATIONS_PERMISSION);
-  fieldset.hidden = false;
-  toggle.addEventListener("change", async () => {
-    try {
-      if (toggle.checked) {
-        // Must be the first await: the request needs the click's user gesture.
-        if (!(await chrome.permissions.request(NOTIFICATIONS_PERMISSION))) {
-          toggle.checked = false;
-          showError(status, t("settings_sendTabDenied"));
-        }
-      } else {
-        await chrome.permissions.remove(NOTIFICATIONS_PERMISSION);
-      }
-    } catch (err) {
-      toggle.checked = await chrome.permissions.contains(NOTIFICATIONS_PERMISSION).catch(() => false);
-      showError(status, errorMessage(err));
-    }
-  });
-}
-
 /** Leaves the account and wipes what this browser kept of it. */
 async function disconnect(): Promise<void> {
   // Before the local wipe, which deletes the tokens this call needs. The
@@ -1371,11 +1388,7 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
       ${switchHtml("restorePointsAutomatic", th("settings_autoRestorePoints"), 'id="restore-points-row" hidden')}
       <div class="item-meta">${th("settings_restorePointsHelp")}</div>
     </fieldset>
-    <fieldset id="send-tab-settings" hidden>
-      <legend>${th("settings_sendTabLegend")}</legend>
-      ${switchHtml("sendTabNotifications", th("settings_sendTabNotifications"))}
-      <div class="item-meta">${th("settings_sendTabHelp")}</div>
-    </fieldset>
+    ${sendTabSettingsHtml()}
     <fieldset>
       <legend>${th("language_legend")}</legend>
       ${languageField}

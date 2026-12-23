@@ -53,11 +53,11 @@ import { flushAllMicroBatchQueues } from "../sync/micro-batch";
 import type { ObjectType } from "../sync/types";
 import {
   backfillExisting as backfillBookmarks,
+  importAccountBookmarks,
   materializeWaitingLazyRoots,
   reconcileFolderRules,
   registerCapture as registerBookmarkCapture,
   setBookmarkCaptureEnabled,
-  setLinkExistingBookmarks,
   sweepStaleBookmarkMappingsOnce,
 } from "../bookmarks";
 import {
@@ -77,6 +77,7 @@ import {
 } from "../restore-points/triggers";
 import { resumeInterruptedRestore, clearLoadedRestorePoint } from "../restore-points/restore";
 import * as restorePointService from "../restore-points/service";
+import { guarded } from "../restore-points/service";
 import {
   captureOpenTabs,
   flushPendingTitleDebounces,
@@ -87,6 +88,9 @@ import {
   setTabsCaptureEnabled,
 } from "../tabs";
 import { isHosted } from "../hosted/service";
+import type { HostedChoices } from "../hosted/collections";
+import { chooseCollections, countShareableTabs, previewBookmarks } from "../hosted/merge";
+import { compactLog, selectCollections } from "../hosted/replication";
 import { retryAccess } from "../hosted/vault";
 import { failedRulesetCount, onRulesChanged, refreshRulesets } from "../rulesets/fetch";
 import { getLoadedRulesets, invalidateRulesetsMemory } from "../rulesets";
@@ -235,8 +239,10 @@ export async function updateBadge(force = false): Promise<void> {
       }
       return;
     }
+    // A Xenon Account's other tabs are there to look at, not waiting for an
+    // answer, so they are not counted.
     const tabRestorePolicy = await fetchTabRestorePolicy();
-    if (tabRestorePolicy !== "ask") {
+    if (tabRestorePolicy !== "ask" || isHosted(await getDevice())) {
       if (lastBadgeText !== "") {
         lastBadgeText = "";
         await platform.toolbarAction().setBadgeText({ text: "" });
@@ -289,12 +295,7 @@ async function runInitialImport(device: DeviceRecord): Promise<void> {
       // are linked to the account's copies rather than uploaded as second
       // ones (bookmarks/index.ts). History is unaffected: its import stops
       // at historyBulkEndMs, before any visit replayed by this download.
-      setLinkExistingBookmarks(true);
-      try {
-        await downloadEverything();
-      } finally {
-        setLinkExistingBookmarks(false);
-      }
+      await importAccountBookmarks(downloadEverything);
       console.log("Xenon Sync: account download before import returned", { elapsedMs: Date.now() - importStartedAt });
       // The account's own bookmarks are in; this browser's are not uploaded
       // yet. If the two differ, a point of the account's state is the way
@@ -349,15 +350,6 @@ async function initializeCaptureForSettings(): Promise<void> {
   // Independent of settings, so an offline settings fetch doesn't skip it.
   void ensureWebSocketConnected();
 
-  // Nothing of this browser is part of a Xenon Account yet: no import to do or
-  // to mark as done, and no listener to attach. Reading what the account holds
-  // needs none of it.
-  if (isHosted(device)) {
-    applyCaptureToggles({ bookmarks: false, history: false, tabs: false, tabGroups: false });
-    void runSyncCycle().catch((e) => console.error("Xenon Sync: first sync after connecting failed", e));
-    return;
-  }
-
   // The live/bulk history boundary must be fixed before live capture can
   // see a single visit, or a visit during the bookmark backfill would be
   // counted by both paths. Set once per device and never recomputed.
@@ -386,6 +378,21 @@ async function initializeCaptureForSettings(): Promise<void> {
   // Offline: capture, rulesets and the first import are retried.
   captureSetupIncomplete = !capture.fresh;
   if (!capture.fresh) return;
+
+  if (isHosted(device)) {
+    try {
+      // The service keeps a copy of the choice, and may have missed the last.
+      await selectCollections(device);
+    } catch (e) {
+      captureSetupIncomplete = true;
+      console.warn("Xenon Sync: could not confirm what this browser syncs", e);
+      if (!device.initialImportCompletedAt) return;
+    }
+    if (!capture.bookmarks) {
+      void runSyncCycle().catch((e) => console.error("Xenon Sync: sync after a changed choice failed", e));
+      return;
+    }
+  }
 
   if (!device.initialImportCompletedAt) {
     // Rulesets before the first import (docs/protocol.md §17): bookmarks and
@@ -451,6 +458,20 @@ async function runMaintenanceIfDue(): Promise<void> {
   await updateSyncState({ lastMaintenanceAt: new Date().toISOString() });
 }
 
+const COMPACT_INTERVAL_MS = 60 * 60 * 1000;
+const COMPACTED_AT_KEY = "hostedCompactedAt";
+
+/** Keeps a Xenon Account's log short, at most once an hour. A full account is
+ * asked every time, since this is what can make room again. */
+async function compactLogIfDue(device: DeviceRecord): Promise<void> {
+  if (!isHosted(device)) return;
+  const last = (await chrome.storage.session.get(COMPACTED_AT_KEY))[COMPACTED_AT_KEY];
+  const full = lastErrorCode === "storage_quota_exceeded";
+  if (!full && typeof last === "number" && Date.now() - last < COMPACT_INTERVAL_MS) return;
+  await chrome.storage.session.set({ [COMPACTED_AT_KEY]: Date.now() });
+  await compactLog();
+}
+
 async function runPeriodicSync(): Promise<void> {
   // Unregistered installs have nothing to sync, so skip before paying for a
   // connect attempt and a settings fetch.
@@ -468,6 +489,7 @@ async function runPeriodicSync(): Promise<void> {
     await runSyncCycle();
     await updateBadge(await refreshPendingAuthRequests());
     await runMaintenanceIfDue().catch((e) => console.error("Xenon Sync: storage maintenance failed", e));
+    await compactLogIfDue(device).catch((e) => console.warn("Xenon Sync: could not compact the account's log", e));
     await drainRestorePointOutbox();
   } catch (e) {
     console.error("Xenon Sync: periodic sync failed", e);
@@ -528,6 +550,8 @@ type PopupMessage =
   | { type: "RESTORE_ALL_TABS" }
   | { type: "GET_STATUS" }
   | { type: "REFRESH_CAPTURE_CONFIG" }
+  | { type: "PREVIEW_COLLECTIONS" }
+  | { type: "SET_COLLECTIONS"; choices: Pick<HostedChoices, "bookmarks" | "tabs" | "tabGroups"> }
   | { type: "IMPORT_OLDER_HISTORY" }
   | { type: "DEVICE_DISCONNECTED" }
   | { type: "LIST_RESTORE_POINTS" }
@@ -587,6 +611,17 @@ async function handleMessage(message: PopupMessage | undefined): Promise<unknown
       refreshSendTabMenuQuietly();
       return { ok: true };
     }
+    case "PREVIEW_COLLECTIONS":
+      return guarded(async () => ({ bookmarks: await previewBookmarks(), tabs: await countShareableTabs() }));
+    case "SET_COLLECTIONS":
+      return guarded(async () => {
+        if (initialImportInFlight) await initialImportInFlight;
+        await chooseCollections(message.choices);
+        invalidateMemoryCaches();
+        // Detached: a first import outlasts the popup.
+        void initializeCaptureForSettings().catch((e) => console.error("Xenon Sync: capture setup failed", e));
+        return { started: true };
+      });
     case "LIST_SEND_TARGETS": {
       // Also rebuilds the context menu, so opening the popup keeps it fresh.
       try {

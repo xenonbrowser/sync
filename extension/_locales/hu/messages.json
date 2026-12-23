@@ -218,6 +218,9 @@
   "pending_restore": {
     "message": "Visszaállítás"
   },
+  "pending_openCopy": {
+    "message": "Másolat megnyitása"
+  },
   "pending_showMore": {
     "message": "Még {count} megjelenítése"
   },
@@ -834,10 +837,28 @@
     "message": "Ez a böngésző már nem fér hozzá a fiókhoz. Eltávolították, vagy lejárt a hozzáférése. Válaszd le, majd add hozzá újra."
   },
   "hosted_noCollections": {
-    "message": "Csatlakoztatva. Ez a böngésző még nem szinkronizál könyvjelzőket és lapokat a Xenon Accounttal."
+    "message": "Csatlakoztatva. Még semmi sem szinkronizálódik. A Beállításokban választhatod ki, mit szinkronizáljon ez a böngésző."
   },
   "hosted_noRestore": {
-    "message": "Ez a böngésző még nem szinkronizál könyvjelzőket a Xenon Accounttal, ezért visszaállítani sem tudja őket."
+    "message": "Előbb kapcsold be a könyvjelzőket a Beállításokban. A visszaállítási pontok ennek a böngészőnek a könyvjelzőit tartalmazzák."
+  },
+  "hosted_syncHelp": {
+    "message": "A Xenon Account nem szinkronizál előzményeket, bővítményeket és szabálykészleteket."
+  },
+  "hosted_previewing": {
+    "message": "Összehasonlítás a fiókoddal…"
+  },
+  "hosted_mergeConfirm": {
+    "message": "Egyesíted a böngésző könyvjelzőit a fiókoddal? Új ebben a böngészőben: {toBrowser}. Új a fiókodban: {toAccount}. Mindkettőben: {shared}. Semmi sem törlődik."
+  },
+  "hosted_mergeSubmit": {
+    "message": "Egyesítés"
+  },
+  "hosted_tabsConfirm": {
+    "message": "Megosztod az ebben a böngészőben nyitott lapokat a többi eszközöddel? Most nyitva: {count}. A privát ablakokat sosem osztjuk meg."
+  },
+  "hosted_tabsSubmit": {
+    "message": "Lapok megosztása"
   },
   "hosted_kitNeeded": {
     "message": "Nincs ellenőrzött helyreállítási csomagod. Ha most elveszíted az eszközeidet, az adataid is elvesznek. Nyisd meg a beállításokat a javításhoz."
@@ -979,5 +1000,14 @@
   },
   "statusErr_capacity": {
     "message": "Túl sok bejelentkezés van nyitva ehhez a fiókhoz. Jelentkezz ki máshol, vagy próbáld újra 15 perc múlva."
+  },
+  "statusErr_storage_quota_exceeded": {
+    "message": "A fiókod tárhelye megtelt. Amíg nincs hely, semmi új nem tárolódik. A módosításaid megmaradnak ebben a böngészőben."
+  },
+  "statusErr_cursor_exhausted": {
+    "message": "A fiókod nem tud több módosítást fogadni. A módosításaid megmaradnak ebben a böngészőben."
+  },
+  "statusErr_revision_conflict": {
+    "message": "A fiók kulcsai szinkronizálás közben megváltoztak. A Sync hamarosan újrapróbálja."
   }
 }

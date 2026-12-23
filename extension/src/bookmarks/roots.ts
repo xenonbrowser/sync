@@ -95,6 +95,12 @@ export async function standInRootObjectId(chromiumId: string): Promise<string | 
   return rootId ? ROOT_OBJECT_IDS[rootId] : undefined;
 }
 
+/** The roots as they are, for a look that must not create stand-ins. */
+export async function presentRoots(): Promise<Map<string, string>> {
+  const ids = [...Object.entries(platform.nativeRootIds), ...Object.entries(await storedStandIns())];
+  return new Map(ids.map(([rootId, chromiumId]) => [chromiumId, ROOT_OBJECT_IDS[rootId]]));
+}
+
 /** Resolved once per worker. `guard` suppresses capture of the stand-in
  * folders this creates. */
 export function bookmarkRoots(guard: SuppressionGuard): Promise<BookmarkRoots> {

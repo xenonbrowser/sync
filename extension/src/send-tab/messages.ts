@@ -19,6 +19,8 @@ export function failureMessage(t: Translate, result: Extract<SendTabResult, { ok
       return t("sendtab_deviceGone");
     case "rate_limited":
       return t("sendtab_rateLimited");
+    case "rotation_required":
+      return t("statusErr_rotation_required");
     default:
       return t("sendtab_failed", { message: result.message ?? "" });
   }

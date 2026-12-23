@@ -17,6 +17,7 @@ export const READ_MESSAGES = [
   "GET_RESTORE_PROGRESS",
   "GET_RESTORE_POINT_TREE",
   "PREVIEW_RESTORE",
+  "PREVIEW_COLLECTIONS",
   "HANDOFF_SCREEN",
 ];
 
@@ -103,8 +104,20 @@ const hostedReplies = {
   "vault:collect": "pending",
 };
 
-/** A hosted device has no rulesets and nothing of its own to upload. */
-const hostedStatus = { GET_STATUS: { status: "idle", lastSyncAt: ago(3), pendingCount: 0 } };
+/** The same browser with bookmarks and tabs turned on. */
+const syncingDevice = {
+  ...hostedDevice,
+  choices: { bookmarks: true, tabs: true, tabGroups: false, automaticPoints: true },
+};
+
+/** A hosted device has no rulesets and nothing of its own to upload, and does not know which devices are online. */
+const hostedStatus = {
+  GET_STATUS: { status: "idle", lastSyncAt: ago(3), pendingCount: 0 },
+  LIST_SEND_TARGETS: {
+    ok: true,
+    devices: [{ id: "device-2", name: "Linux workstation with a long name in the living room" }],
+  },
+};
 
 const pendingPairing = {
   accountId: hostedDevice.userId,
@@ -162,6 +175,8 @@ const replies = {
       { id: "device-3", name: "Linux workstation with a long name in the living room", online: false },
     ],
   },
+  PREVIEW_COLLECTIONS: { ok: true, bookmarks: { toBrowser: 212, toAccount: 1428, shared: 37 }, tabs: 18 },
+  SET_COLLECTIONS: { ok: true, started: true },
   GET_RESTORE_PROGRESS: { ok: true, progress: { phase: "idle", applied: 0, total: 0 } },
   LIST_RESTORE_POINTS: {
     ok: true,
@@ -206,6 +221,13 @@ const LONG_ERROR =
 
 const settingsView = async (page) => page.locator("#open-settings").click();
 const customServer = async (page) => page.locator("#custom-server > summary").click();
+/** The list is the extension's own database, which the first visit creates. */
+const remoteTabs = async (page) => {
+  await page.locator("#open-restore-points").waitFor();
+  await page.evaluate(seedRemoteTabs);
+  await page.reload();
+  await page.locator(".restore-item").last().scrollIntoViewIfNeeded();
+};
 const bottom = (selector) => async (page) => page.locator(selector).scrollIntoViewIfNeeded();
 
 export const PAGES = {
@@ -265,13 +287,7 @@ export const PAGES = {
       name: "status-tabs",
       device,
       ready: ".restore-item",
-      // The list is the extension's own database, which the first visit creates.
-      prepare: async (page) => {
-        await page.locator("#open-restore-points").waitFor();
-        await page.evaluate(seedRemoteTabs);
-        await page.reload();
-        await page.locator(".restore-item").last().scrollIntoViewIfNeeded();
-      },
+      prepare: remoteTabs,
     },
     {
       name: "settings",
@@ -415,7 +431,7 @@ export const PAGES = {
     },
     {
       name: "account-status",
-      device: hostedDevice,
+      device: syncingDevice,
       messages: hostedStatus,
       ready: ".auth-request",
       hosted: {
@@ -430,14 +446,50 @@ export const PAGES = {
       },
     },
     {
-      name: "account-settings",
+      name: "account-status-new",
       device: hostedDevice,
+      messages: hostedStatus,
+      ready: "[data-xn-status]",
+    },
+    {
+      name: "account-tabs",
+      device: syncingDevice,
+      messages: hostedStatus,
+      ready: ".restore-item",
+      prepare: remoteTabs,
+      verify: async (page, problem) => {
+        const copies = await page.getByRole("button", { name: "Open a copy" }).count();
+        if (copies !== (await page.locator(".restore-item").count())) problem("A tab can't be opened as a copy");
+        if (await page.getByText("Restore all").count()) problem("The other devices' tabs can all be restored at once");
+      },
+    },
+    {
+      name: "account-settings",
+      device: syncingDevice,
       path: "popup.html?account=1",
       ready: "#export-account",
+      verify: async (page, problem) => {
+        for (const name of ["Bookmarks", "Tabs", "Tab Groups", "Automatic restore points", "Notifications"])
+          if ((await page.getByRole("switch", { name, exact: true }).count()) !== 1) problem(`No switch named ${name}`);
+      },
+    },
+    {
+      name: "account-merge",
+      device: hostedDevice,
+      path: "popup.html?account=1",
+      ready: "dialog[open]",
+      prepare: async (page) => page.locator("#syncBookmarks").press("Space"),
+      verify: async (page, problem) => {
+        await page.keyboard.press("Escape");
+        await page.locator("dialog").waitFor({ state: "detached" });
+        if (await page.locator("#syncBookmarks").isChecked()) problem("Cancelling the merge left bookmarks on");
+        if ((await page.evaluate(() => globalThis.sentMessages)).includes("SET_COLLECTIONS"))
+          problem("Cancelling the merge started it");
+      },
     },
     {
       name: "account-settings-end",
-      device: hostedDevice,
+      device: syncingDevice,
       path: "popup.html?account=1",
       ready: "#export-account",
       prepare: bottom("#about"),

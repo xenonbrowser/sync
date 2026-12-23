@@ -60,8 +60,9 @@
       "suites": []
     },
     { "paths": [".github/test-rules/hosted.json", ".github/test-rules/hosted-baseline.json"], "suites": ["hosted"] },
-    { "paths": ["conformance/**", "hosted/tests/**"], "suites": ["server", "hosted", "conformance", "js"] },
-    { "paths": ["hosted/**", "hosted/**/.*"], "suites": ["hosted", "js"] },
+    { "paths": ["conformance/**"], "suites": ["server", "hosted", "conformance", "js"] },
+    { "paths": ["hosted/tests/**"], "suites": ["server", "extension", "hosted", "conformance", "js"] },
+    { "paths": ["hosted/**", "hosted/**/.*"], "suites": ["extension", "hosted", "js"] },
     {
       "paths": ["web/src/vault/fixtures/protocol-v1.json"],
       "suites": ["server", "extension", "hosted", "web", "conformance", "js"]

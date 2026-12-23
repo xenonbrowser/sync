@@ -204,12 +204,15 @@ device must be Chromium-based.
 the account portal for two synthetic origins and drives them in throwaway
 Chromium profiles against a local Convex backend: opting in, a passkey-only
 sign-up, setup and the kit check, a second browser that is denied, cancelled
-and approved, the portal's Vault and a rename, export, removal with a key
-change, disconnecting, and recovery with the kit. It checks that the extension
-sends nothing before opting in or after disconnecting, and that no request holds
-a kit or a device name. It resolves every other host to nothing. Sign-in with
-Apple, Google, GitHub and email needs a provider and is covered by
-[Hosted tests](docs/testing.md#hosted-accounts-hosted). CI doesn't run it.
+and approved, merging bookmarks both browsers had, sharing and sending tabs, a
+restore point made in one browser and restored in the other, the portal's Vault
+with a new bookmark and a rename, export, removal with a key change,
+disconnecting, and recovery with the kit. It checks that the extension sends
+nothing before opting in or after disconnecting, and that no request holds a
+kit, a device name, a bookmark or a tab. It resolves every other host to
+nothing. Sign-in with Apple, Google, GitHub and email needs a provider and is
+covered by [Hosted tests](docs/testing.md#hosted-accounts-hosted). CI doesn't
+run it.
 
 ```bash
 # from hosted/, in a fresh local checkout with no deployment configured

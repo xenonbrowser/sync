@@ -1,8 +1,10 @@
 // What the popup shows while a restore runs, and the flag the automatic
 // triggers check so a restore's own deletions don't make a point.
+import type { HeldReason } from "../sync/types";
 import type { PlanCounts, RestoreMode } from "./planner";
 
 export type RestoreErrorCode =
+  | HeldReason
   | "not_connected"
   | "unavailable"
   | "restore_in_progress"

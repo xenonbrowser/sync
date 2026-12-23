@@ -218,6 +218,9 @@
   "pending_restore": {
     "message": "Wiederherstellen"
   },
+  "pending_openCopy": {
+    "message": "Kopie öffnen"
+  },
   "pending_showMore": {
     "message": "{count} weitere anzeigen"
   },
@@ -834,10 +837,28 @@
     "message": "Dieser Browser hat keinen Zugriff mehr auf das Konto. Er wurde entfernt oder sein Zugriff ist abgelaufen. Trenne ihn und füge ihn erneut hinzu."
   },
   "hosted_noCollections": {
-    "message": "Verbunden. Dieser Browser synchronisiert Lesezeichen und Tabs noch nicht mit einem Xenon Account."
+    "message": "Verbunden. Noch wird nichts synchronisiert. Wähle in den Einstellungen, was dieser Browser synchronisiert."
   },
   "hosted_noRestore": {
-    "message": "Dieser Browser synchronisiert Lesezeichen noch nicht mit einem Xenon Account und kann sie daher auch nicht wiederherstellen."
+    "message": "Aktiviere zuerst Lesezeichen in den Einstellungen. Wiederherstellungspunkte enthalten die Lesezeichen dieses Browsers."
+  },
+  "hosted_syncHelp": {
+    "message": "Ein Xenon Account synchronisiert weder Verlauf noch Erweiterungen oder Regelsätze."
+  },
+  "hosted_previewing": {
+    "message": "Vergleich mit deinem Konto…"
+  },
+  "hosted_mergeConfirm": {
+    "message": "Lesezeichen dieses Browsers mit deinem Konto zusammenführen? Neu in diesem Browser: {toBrowser}. Neu in deinem Konto: {toAccount}. In beiden: {shared}. Es wird nichts gelöscht."
+  },
+  "hosted_mergeSubmit": {
+    "message": "Zusammenführen"
+  },
+  "hosted_tabsConfirm": {
+    "message": "Die in diesem Browser geöffneten Tabs mit deinen anderen Geräten teilen? Jetzt geöffnet: {count}. Private Fenster werden nie geteilt."
+  },
+  "hosted_tabsSubmit": {
+    "message": "Tabs teilen"
   },
   "hosted_kitNeeded": {
     "message": "Du hast kein geprüftes Wiederherstellungskit. Verlierst du jetzt deine Geräte, sind deine Daten weg. Öffne die Einstellungen, um das zu beheben."
@@ -979,5 +1000,14 @@
   },
   "statusErr_capacity": {
     "message": "Für dieses Konto sind zu viele Anmeldungen offen. Melde dich anderswo ab oder versuche es in 15 Minuten erneut."
+  },
+  "statusErr_storage_quota_exceeded": {
+    "message": "Der Speicher deines Kontos ist voll. Neues wird erst gespeichert, wenn wieder Platz ist. Deine Änderungen bleiben in diesem Browser erhalten."
+  },
+  "statusErr_cursor_exhausted": {
+    "message": "Dein Konto kann keine weiteren Änderungen aufnehmen. Deine Änderungen bleiben in diesem Browser erhalten."
+  },
+  "statusErr_revision_conflict": {
+    "message": "Die Schlüssel des Kontos haben sich beim Synchronisieren geändert. Sync versucht es gleich erneut."
   }
 }

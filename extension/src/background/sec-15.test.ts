@@ -48,7 +48,7 @@ vi.mock("../bookmarks", () => ({
   materializeWaitingLazyRoots: vi.fn(async () => {}),
   registerCapture: vi.fn(),
   setBookmarkCaptureEnabled: vi.fn(),
-  setLinkExistingBookmarks: vi.fn(),
+  importAccountBookmarks: vi.fn((download: () => Promise<void>) => download()),
   sweepStaleBookmarkMappingsOnce: vi.fn(async () => {}),
 }));
 
