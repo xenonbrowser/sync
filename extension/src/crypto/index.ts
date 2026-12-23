@@ -98,7 +98,7 @@ export function fromB64Fallback(value: string): Uint8Array {
 }
 
 // Native Uint8Array.toBase64/fromBase64 (Chrome 133+) are far faster, but
-// the manifest's minimum is Chrome 116, which lacks them, so they are
+// the manifest's minimum is Chrome 120, which lacks them, so they are
 // feature-detected at runtime, never version-gated. Before being trusted
 // they must reproduce these vectors, which cover alphabet indices 62/63
 // ("-"/"_") where a wrong `alphabet` option would diverge; any mismatch or

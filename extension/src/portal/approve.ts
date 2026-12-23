@@ -25,7 +25,10 @@ if (kind === "folder.delete") {
       ? `Allow Xenon Account to permanently delete "${folderName}" and its ${items} ${noun}? This deletion syncs to your connected devices.`
       : `Allow Xenon Account to permanently delete this folder and its ${items} ${noun}? This deletion syncs to your connected devices.`;
   }
-  if (approveEl) approveEl.textContent = "Delete folder";
+  if (approveEl) {
+    approveEl.textContent = "Delete folder";
+    approveEl.dataset.xnButton = "danger";
+  }
 }
 
 export {};

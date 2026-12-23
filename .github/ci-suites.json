@@ -71,6 +71,7 @@
     { "paths": ["third-party-licenses.ts"], "suites": ["extension", "web", "js"] },
     { "paths": [".oxlintrc.json", ".oxfmtrc.json"], "suites": ["js"] },
     { "paths": ["extension/**", "extension/**/.*"], "suites": ["extension", "js"] },
+    { "paths": ["web/scripts/build-design-static.mjs"], "suites": ["extension", "web", "js"] },
     { "paths": ["web/**", "web/**/.*"], "suites": ["web", "js"] },
     { "paths": ["standalone/*.mjs"], "suites": ["js"] }
   ]

@@ -8,7 +8,7 @@
 browser. It syncs bookmarks, history, and (optionally) open tabs and tab
 groups across your devices, through a server you run yourself.
 
-Works with **Helium** and other Chromium browsers (116+), and **Firefox**
+Works with **Helium** and other Chromium browsers (120+), and **Firefox**
 desktop (159+).
 
 - **You own the data.** Keep data in PostgreSQL or run one server with [SQLite on local disk](docs/deployment.md#sqlite).

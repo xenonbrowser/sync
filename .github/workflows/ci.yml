@@ -284,7 +284,9 @@ jobs:
         run: cargo audit
 
   extension:
-    name: extension / test (typecheck, tests, build)
+    name: extension / test (typecheck, tests, build, design)
+    env:
+      PLAYWRIGHT_BROWSERS: chromium firefox
     needs: changes
     if: needs.changes.outputs.extension == 'true'
     runs-on: ubuntu-24.04
@@ -315,9 +317,31 @@ jobs:
       - run: pnpm run build:firefox
       # Mozilla's validator, the same checks AMO runs on upload.
       - run: pnpm dlx web-ext@10.8.0 lint --source-dir dist-firefox
+      - &playwright-cache
+        name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_BROWSERS }}-${{ hashFiles('pnpm-lock.yaml') }}
+      # Both design audits use the Playwright version the dashboard pins.
+      - &playwright-install
+        name: Install Playwright browsers for design audit
+        env:
+          CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: |
+          read -ra browsers <<<"$PLAYWRIGHT_BROWSERS"
+          if [[ "$CACHE_HIT" == "true" ]]; then
+            pnpm --dir ../web exec playwright-core install-deps "${browsers[@]}"
+          else
+            pnpm --dir ../web exec playwright-core install --with-deps "${browsers[@]}"
+          fi
+      - run: pnpm run design:check
 
   web:
     name: web / test (typecheck, tests, build, design)
+    env:
+      PLAYWRIGHT_BROWSERS: chromium
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-24.04
@@ -333,21 +357,8 @@ jobs:
       - *suite-rules
       - *vitest-checks
       - run: pnpm run build
-      - name: Cache Playwright Chromium
-        id: playwright-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-      - name: Install Playwright Chromium for design audit
-        env:
-          CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
-        run: |
-          if [[ "$CACHE_HIT" == "true" ]]; then
-            pnpm exec playwright-core install-deps chromium
-          else
-            pnpm exec playwright-core install --with-deps chromium
-          fi
+      - *playwright-cache
+      - *playwright-install
       - run: pnpm run design:check
 
   hosted:

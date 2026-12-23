@@ -1,0 +1,300 @@
+/* Styles of the extension's own pages, popup.html and portal-approve.html. The
+   shared design system supplies tokens, themes and controls; this layer holds
+   only the extension's compact layout. No web page loads it: the content script
+   ships without a stylesheet. */
+@layer xenon.tokens, xenon.base, xenon.controls, extension;
+@import "@xenonbrowser/design/styles/index.css";
+
+@layer extension {
+  * {
+    box-sizing: border-box;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+
+  body {
+    margin: 0;
+  }
+
+  /* A browser sizes the popup to this box, at most 800 by 600 pixels. The width
+     never depends on the viewport, which starts out near zero. */
+  .popup {
+    display: flex;
+    flex-direction: column;
+    inline-size: 21.25rem;
+    max-block-size: 600px;
+  }
+
+  .popup > header {
+    display: flex;
+    align-items: center;
+    gap: var(--xn-space-2);
+    /* As tall with its icon buttons as without. */
+    min-block-size: 3.5rem;
+    padding: var(--xn-space-2) var(--xn-space-4);
+    border-block-end: 1px solid var(--xn-color-border-subtle);
+  }
+
+  .popup > header h1 {
+    flex: 1;
+    margin: 0;
+    font-size: var(--xn-text-sm);
+  }
+
+  .brand-symbol {
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    border-radius: var(--xn-radius-sm);
+    background:
+      url("@xenonbrowser/design/assets/symbol.svg") center / 1.125rem no-repeat,
+      linear-gradient(180deg, var(--xn-brand-indigo-800), var(--xn-brand-indigo-950));
+  }
+
+  #header-actions {
+    display: flex;
+    gap: var(--xn-space-1);
+  }
+
+  .popup > main {
+    min-block-size: 0;
+    padding: var(--xn-space-4);
+    overflow-y: auto;
+    /* Keeps the focus ring of a control scrolled to the edge in view. */
+    scroll-padding-block: var(--xn-space-2);
+  }
+
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--xn-space-3);
+    min-inline-size: 0;
+  }
+
+  :is(h1, h2, p) {
+    margin: 0;
+  }
+
+  .view-title {
+    font-size: var(--xn-text-base);
+    font-weight: var(--xn-weight-semibold);
+    line-height: var(--xn-leading-snug);
+  }
+
+  .view-subtitle {
+    font-size: var(--xn-text-sm);
+    color: var(--xn-color-text-secondary);
+  }
+
+  fieldset {
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  legend,
+  .section-label {
+    padding: 0;
+    font-size: var(--xn-text-sm);
+    font-weight: var(--xn-weight-semibold);
+    line-height: var(--xn-leading-snug);
+  }
+
+  legend {
+    margin-block-end: var(--xn-space-2);
+  }
+
+  fieldset,
+  .section-label {
+    margin-block-start: var(--xn-space-2);
+  }
+
+  main [data-xn-link] {
+    font-size: var(--xn-text-sm);
+  }
+
+  .item-meta {
+    font-size: var(--xn-text-xs);
+    color: var(--xn-color-text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  [data-xn-button] > .item-meta {
+    white-space: nowrap;
+  }
+
+  /* Pointer-sized rows: the shared 44px row height is for touch screens. */
+  [data-xn-switch-row] {
+    min-block-size: var(--xn-control-height);
+  }
+
+  [data-xn-row] {
+    flex-wrap: nowrap;
+    padding-inline: 0;
+  }
+
+  [data-xn-row-main] {
+    flex-basis: 0;
+  }
+
+  [data-xn-code-block] {
+    padding-block: var(--xn-space-2);
+    font-size: var(--xn-text-base);
+    letter-spacing: var(--xn-tracking-wide);
+  }
+
+  [data-xn-dialog] {
+    font-size: var(--xn-text-sm);
+  }
+
+  .status-card,
+  .account-row,
+  .button-row,
+  .link-row {
+    display: flex;
+    align-items: center;
+    gap: var(--xn-space-2);
+  }
+
+  .status-card > .status-text,
+  .account-row > :first-child {
+    flex: 1;
+    min-inline-size: 0;
+    font-size: var(--xn-text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .account-row > .section-label {
+    margin: 0;
+  }
+
+  .status-text strong,
+  .status-message strong {
+    display: block;
+    font-weight: var(--xn-weight-semibold);
+  }
+
+  .button-row > * {
+    flex: 1;
+  }
+
+  .link-row {
+    flex-wrap: wrap;
+    gap: var(--xn-space-1) var(--xn-space-4);
+    font-size: var(--xn-text-sm);
+  }
+
+  .dot {
+    flex: none;
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    border-radius: var(--xn-radius-pill);
+    background: var(--xn-color-success);
+  }
+
+  .dot.syncing {
+    background: var(--xn-color-warning);
+    animation: xn-pulse 1.1s var(--xn-ease-standard) infinite alternate;
+  }
+
+  .dot.error {
+    background: var(--xn-color-danger);
+  }
+
+  .auth-request,
+  .status-message {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .status-message {
+    gap: 0;
+  }
+
+  .auth-request .item-meta {
+    color: inherit;
+  }
+
+  .auth-request.password-reset .consequence {
+    font-weight: var(--xn-weight-semibold);
+  }
+
+  .restore-item .item-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .item-list.scroll,
+  .choices > div {
+    max-block-size: 10rem;
+    overflow-y: auto;
+  }
+
+  .choices > [data-xn-check] {
+    display: flex;
+  }
+
+  .folders .folders {
+    margin-inline-start: var(--xn-space-4);
+  }
+
+  .folder {
+    display: flex;
+    align-items: center;
+  }
+
+  .folder > .name {
+    flex: 1;
+    justify-content: flex-start;
+    text-align: start;
+  }
+
+  /* As wide as a toggle, so folders without subfolders line up. */
+  .folder > .name:first-child {
+    margin-inline-start: var(--xn-control-height-sm);
+  }
+
+  .folder [aria-expanded="true"] > svg {
+    rotate: 90deg;
+  }
+
+  [dir="rtl"] .folder [aria-expanded="true"] > svg {
+    rotate: -90deg;
+  }
+
+  progress {
+    inline-size: 100%;
+    accent-color: var(--xn-color-accent);
+  }
+
+  /* Arrows point the other way in right-to-left languages. */
+  [dir="rtl"] .arrow {
+    transform: scaleX(-1);
+  }
+
+  .portal {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: var(--xn-space-4);
+    min-block-size: 100dvh;
+    padding: var(--xn-space-5);
+  }
+
+  .portal .origin {
+    font-family: var(--xn-font-mono);
+    font-size: var(--xn-text-xs);
+    overflow-wrap: anywhere;
+  }
+
+  .portal .button-row {
+    justify-content: flex-end;
+  }
+
+  .portal .button-row > * {
+    flex: none;
+  }
+}

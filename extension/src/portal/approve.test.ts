@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface FakeElement {
   textContent: string;
+  dataset: Record<string, string>;
   disabled: boolean;
   listeners: Map<string, () => void>;
   addEventListener: (type: string, listener: () => void) => void;
@@ -9,7 +10,7 @@ interface FakeElement {
 
 function fakeElement(): FakeElement {
   const listeners = new Map<string, () => void>();
-  return { textContent: "", disabled: false, listeners, addEventListener: (t, l) => listeners.set(t, l) };
+  return { textContent: "", dataset: {}, disabled: false, listeners, addEventListener: (t, l) => listeners.set(t, l) };
 }
 
 async function loadApprovePage(kind: string) {

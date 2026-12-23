@@ -27,7 +27,8 @@ sync behavior, and update them in the same change as the code.
 [`docs/testing.md`](docs/testing.md) says where each suite lives: server integration tests on a disposable PostgreSQL,
 the extension and dashboard checks, and the cross-client crypto fixtures.
 
-**Shared design system.** The React dashboard (`web/`) and independent static builds consume `@xenonbrowser/design`
+**Shared design system.** The React dashboard (`web/`), the extension's own pages (`extension/`) and independent
+static builds consume `@xenonbrowser/design`
 from the single workspace `catalog:` pin in [`pnpm-workspace.yaml`](pnpm-workspace.yaml).
 - Import `@xenonbrowser/design/styles/index.css` only through [`web/src/index.css`](web/src/index.css) with cascade
   layers declared in order (`@layer theme, base, xenon.tokens, xenon.base, xenon.controls, components, utilities;`),
@@ -40,6 +41,10 @@ from the single workspace `catalog:` pin in [`pnpm-workspace.yaml`](pnpm-workspa
   `data-xn-theme="light"` toggle), Xenon brand mark, language selector, skip link, and localized GPLv3 legal notices
   (`/LICENSE`, `/NOTICE.md`, and source repository link) from one place. Preserve `.recovery-kit-print` print
   isolation.
+- The extension's pages load only [`extension/src/ui.css`](extension/src/ui.css), which imports the shared stylesheet in
+  the same layer order. Style them with the `data-xn-*` controls and `--xn-*` tokens, build buttons and status lines with
+  [`controls.ts`](extension/src/popup/controls.ts), and never inject a stylesheet into a visited page. Run
+  `pnpm --dir extension run design:check` after changing them.
 - For independent static consumers (such as the status page), export the pinned static asset bundle via
   `pnpm --dir web run design:static -- --out <dir>` instead of adding a second design dependency or requiring the
   dashboard API/auth runtime.

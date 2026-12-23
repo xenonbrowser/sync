@@ -1094,9 +1094,9 @@ try {
 
     await newest().getByRole("button", { name: "Restore…", exact: true }).click();
     await p.getByRole("button", { name: "Preview", exact: true }).waitFor({ timeout: 30_000 });
-    await p.locator("label.row", { hasText: "One folder" }).click();
+    await p.locator("label", { hasText: "One folder" }).click();
     await p.getByRole("button", { name: UI_FOLDER, exact: true }).click();
-    await p.locator("label.row", { hasText: "Exact:" }).click();
+    await p.locator("label", { hasText: "Exact:" }).click();
     await p.getByRole("button", { name: "Preview", exact: true }).click();
     const previewReady = await waitFor(
       async () =>
@@ -1438,7 +1438,7 @@ try {
     };
 
     const cardA = await resetCard(ca);
-    const shownA = cardA ? (await cardA.locator(".fingerprint").first().textContent())?.trim() : undefined;
+    const shownA = cardA ? (await cardA.locator("[data-xn-code-block]").first().textContent())?.trim() : undefined;
     check(
       "reset: A shows the request with the same phrase",
       !!requestPhrase && requestPhrase === shownA,
@@ -1446,14 +1446,14 @@ try {
     );
     check(
       "reset: the first approval carries no key phrase",
-      cardA ? (await cardA.locator(".fingerprint").count()) === 1 : false,
+      cardA ? (await cardA.locator("[data-xn-code-block]").count()) === 1 : false,
     );
     if (cardA) await cardA.getByRole("button", { name: "Approve" }).click();
 
     const cardB = await resetCard(cb);
     const keyPhrase =
-      cardB && (await cardB.locator(".fingerprint").count()) === 2
-        ? (await cardB.locator(".fingerprint").nth(1).textContent())?.trim()
+      cardB && (await cardB.locator("[data-xn-code-block]").count()) === 2
+        ? (await cardB.locator("[data-xn-code-block]").nth(1).textContent())?.trim()
         : undefined;
     check("reset: B asks as the second approver and shows the key check phrase", !!keyPhrase, keyPhrase ?? "");
     if (cardB) await cardB.getByRole("button", { name: "Approve" }).click();
@@ -1692,7 +1692,7 @@ try {
       },
       { timeout: 60_000, interval: 500 },
     );
-    const shownA = card ? (await card.locator(".fingerprint").first().textContent())?.trim() : undefined;
+    const shownA = card ? (await card.locator("[data-xn-code-block]").first().textContent())?.trim() : undefined;
     check(
       "connect by approval: A shows B's request with the same phrase",
       !!phraseB && phraseB === shownA,
@@ -1701,8 +1701,8 @@ try {
     // A shows the account key's check phrase; B shows it after the approval
     // and the user continues only if the two match.
     const keyPhraseA =
-      card && (await card.locator(".fingerprint").count()) === 2
-        ? (await card.locator(".fingerprint").nth(1).textContent())?.trim()
+      card && (await card.locator("[data-xn-code-block]").count()) === 2
+        ? (await card.locator("[data-xn-code-block]").nth(1).textContent())?.trim()
         : undefined;
     if (card) await card.getByRole("button", { name: "Approve" }).click();
     await cb.popup.waitForSelector("#key-check", { timeout: 60_000 }).catch(() => {});
@@ -1764,7 +1764,7 @@ try {
     },
     { timeout: 60_000, interval: 500 },
   );
-  const shown = request ? (await request.locator(".fingerprint").first().textContent())?.trim() : undefined;
+  const shown = request ? (await request.locator("[data-xn-code-block]").first().textContent())?.trim() : undefined;
   check(
     "login with device: A shows the request with the same phrase",
     !!phrase && phrase === shown,

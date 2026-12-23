@@ -30,8 +30,8 @@ SOFTWARE.
 
 ## Bundled design assets and fonts
 
-The web dashboard bundles `@xenonbrowser/design`, including the `Unbounded`
-variable display font:
+The web dashboard and the browser extension bundle `@xenonbrowser/design`,
+including the `Unbounded` variable display font:
 
 - `Unbounded.woff2`: Copyright 2022 The Unbounded Project Authors
   (https://github.com/googlefonts/unbounded), licensed under the SIL Open Font

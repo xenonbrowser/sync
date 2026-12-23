@@ -43,6 +43,7 @@ import {
 } from "../crypto";
 import { retentionCutoffMs } from "../util/retention";
 import { assertSecureServerUrl, InsecureServerUrlError } from "./serverUrl";
+import { button, iconButton, setStatus, STATUS_LINE_HTML, statusLine } from "./controls";
 import { renderRestorePointsView } from "./restore-points";
 import { failureMessage } from "../send-tab/messages";
 import type { SendTabResult } from "../send-tab/send";
@@ -241,8 +242,17 @@ function thWithLink(key: string, linkHtml: string): string {
 }
 
 function showError(status: HTMLElement, message: string): void {
-  status.classList.add("error");
-  status.textContent = message;
+  setStatus(status, message, "error");
+}
+
+/** A labelled form control. Both arguments are already escaped markup. */
+function fieldHtml(label: string, control: string): string {
+  return `<label data-xn-field><span data-xn-label>${label}</span>${control}</label>`;
+}
+
+/** A labelled on/off setting. `rowAttributes` go on the row. */
+function switchHtml(id: string, label: string, rowAttributes = ""): string {
+  return `<label class="switch" data-xn-switch-row ${rowAttributes}><span>${label}</span><input type="checkbox" role="switch" id="${id}" data-xn-switch /></label>`;
 }
 
 function escapeAttr(value: string): string {
@@ -250,37 +260,36 @@ function escapeAttr(value: string): string {
 }
 
 // window.confirm() ignores the popup's fixed width and can clip its buttons
-// out of reach, so the dialog is rendered inside the popup instead.
+// out of reach, so the dialog is rendered inside the popup instead. As a modal
+// <dialog>, it keeps the focus inside, closes on Escape and gives the focus back.
 function showConfirmDialog(message: string, confirmLabel = t("common_disconnect")): Promise<boolean> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
-    overlay.innerHTML = `
-      <div class="modal-card">
-        <p>${escapeAttr(message)}</p>
-        <div class="modal-actions">
-          <button class="ghost" id="modal-cancel">${th("common_cancel")}</button>
-          <button class="danger" id="modal-confirm">${escapeAttr(confirmLabel)}</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-
-    const close = (result: boolean) => {
-      overlay.remove();
-      resolve(result);
-    };
-    overlay.querySelector("#modal-cancel")!.addEventListener("click", () => close(false));
-    overlay.querySelector("#modal-confirm")!.addEventListener("click", () => close(true));
+    const dialog = document.createElement("dialog");
+    dialog.dataset.xnDialog = "";
+    dialog.setAttribute("role", "alertdialog");
+    dialog.setAttribute("aria-labelledby", "modal-message");
+    const text = document.createElement("p");
+    text.id = "modal-message";
+    text.dataset.xnDialogBody = "";
+    text.textContent = message;
+    const actions = document.createElement("div");
+    actions.dataset.xnDialogActions = "";
+    const cancel = button(t("common_cancel"), "ghost");
+    cancel.id = "modal-cancel";
+    cancel.addEventListener("click", () => dialog.close());
+    const confirm = button(confirmLabel, "danger");
+    confirm.id = "modal-confirm";
+    confirm.addEventListener("click", () => dialog.close("confirm"));
+    actions.append(cancel, confirm);
+    dialog.append(text, actions);
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "confirm");
+    });
+    document.body.append(dialog);
+    dialog.showModal();
   });
 }
-
-const GEAR_ICON =
-  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82A1.65 1.65 0 0 0 3 9.09H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 4.6a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>';
-const HISTORY_ICON =
-  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/></svg>';
-const BACK_ICON =
-  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>';
 
 /** The language picker: "browser default" or one of the languages, each
  * named in itself. */
@@ -293,7 +302,7 @@ async function languageFieldHtml(): Promise<string> {
       (l) => `<option value="${l.code}"${selected === l.code ? " selected" : ""}>${escapeAttr(l.name)}</option>`,
     ),
   ];
-  return `<label class="field"><span>${th("language_label")}</span><select id="uiLanguage">${options.join("")}</select></label>`;
+  return fieldHtml(th("language_label"), `<select id="uiLanguage" data-xn-select>${options.join("")}</select>`);
 }
 
 /** `beforeChange` runs first, to save what the user typed: the view is drawn
@@ -332,6 +341,17 @@ function defaultDeviceName(): string {
   return `${platform} - Helium`;
 }
 
+/** A titled part of the status view. */
+function createSection(title = ""): { section: HTMLElement; label: HTMLElement } {
+  const section = document.createElement("section");
+  section.className = "stack";
+  const label = document.createElement("h2");
+  label.className = "section-label";
+  label.textContent = title;
+  section.append(label);
+  return { section, label };
+}
+
 // Rendering every pending tab would make each popup open janky for devices
 // with hundreds of tabs; the rest load on "Show more".
 const PENDING_RESTORE_PAGE_SIZE = 15;
@@ -350,29 +370,27 @@ function renderPendingTabRestores(
 ): HTMLElement | null {
   if (initial.length === 0 && totalCount === 0) return null;
 
-  const section = document.createElement("div");
-  const label = document.createElement("div");
-  label.className = "section-label";
-  const restoreAllButton = document.createElement("button");
+  const { section, label } = createSection();
+  const restoreAllButton = button("");
   let remainingCount = totalCount;
   const updateCount = () => {
     label.textContent = t("pending_header", { count: remainingCount });
     restoreAllButton.textContent = t("pending_restoreAll", { count: remainingCount });
   };
   updateCount();
-  section.appendChild(label);
 
   const list = document.createElement("ul");
-  list.className = "item-list";
+  list.className = "item-list scroll";
+  list.dataset.xnList = "";
 
   const showRestoreError = (err: unknown) => {
     let error = section.querySelector<HTMLElement>(".restore-error");
     if (!error) {
-      error = document.createElement("div");
-      error.className = "status-message error restore-error";
+      error = statusLine();
+      error.classList.add("restore-error");
       section.appendChild(error);
     }
-    error.textContent = t("pending_failed", { message: errorMessage(err) });
+    showError(error, t("pending_failed", { message: errorMessage(err) }));
   };
 
   const renderedObjectIds = new Set<string>();
@@ -380,20 +398,19 @@ function renderPendingTabRestores(
     if (renderedObjectIds.has(objectId)) return;
     renderedObjectIds.add(objectId);
     const item = document.createElement("li");
-    item.className = "item restore-item";
+    item.className = "restore-item";
+    item.dataset.xnRow = "";
 
     const info = document.createElement("div");
     info.className = "item-title";
+    info.dataset.xnRowTitle = "";
     info.textContent = payload.title || payload.url;
     info.title = payload.url;
 
-    const restoreButton = document.createElement("button");
-    restoreButton.className = "restore-button";
-    restoreButton.textContent = t("pending_restore");
+    const restoreButton = iconButton("restore", t("pending_restore"));
     restoreButton.addEventListener("click", () => {
       void (async () => {
         restoreButton.disabled = true;
-        restoreButton.textContent = t("pending_restoring");
         section.querySelector(".restore-error")?.remove();
         try {
           await onRestore(objectId);
@@ -407,7 +424,6 @@ function renderPendingTabRestores(
         } catch (err) {
           // Keep the row so the user can retry.
           restoreButton.disabled = false;
-          restoreButton.textContent = t("pending_restore");
           showRestoreError(err);
         }
       })();
@@ -424,9 +440,7 @@ function renderPendingTabRestores(
 
   if (totalCount > initial.length) {
     const hiddenAtRender = totalCount - initial.length;
-    const showMoreButton = document.createElement("button");
-    showMoreButton.className = "ghost";
-    showMoreButton.textContent = t("pending_showMore", { count: hiddenAtRender });
+    const showMoreButton = button(t("pending_showMore", { count: hiddenAtRender }), "ghost");
     showMoreButton.addEventListener("click", () => {
       showMoreButton.disabled = true;
       void (async () => {
@@ -452,7 +466,7 @@ async function render(): Promise<void> {
   stopDeviceLoginPolling();
   const device = await getDevice();
   if (!device) {
-    headerActions.innerHTML = "";
+    headerActions.replaceChildren();
     const pendingLogin = await loadPendingDeviceLogin();
     if (pendingLogin) {
       await renderDeviceLoginWait(pendingLogin);
@@ -464,7 +478,7 @@ async function render(): Promise<void> {
   if (connectedView === "settings") {
     await renderSettings(device);
   } else if (connectedView === "restorePoints") {
-    renderHeaderButton("back-to-status", t("header_back"), BACK_ICON, "status");
+    renderHeaderButtons(backButton());
     await renderRestorePointsView(app, { rerender: render, confirm: showConfirmDialog });
   } else {
     await renderStatusView(device);
@@ -486,27 +500,27 @@ async function renderSetup(): Promise<void> {
   app.innerHTML = `
     <h2 class="view-title">${th("setup_title")}</h2>
     <p class="view-subtitle">${th("setup_subtitle")}</p>
-    <form id="setup-form">
-      <label class="field">
-        <span>${th("setup_serverUrl")}</span>
-        <input type="text" id="serverUrl" placeholder="https://sync.example.com" value="${escapeAttr(draft.serverUrl ?? "")}" required />
-      </label>
-      <label class="field">
-        <span>${th("setup_email")}</span>
-        <input type="email" id="email" value="${escapeAttr(draft.email ?? "")}" required />
-      </label>
-      <label class="field">
-        <span>${th("setup_password")}</span>
-        <input type="password" id="password" value="${escapeAttr(password)}" required />
-      </label>
-      <label class="field">
-        <span>${th("setup_deviceName")}</span>
-        <input type="text" id="deviceName" value="${escapeAttr(draft.deviceName ?? defaultDeviceName())}" required />
-      </label>
-      <button type="submit" class="primary">${th("setup_connect")}</button>
-      <button type="button" id="device-login" class="ghost">${th("setup_deviceLoginInstead")}</button>
+    <form id="setup-form" class="stack">
+      ${fieldHtml(
+        th("setup_serverUrl"),
+        `<input type="text" id="serverUrl" data-xn-input placeholder="https://sync.example.com" value="${escapeAttr(draft.serverUrl ?? "")}" required />`,
+      )}
+      ${fieldHtml(
+        th("setup_email"),
+        `<input type="email" id="email" data-xn-input value="${escapeAttr(draft.email ?? "")}" required />`,
+      )}
+      ${fieldHtml(
+        th("setup_password"),
+        `<input type="password" id="password" data-xn-input value="${escapeAttr(password)}" required />`,
+      )}
+      ${fieldHtml(
+        th("setup_deviceName"),
+        `<input type="text" id="deviceName" data-xn-input value="${escapeAttr(draft.deviceName ?? defaultDeviceName())}" required />`,
+      )}
+      <button type="submit" data-xn-button="primary">${th("setup_connect")}</button>
+      <button type="button" id="device-login" data-xn-button="ghost">${th("setup_deviceLoginInstead")}</button>
     </form>
-    <div class="status-message" id="status"></div>
+    ${STATUS_LINE_HTML}
     <p class="view-subtitle">
       ${thWithLink("setup_noAccount", `<a href="#" id="register-link">${th("setup_registerLink")}</a>`)}
     </p>
@@ -522,7 +536,7 @@ async function renderSetup(): Promise<void> {
   // Both links open a dashboard page on the server typed into the form.
   const openDashboardPage = (path: string) => {
     const serverUrl = inputById("serverUrl").value.trim();
-    status.classList.remove("error");
+    setStatus(status, "");
 
     let origin: string;
     try {
@@ -578,7 +592,7 @@ async function renderSetup(): Promise<void> {
       const password = inputById("password").value;
       const deviceName = inputById("deviceName").value;
 
-      status.classList.remove("error");
+      setStatus(status, "");
       let origins: string[];
       try {
         assertSecureServerUrl(serverUrl);
@@ -614,7 +628,7 @@ async function renderSetup(): Promise<void> {
     const email = inputById("email").value;
     const deviceName = inputById("deviceName").value;
 
-    status.classList.remove("error");
+    setStatus(status, "");
     if (!email.includes("@") || !deviceName.trim()) {
       showError(status, t("setup_emailAndName"));
       return;
@@ -672,8 +686,7 @@ async function startDeviceLogin(
 ): Promise<void> {
   if (connectInFlight) return;
   connectInFlight = true;
-  status.classList.remove("error");
-  status.textContent = t("setup_creatingRequest");
+  setStatus(status, t("setup_creatingRequest"));
   try {
     const keyPair = await generateAuthRequestKeyPair();
     const created = await createAuthRequest(input.serverUrl, input.email, keyPair.publicKey, input.deviceName);
@@ -720,12 +733,13 @@ async function renderDeviceLoginWait(pending: PendingDeviceLogin): Promise<void>
   app.innerHTML = `
     <h2 class="view-title">${th("devicewait_title")}</h2>
     <p class="view-subtitle">${th("devicewait_body")}</p>
-    <div class="fingerprint" id="fingerprint"></div>
-    <div class="status-message" id="status">${th("devicewait_waiting")}</div>
-    <button id="cancel-device-login" class="ghost">${th("common_cancel")}</button>
+    <div id="fingerprint" data-xn-code-block></div>
+    ${STATUS_LINE_HTML}
+    <button type="button" id="cancel-device-login" data-xn-button="ghost">${th("common_cancel")}</button>
   `;
   document.getElementById("fingerprint")!.textContent = await authRequestFingerprint(pending.publicKey);
   const status = document.getElementById("status")!;
+  setStatus(status, t("devicewait_waiting"));
   document.getElementById("cancel-device-login")?.addEventListener("click", () => {
     void abandonDeviceLogin();
   });
@@ -772,11 +786,12 @@ async function renderDeviceLoginWait(pending: PendingDeviceLogin): Promise<void>
     } catch (err) {
       // The approval stays collectable until the request expires, so the
       // device cap and transient failures just show and keep waiting.
-      status.classList.add("error");
-      status.textContent =
+      showError(
+        status,
         err instanceof ApiError && err.code === "device_limit_reached"
           ? t("devicewait_deviceLimit")
-          : t("devicewait_stillWaiting", { message: errorMessage(err) });
+          : t("devicewait_stillWaiting", { message: errorMessage(err) }),
+      );
     }
     if (Date.now() >= Date.parse(pending.expiresAt)) {
       await abandonDeviceLogin(t("devicewait_expired"));
@@ -796,10 +811,10 @@ async function renderKeyCheck(
   app.innerHTML = `
     <h2 class="view-title">${th("keycheck_title")}</h2>
     <p class="view-subtitle">${th("keycheck_body")}</p>
-    <div class="fingerprint" id="key-check"></div>
-    <div class="status-message" id="status"></div>
-    <button id="key-check-match" class="primary">${th("keycheck_matches")}</button>
-    <button id="key-check-mismatch">${th("keycheck_mismatch")}</button>
+    <div id="key-check" data-xn-code-block></div>
+    ${STATUS_LINE_HTML}
+    <button type="button" id="key-check-match" data-xn-button="primary">${th("keycheck_matches")}</button>
+    <button type="button" id="key-check-mismatch" data-xn-button="secondary">${th("keycheck_mismatch")}</button>
   `;
   document.getElementById("key-check")!.textContent = phrase;
   const status = document.getElementById("status")!;
@@ -863,8 +878,7 @@ async function resumePendingConnect(draft: SetupDraft, password: string, status:
  * user-gesture chain, which the awaits here would break. */
 async function attemptConnect(input: ConnectInput, status: HTMLElement): Promise<void> {
   const { serverUrl, email, password, deviceName } = input;
-  status.classList.remove("error");
-  status.textContent = t("setup_connecting");
+  setStatus(status, t("setup_connecting"));
 
   try {
     await ensureCryptoReady();
@@ -935,28 +949,42 @@ async function finishConnect(
   await render();
 }
 
-function renderHeaderButton(id: string, title: string, icon: string, targetView: ConnectedView): void {
-  renderHeaderButtons([{ id, title, icon, targetView }]);
+interface HeaderButton {
+  id: string;
+  title: string;
+  icon: Parameters<typeof iconButton>[0];
+  targetView: ConnectedView;
 }
 
-function renderHeaderButtons(
-  buttons: Array<{ id: string; title: string; icon: string; targetView: ConnectedView }>,
-): void {
-  headerActions.innerHTML = buttons
-    .map(
-      ({ id, title, icon }) => `<button class="icon-button" id="${id}" title="${escapeAttr(title)}">${icon}</button>`,
-    )
-    .join("");
-  for (const { id, targetView } of buttons) {
-    document.getElementById(id)?.addEventListener("click", async () => {
-      connectedView = targetView;
-      await render();
-    });
-  }
+const backButton = (): HeaderButton => ({
+  id: "back-to-status",
+  title: t("header_back"),
+  icon: "back",
+  targetView: "status",
+});
+
+function renderHeaderButtons(...buttons: HeaderButton[]): void {
+  headerActions.replaceChildren(
+    ...buttons.map(({ id, title, icon, targetView }) => {
+      const node = iconButton(icon, title, { tone: "ghost", below: true });
+      node.id = id;
+      node.addEventListener("click", async () => {
+        connectedView = targetView;
+        await render();
+      });
+      return node;
+    }),
+  );
 }
 
 async function renderStatusView(device: DeviceRecord): Promise<void> {
-  renderHeaderButton("open-settings", t("header_settings"), GEAR_ICON, "settings");
+  const settingsButton: HeaderButton = {
+    id: "open-settings",
+    title: t("header_settings"),
+    icon: "settings",
+    targetView: "settings",
+  };
+  renderHeaderButtons(settingsButton);
 
   const [response, settings, authRequests, restorePointsSupported, sendTabSupported] = await Promise.all([
     chrome.runtime.sendMessage({ type: "GET_STATUS" }),
@@ -969,62 +997,61 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
   // Restore points need bookmark sync, a finished first import and a server
   // that has them; without those the button isn't shown at all.
   if (device.initialImportCompletedAt && settings?.syncBookmarks !== false && restorePointsSupported) {
-    renderHeaderButtons([
-      { id: "open-restore-points", title: t("header_restorePoints"), icon: HISTORY_ICON, targetView: "restorePoints" },
-      { id: "open-settings", title: t("header_settings"), icon: GEAR_ICON, targetView: "settings" },
-    ]);
+    renderHeaderButtons(
+      { id: "open-restore-points", title: t("header_restorePoints"), icon: "history", targetView: "restorePoints" },
+      settingsButton,
+    );
   }
 
   app.innerHTML = `
     <div class="status-card">
       <span class="dot ${statusDotClass(response.status)}"></span>
       <div class="status-text">
-        <strong>${statusLabel(response.status)}</strong>
+        <strong>${escapeAttr(statusLabel(response.status))}</strong>
         <span>${escapeAttr(t("statusview_lastSync", { time: timeAgo(response.lastSyncAt), pending: response.pendingCount ?? 0 }))}</span>
       </div>
     </div>
-    <button id="sync-now" class="primary">${th("statusview_syncNow")}</button>
   `;
-
-  // Read-only: rulesets are managed from the dashboard (docs/protocol.md §17).
-  const rulesetInfo = response.rulesets as { names: Array<string | null>; unreadable: number } | undefined;
-  if (rulesetInfo && (rulesetInfo.names.length > 0 || rulesetInfo.unreadable > 0)) {
-    const line = document.createElement("div");
-    line.id = "rulesets-line";
-    line.className = "status-message";
-    const names = rulesetInfo.names.map((name) => name ?? t("statusview_rulesetsDefault")).join(", ");
-    // Ruleset names are the account owner's text: textContent, never markup.
-    line.textContent = [
-      rulesetInfo.names.length > 0 ? t("statusview_rulesets", { names }) : "",
-      rulesetInfo.unreadable > 0 ? t("statusview_rulesetsUnreadable") : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
-    document.querySelector(".status-card")!.insertAdjacentElement("afterend", line);
-  }
+  const statusCard = app.querySelector<HTMLElement>(".status-card")!;
+  const syncNow = iconButton("sync", t("statusview_syncNow"), { tone: "primary", below: true });
+  syncNow.id = "sync-now";
+  statusCard.append(syncNow);
 
   // The detail is an error message that can echo server text, so it's set
   // as textContent, never markup.
   if ((response.status === "error" || response.status === "needs_reauth") && response.errorDetail) {
-    const detail = document.createElement("div");
-    detail.className = "status-message error";
     const codeKey = `statusErr_${response.errorCode}`;
-    detail.textContent = response.errorCode && hasMessage(codeKey) ? t(codeKey) : response.errorDetail;
-    document.querySelector(".status-card")!.insertAdjacentElement("afterend", detail);
+    app.append(statusLine(response.errorCode && hasMessage(codeKey) ? t(codeKey) : response.errorDetail, "error"));
   }
 
+  // Read-only: rulesets are managed from the dashboard (docs/protocol.md §17).
+  const rulesetInfo = response.rulesets as { names: Array<string | null>; unreadable: number } | undefined;
+  if (rulesetInfo && (rulesetInfo.names.length > 0 || rulesetInfo.unreadable > 0)) {
+    const names = rulesetInfo.names.map((name) => name ?? t("statusview_rulesetsDefault")).join(", ");
+    // Ruleset names are the account owner's text: textContent, never markup.
+    const line = statusLine(
+      [
+        rulesetInfo.names.length > 0 ? t("statusview_rulesets", { names }) : "",
+        rulesetInfo.unreadable > 0 ? t("statusview_rulesetsUnreadable") : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+    line.id = "rulesets-line";
+    app.append(line);
+  }
+
+  if (authRequests.length > 0) app.append(await renderAuthRequests(device, authRequests));
+
   if ((await chrome.storage.local.get(OLDER_HISTORY_OFFER_KEY))[OLDER_HISTORY_OFFER_KEY]) {
-    const olderHistory = document.createElement("button");
+    const olderHistory = button(t("statusview_olderHistory"));
     olderHistory.id = "sync-older-history";
-    olderHistory.textContent = t("statusview_olderHistory");
     olderHistory.title = t("statusview_olderHistoryTitle");
-    document.getElementById("sync-now")!.insertAdjacentElement("afterend", olderHistory);
+    app.append(olderHistory);
     olderHistory.addEventListener("click", async () => {
-      olderHistory.remove();
+      const message = statusLine();
+      olderHistory.replaceWith(message);
       await chrome.storage.local.remove(OLDER_HISTORY_OFFER_KEY);
-      const message = document.createElement("div");
-      message.className = "status-message";
-      document.getElementById("sync-now")!.insertAdjacentElement("afterend", message);
       try {
         const result = await chrome.runtime.sendMessage({ type: "IMPORT_OLDER_HISTORY" });
         if (!result?.ok) throw new Error(result?.error ?? t("statusview_importRequestFailed"));
@@ -1035,16 +1062,10 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
     });
   }
 
-  if (authRequests.length > 0) {
-    document
-      .getElementById("sync-now")!
-      .insertAdjacentElement("beforebegin", await renderAuthRequests(device, authRequests));
-  }
-
-  document.getElementById("sync-now")?.addEventListener("click", async (e) => {
-    const button = e.currentTarget as HTMLButtonElement;
-    button.disabled = true;
-    button.textContent = t("status_syncing");
+  syncNow.addEventListener("click", async () => {
+    syncNow.disabled = true;
+    statusCard.querySelector(".dot")!.className = "dot syncing";
+    statusCard.querySelector("strong")!.textContent = t("status_syncing");
     try {
       await chrome.runtime.sendMessage({ type: "SYNC_NOW" });
     } finally {
@@ -1076,9 +1097,7 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
   }
 
   const footer = document.createElement("div");
-  footer.className = "meta";
-  footer.style.marginTop = "16px";
-  footer.style.textAlign = "center";
+  footer.className = "item-meta";
   footer.textContent = t("statusview_signedInAs", { email: device.email });
   app.appendChild(footer);
 }
@@ -1093,16 +1112,12 @@ interface SendTarget {
  * their live online state. Built with DOM APIs: device names are free text.
  * Asking the worker for the list also refreshes its context menu. */
 function renderSendTabSection(): HTMLElement {
-  const section = document.createElement("div");
-  const label = document.createElement("div");
-  label.className = "section-label";
-  label.textContent = t("sendtab_label");
+  const { section } = createSection(t("sendtab_label"));
   const list = document.createElement("div");
   list.textContent = t("common_loading");
   list.className = "item-meta";
-  const message = document.createElement("div");
-  message.className = "status-message";
-  section.append(label, list, message);
+  const message = statusLine();
+  section.append(list, message);
 
   void (async () => {
     try {
@@ -1111,7 +1126,7 @@ function renderSendTabSection(): HTMLElement {
       if (!response?.ok) throw new Error(response?.error ?? t("sendtab_listFailed"));
       const devices = response.devices as SendTarget[];
       list.textContent = "";
-      list.className = "";
+      list.className = "stack";
       if (devices.length === 0) {
         list.className = "item-meta";
         list.textContent = t("sendtab_noDevices");
@@ -1122,18 +1137,17 @@ function renderSendTabSection(): HTMLElement {
         message.textContent = t("sendtab_badUrl");
       }
       for (const device of devices) {
-        const button = document.createElement("button");
-        button.disabled = !sendable;
+        const send = button("");
+        send.disabled = !sendable;
         const name = document.createElement("span");
         name.textContent = device.name;
         const state = document.createElement("span");
         state.className = "item-meta";
         state.textContent = ` · ${device.online ? t("sendtab_online") : t("sendtab_offlineState")}`;
-        button.append(name, state);
-        button.addEventListener("click", async () => {
-          button.disabled = true;
-          message.classList.remove("error");
-          message.textContent = "";
+        send.append(name, state);
+        send.addEventListener("click", async () => {
+          send.disabled = true;
+          setStatus(message, "");
           try {
             const result = (await chrome.runtime.sendMessage({
               type: "SEND_TAB",
@@ -1152,10 +1166,10 @@ function renderSendTabSection(): HTMLElement {
           } catch (err) {
             showError(message, t("sendtab_failed", { message: errorMessage(err) }));
           } finally {
-            button.disabled = false;
+            send.disabled = false;
           }
         });
-        list.appendChild(button);
+        list.appendChild(send);
       }
     } catch (err) {
       list.textContent = "";
@@ -1169,19 +1183,16 @@ function renderSendTabSection(): HTMLElement {
  * docs/protocol.md §7.4). Built with DOM APIs, not innerHTML: the device
  * name and user agent come from whoever made the request. */
 async function renderAuthRequests(device: DeviceRecord, requests: PendingAuthRequest[]): Promise<HTMLElement> {
-  const section = document.createElement("div");
-  const label = document.createElement("div");
-  label.className = "section-label";
-  label.textContent = tp("auth_requests", requests.length);
-  section.appendChild(label);
+  const { section } = createSection(tp("auth_requests", requests.length));
 
   for (const request of requests) {
     const card = document.createElement("div");
     card.className = "auth-request";
-
-    const title = document.createElement("div");
-    title.className = "item-title";
     const isReset = request.kind === "reset";
+    card.dataset.xnStatus = "";
+    card.dataset.xnTone = isReset ? "danger" : "warning";
+
+    const title = document.createElement("strong");
     // The first of the two approvals carries no key; the second hands over
     // the account key.
     const completesReset = isReset && (request.approvals ?? 0) >= 1;
@@ -1198,7 +1209,7 @@ async function renderAuthRequests(device: DeviceRecord, requests: PendingAuthReq
     if (request.userAgent) meta.title = request.userAgent;
 
     const consequence = document.createElement("div");
-    consequence.className = "item-meta";
+    consequence.className = "item-meta consequence";
     consequence.textContent = isReset
       ? t(completesReset ? "auth_resetWarningCompletes" : "auth_resetWarningSecond", {
           approvals: request.approvals ?? 0,
@@ -1206,14 +1217,13 @@ async function renderAuthRequests(device: DeviceRecord, requests: PendingAuthReq
       : request.kind === "web"
         ? t("auth_webConsequence")
         : t("auth_deviceConsequence");
-    if (isReset) consequence.style.fontWeight = "600";
 
     const prompt = document.createElement("div");
     prompt.className = "item-meta";
     prompt.textContent = t("auth_approveOnlyIf");
 
     const fingerprint = document.createElement("div");
-    fingerprint.className = "fingerprint";
+    fingerprint.dataset.xnCodeBlock = "";
     fingerprint.textContent = await authRequestFingerprint(request.publicKey);
 
     const keyCheckParts: HTMLElement[] = [];
@@ -1222,27 +1232,23 @@ async function renderAuthRequests(device: DeviceRecord, requests: PendingAuthReq
       keyCheckLabel.className = "item-meta";
       keyCheckLabel.textContent = isReset ? t("auth_keyCheckReset") : t("auth_keyCheckDevice");
       const keyCheck = document.createElement("div");
-      keyCheck.className = "fingerprint";
+      keyCheck.dataset.xnCodeBlock = "";
       keyCheck.textContent = await accountKeyCheckPhrase(fromB64(device.accountKey));
       keyCheckParts.push(keyCheckLabel, keyCheck);
     }
 
     const actions = document.createElement("div");
-    actions.className = "auth-actions";
-    const approve = document.createElement("button");
-    approve.className = "primary";
-    approve.textContent = t("auth_approve");
-    const deny = document.createElement("button");
-    deny.textContent = t("auth_deny");
+    actions.className = "button-row";
+    const approve = button(t("auth_approve"), "primary");
+    const deny = button(t("auth_deny"));
     actions.append(approve, deny);
 
-    const error = document.createElement("div");
-    error.className = "status-message error";
+    const error = statusLine();
 
     const answer = async (approved: boolean) => {
       approve.disabled = true;
       deny.disabled = true;
-      error.textContent = "";
+      setStatus(error, "");
       try {
         if (approved) {
           const approvalSignature = await signApproval(device.accountKey, request);
@@ -1256,12 +1262,14 @@ async function renderAuthRequests(device: DeviceRecord, requests: PendingAuthReq
         }
         await render();
       } catch (err) {
-        error.textContent =
+        showError(
+          error,
           err instanceof ApiError && err.status === 404
             ? t("auth_alreadyAnswered")
             : err instanceof ApiError && (err.status === 409 || err.status === 422) && isReset
               ? t("auth_resetChanged")
-              : t("auth_failed", { message: errorMessage(err) });
+              : t("auth_failed", { message: errorMessage(err) }),
+        );
         approve.disabled = false;
         deny.disabled = false;
       }
@@ -1340,35 +1348,32 @@ async function bindSendTabNotifications(status: HTMLElement): Promise<void> {
   });
 }
 
+const SOURCE_REPOSITORY_URL = "https://github.com/xenonbrowser/sync";
+
+function aboutLinkHtml(url: string, label: string): string {
+  return `<a href="${escapeAttr(url)}" target="_blank" rel="noreferrer" data-xn-link>${label}</a>`;
+}
+
 async function renderSettings(device: DeviceRecord): Promise<void> {
-  renderHeaderButton("back-to-status", t("header_back"), BACK_ICON, "status");
+  renderHeaderButtons(backButton());
 
   const languageField = await languageFieldHtml();
   app.innerHTML = `
     <div class="account-row">
-      <span class="email">${escapeAttr(device.email)}</span>
-      <button id="disconnect" class="danger" style="width:auto;margin-top:0;padding:5px 10px;font-size:12px;">${th("common_disconnect")}</button>
+      <span>${escapeAttr(device.email)}</span>
     </div>
     <fieldset>
       <legend>${th("settings_sync")}</legend>
-      <div class="row"><span class="row-label">${th("settings_bookmarks")}</span>
-        <label class="switch"><input type="checkbox" id="syncBookmarks" /><span class="track"></span></label>
-      </div>
-      <div class="row"><span class="row-label">${th("settings_history")}</span>
-        <label class="switch"><input type="checkbox" id="syncHistory" /><span class="track"></span></label>
-      </div>
-      <div class="row"><span class="row-label">${th("settings_tabs")}</span>
-        <label class="switch"><input type="checkbox" id="syncTabs" /><span class="track"></span></label>
-      </div>
-      <div class="row"><span class="row-label">${th("settings_tabGroups")}</span>
-        <label class="switch"><input type="checkbox" id="syncTabGroups" /><span class="track"></span></label>
-      </div>
+      ${switchHtml("syncBookmarks", th("settings_bookmarks"))}
+      ${switchHtml("syncHistory", th("settings_history"))}
+      ${switchHtml("syncTabs", th("settings_tabs"))}
+      ${switchHtml("syncTabGroups", th("settings_tabGroups"))}
     </fieldset>
     <fieldset>
       <legend>${th("settings_tabRestore")}</legend>
-      <label class="field">
-        <span>${th("settings_restoreRemoteTabs")}</span>
-        <select id="tabRestorePolicy">
+      <label data-xn-field>
+        <span data-xn-label>${th("settings_restoreRemoteTabs")}</span>
+        <select id="tabRestorePolicy" data-xn-select>
           <option value="disabled">${th("settings_policyDisabled")}</option>
           <option value="ask">${th("settings_policyAsk")}</option>
           <option value="automatic">${th("settings_policyAutomatic")}</option>
@@ -1377,9 +1382,9 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
     </fieldset>
     <fieldset>
       <legend>${th("settings_historyLegend")}</legend>
-      <label class="field">
-        <span>${th("settings_retention")}</span>
-        <select id="historyRetention">
+      <label data-xn-field>
+        <span data-xn-label>${th("settings_retention")}</span>
+        <select id="historyRetention" data-xn-select>
           <option value="7d">${th("settings_d7")}</option>
           <option value="30d">${th("settings_d30")}</option>
           <option value="90d">${th("settings_d90")}</option>
@@ -1390,16 +1395,12 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
     </fieldset>
     <fieldset>
       <legend>${th("settings_restorePointsLegend")}</legend>
-      <div class="row" id="restore-points-row" hidden><span class="row-label">${th("settings_autoRestorePoints")}</span>
-        <label class="switch"><input type="checkbox" id="restorePointsAutomatic" /><span class="track"></span></label>
-      </div>
+      ${switchHtml("restorePointsAutomatic", th("settings_autoRestorePoints"), 'id="restore-points-row" hidden')}
       <div class="item-meta">${th("settings_restorePointsHelp")}</div>
     </fieldset>
     <fieldset id="send-tab-settings" hidden>
       <legend>${th("settings_sendTabLegend")}</legend>
-      <div class="row"><span class="row-label">${th("settings_sendTabNotifications")}</span>
-        <label class="switch"><input type="checkbox" id="sendTabNotifications" /><span class="track"></span></label>
-      </div>
+      ${switchHtml("sendTabNotifications", th("settings_sendTabNotifications"))}
       <div class="item-meta">${th("settings_sendTabHelp")}</div>
     </fieldset>
     <fieldset>
@@ -1408,13 +1409,34 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
     </fieldset>
     <fieldset>
       <legend>${th("settings_account")}</legend>
-      <div class="row"><span class="row-label">${th("settings_password")}</span>
-        <a href="#" id="change-password-link">${th("settings_changeOnWeb")}</a>
+      <div class="account-row"><span>${th("settings_password")}</span>
+        <a href="#" id="change-password-link" data-xn-link>${th("settings_changeOnWeb")}</a>
       </div>
     </fieldset>
-    <button id="save-settings" class="primary" disabled>${th("settings_save")}</button>
-    <div class="status-message" id="status"></div>
+    <button type="button" id="save-settings" data-xn-button="primary" disabled>${th("settings_save")}</button>
+    ${STATUS_LINE_HTML}
+    <fieldset id="about" class="stack">
+      <legend>${th("about_title")}</legend>
+      <p class="item-meta">${th("about_copyright")}</p>
+      <p class="item-meta">${th("about_license")}</p>
+      <div class="link-row">
+        ${aboutLinkHtml(chrome.runtime.getURL("LICENSE"), th("about_licenseLink"))}
+        ${aboutLinkHtml(chrome.runtime.getURL("NOTICE.md"), th("about_noticesLink"))}
+        ${aboutLinkHtml(SOURCE_REPOSITORY_URL, th("about_sourceLink"))}
+      </div>
+    </fieldset>
   `;
+  // Chromium downloads a file without an extension instead of showing it, so
+  // the packaged LICENSE opens as the plain text it is.
+  app.querySelector('a[href$="/LICENSE"]')!.addEventListener("click", async (e) => {
+    e.preventDefault();
+    const license = await (await fetch(chrome.runtime.getURL("LICENSE"))).arrayBuffer();
+    window.open(URL.createObjectURL(new Blob([license], { type: "text/plain;charset=utf-8" })));
+  });
+
+  const disconnectButton = iconButton("disconnect", t("common_disconnect"), { tone: "danger", below: true });
+  disconnectButton.id = "disconnect";
+  app.querySelector(".account-row")!.append(disconnectButton);
 
   // Like Bitwarden's extension, password changes happen on the web
   // dashboard: it holds the account's KDF material and the change form.
@@ -1423,14 +1445,11 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
     void chrome.tabs.create({ url: `${new URL(device.serverUrl).origin}/security` });
   });
 
-  document.getElementById("disconnect")?.addEventListener("click", async () => {
+  disconnectButton.addEventListener("click", async () => {
     const confirmed = await showConfirmDialog(t("settings_disconnectConfirm"));
     if (!confirmed) return;
-    const disconnectButton = document.getElementById("disconnect") as HTMLButtonElement | null;
-    if (disconnectButton) {
-      disconnectButton.disabled = true;
-      disconnectButton.textContent = t("settings_disconnecting");
-    }
+    disconnectButton.disabled = true;
+    setStatus(status, t("settings_disconnecting"));
     // Before the local wipe, which deletes the tokens this call needs. The
     // outcome is deliberately ignored: offline or failed, this device still
     // disconnects locally (and can be revoked from the dashboard instead).
@@ -1480,8 +1499,7 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
   }
   saveButton.addEventListener("click", async () => {
     if (!loaded) return;
-    status.classList.remove("error");
-    status.textContent = t("settings_saving");
+    setStatus(status, t("settings_saving"));
     const form = readSettingsForm();
     // Settings are account-wide: sending only what changed here keeps a
     // change made meanwhile on another device or the dashboard.
@@ -1512,5 +1530,5 @@ initI18n()
   .catch((e) => console.error("Xenon Sync: could not load the interface language", e))
   .then(() => render())
   .catch((e) => {
-    app.innerHTML = `<p class="meta">${th("app_loadFailed", { message: String(e) })}</p>`;
+    app.innerHTML = `<p class="view-subtitle">${th("app_loadFailed", { message: String(e) })}</p>`;
   });
