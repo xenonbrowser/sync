@@ -113,6 +113,35 @@ describe("a request pending while another account is connected", () => {
     expect((await db.getSyncState()).cursor).toBe(4);
   });
 
+  it("does not bring a disconnected device back with a read that was under way", async () => {
+    const { db } = await load();
+    const session = chrome.storage.session;
+    await session.remove("deviceCache");
+    db.invalidateDeviceMemory();
+    let release!: () => void;
+    const reading = new Promise<void>((resolve) => (release = resolve));
+    const set = session.set.bind(session);
+    const caching = vi.spyOn(session, "set").mockImplementationOnce(async (items: object) => {
+      await reading;
+      return set(items);
+    });
+    const read = db.getDevice();
+    await vi.waitFor(() => expect(caching).toHaveBeenCalled());
+
+    let wiped = false;
+    const disconnected = db.clearAllLocalData().then(() => (wiped = true));
+    // Either it waits for the read, or it is done before the read ends.
+    await vi.waitFor(async () => {
+      const { held, pending } = await navigator.locks.query();
+      expect(wiped || (held!.length > 0 && pending!.length > 0)).toBe(true);
+    });
+    release();
+    await Promise.all([read, disconnected]);
+
+    db.invalidateDeviceMemory();
+    expect(await db.getDevice()).toBeUndefined();
+  });
+
   it("does not bring a disconnected device back with a write that was under way", async () => {
     const { db } = await load();
 

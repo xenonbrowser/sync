@@ -23,6 +23,7 @@ import {
   onTabSend,
 } from "../api/websocket";
 import {
+  changeDevice,
   clearAllLocalData,
   countPendingTabRestores,
   gcFieldStates,
@@ -30,7 +31,6 @@ import {
   getPendingTabRestores,
   getSyncState,
   invalidateDeviceMemory,
-  putDevice,
   updateSyncState,
   pruneAppliedOperations,
   pruneConflicts,
@@ -306,12 +306,11 @@ async function runInitialImport(device: DeviceRecord): Promise<void> {
       console.log("Xenon Sync: bookmark backfill returned", { elapsedMs: Date.now() - importStartedAt });
       await backfillHistory();
       console.log("Xenon Sync: history backfill returned", { elapsedMs: Date.now() - importStartedAt });
-      // SEC-15: re-read, and stamp only if it's still the same device.
+      // SEC-15: stamped only if it's still the same device.
       // Writing the stale snapshot back after a mid-import disconnect would
       // resurrect the wiped credentials.
-      const current = await getDevice();
-      if (current && current.deviceId === device.deviceId) {
-        await putDevice({ ...current, initialImportCompletedAt: new Date().toISOString() });
+      const initialImportCompletedAt = new Date().toISOString();
+      if (await changeDevice(device.deviceId, (current) => ({ ...current, initialImportCompletedAt }))) {
         console.log("Xenon Sync: initial import completed, initialImportCompletedAt stamped");
       } else {
         console.log("Xenon Sync: device disconnected or replaced during initial import, not stamping completion");
@@ -363,10 +362,10 @@ async function initializeCaptureForSettings(): Promise<void> {
   // see a single visit, or a visit during the bookmark backfill would be
   // counted by both paths. Set once per device and never recomputed.
   if (!device.initialImportCompletedAt && device.historyBulkEndMs === undefined) {
-    const current = await getDevice();
-    if (current && current.historyBulkEndMs === undefined) {
-      await putDevice({ ...current, historyBulkEndMs: Date.now() });
-    }
+    await changeDevice(device.deviceId, (current) => ({
+      ...current,
+      historyBulkEndMs: current.historyBulkEndMs ?? Date.now(),
+    }));
   }
 
   // Before the settings are known, so a slow or failed fetch never strands a

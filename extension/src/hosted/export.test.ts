@@ -12,14 +12,18 @@ afterEach(() => {
 
 const nothing = { rows: [], cursor: "", done: true };
 
+async function connectAnotherAccount() {
+  await browser.db.clearAllLocalData();
+  await browser.db.putDevice(hostedDevice(extension.akB64, { deviceId: "device-9", userId: "account-9" }));
+}
+
 it.each([
   ["a restore point can't be read just now", { "points:read": () => new Response(null, { status: 503 }) }],
   [
     "another account was connected meanwhile",
     {
       "points:read": async () => {
-        await browser.db.clearAllLocalData();
-        await browser.db.putDevice(hostedDevice(extension.akB64, { deviceId: "device-9", userId: "account-9" }));
+        await connectAnotherAccount();
         return "missing";
       },
     },
@@ -40,6 +44,39 @@ it.each([
   });
 
   await expect(exported).rejects.toThrow();
+});
+
+it("makes no file when another account was connected while it decrypts", async () => {
+  const { plaintext: _, envelope, ...head } = extension.bookmark;
+  stubService({
+    "vault:state": { kit: null, rotate: false, devices: [] },
+    "points:list": { points: [] },
+    "archive:read": ({ table }: { table: string }) =>
+      table === "operations" ? { ...nothing, rows: [{ ...head, payload: envelope }] } : nothing,
+  });
+  const decrypting = vi.fn(connectAnotherAccount);
+  vi.doMock("../crypto", async (importActual) => {
+    const actual = await importActual<typeof import("../crypto")>();
+    return {
+      ...actual,
+      getSdek: async (...key: Parameters<typeof actual.getSdek>) => {
+        await decrypting();
+        return actual.getSdek(...key);
+      },
+    };
+  });
+  try {
+    browser = await hostedBrowser();
+    const { exportAccount } = await import("./export");
+    await browser.use(async ({ db }) => {
+      await db.putDevice(hostedDevice(extension.akB64));
+      await expect(exportAccount()).rejects.toThrow("disconnected");
+    });
+  } finally {
+    vi.doUnmock("../crypto");
+  }
+
+  expect(decrypting).toHaveBeenCalledTimes(1);
 });
 
 it("exports what the service holds in readable form, marks what it can't open and leaves every key out", async () => {

@@ -53,8 +53,9 @@ vi.mock("../storage/db", () => ({
   updateSyncState: vi.fn(async () => {}),
   getRulesetsRecord: vi.fn(async () => undefined),
   getDevice: vi.fn(async () => device),
-  putDevice: vi.fn(async (record: DeviceRecord) => {
-    device = record;
+  changeDevice: vi.fn(async (_deviceId: string, change: (current: DeviceRecord) => DeviceRecord) => {
+    if (!device) return undefined;
+    return (device = change(device));
   }),
   reserveSequenceBatch: vi.fn(async (count: number) => {
     const start = seqCounter;

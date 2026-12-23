@@ -380,6 +380,50 @@ it("takes no setting over from the custom server it was connected to before", as
   });
 });
 
+it("gives a newly connected device its own settings while the last one's are still being stored", async () => {
+  const answers: Record<string, object> = { first: { syncHistory: true }, second: { syncHistory: false } };
+  stubService({});
+  const service = globalThis.fetch;
+  const browser = await hostedBrowser();
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) =>
+    url.endsWith("/sync/settings")
+      ? Response.json(answers[new Headers(init.headers).get("Authorization")!.slice("Bearer ".length)])
+      : service(url, init),
+  );
+  await browser.use(async ({ db, client }) => {
+    const custom = (accessToken: string) =>
+      db.putDevice({
+        ...hostedDevice(newRoot(), { deviceId: accessToken }),
+        profile: "custom",
+        accessToken,
+        accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+    const session = chrome.storage.session;
+    const set = session.set.bind(session);
+    let release!: () => void;
+    const storing = new Promise<void>((resolve) => (release = resolve));
+    const held = vi.spyOn(session, "set").mockImplementation(async (items: object) => {
+      if ("settingsCache" in items) await storing;
+      return set(items);
+    });
+    await custom("first");
+    const late = client.fetchSettings();
+    late.catch(() => {});
+    await vi.waitFor(() =>
+      expect(held).toHaveBeenCalledWith(expect.objectContaining({ settingsCache: expect.anything() })),
+    );
+
+    await db.clearAllLocalData();
+    await custom("second");
+    const own = client.fetchSettings();
+    release();
+
+    expect(await own).toEqual(answers.second);
+    await expect(late).rejects.toThrow();
+    expect(await client.fetchSettings()).toEqual(answers.second);
+  });
+});
+
 it("refuses a custom server's requests while connected to a Xenon Account", async () => {
   const { names } = stubService({});
   const browser = await hostedBrowser();

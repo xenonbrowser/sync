@@ -419,6 +419,7 @@ type TabRestorePolicy = UserSettingsDto["tabRestorePolicy"];
 
 interface TtlCacheEntry<T> {
   value: T;
+  deviceId?: string;
   expiresAt: number;
 }
 
@@ -452,12 +453,14 @@ function createTtlSessionCache<T>(storageKey: string, ttlMs: number) {
 
   return {
     storageKey,
-    async readFresh(): Promise<TtlCacheEntry<T> | undefined> {
+    /** Only what was stored for this device: a write can land after the
+     * browser was connected to another account. */
+    async readFresh(deviceId: string | undefined): Promise<TtlCacheEntry<T> | undefined> {
       const entry = await read();
-      return entry && Date.now() < entry.expiresAt ? entry : undefined;
+      return entry && entry.deviceId === deviceId && Date.now() < entry.expiresAt ? entry : undefined;
     },
-    store(value: T): Promise<void> {
-      return write({ value, expiresAt: Date.now() + ttlMs });
+    store(value: T, deviceId: string | undefined): Promise<void> {
+      return write({ value, deviceId, expiresAt: Date.now() + ttlMs });
     },
     clear(): Promise<void> {
       return write(undefined);
@@ -517,41 +520,42 @@ const HOSTED_SETTINGS: UserSettingsDto = {
 
 // Single-flight so callers that all find the cache expired at once send one
 // request, not a burst that could trip the route's rate limit.
-const loadSettings = singleFlight(async (): Promise<UserSettingsDto> => {
-  const device = await getDevice();
+const loadSettings = singleFlight(async (): Promise<{ deviceId?: string; settings: UserSettingsDto }> => {
+  const deviceId = (await getDevice())?.deviceId;
   const res = await authedFetch("/sync/settings");
   if (!res.ok) {
     throw await buildApiError(res, `failed to fetch settings (${res.status})`);
   }
   const settings: UserSettingsDto = await res.json();
-  // An answer for a connection that ended meanwhile is no one's settings now.
-  if ((await getDevice())?.deviceId !== device?.deviceId) throw new ReauthRequiredError("the device was disconnected");
-  await settingsCache.store(settings);
-  return settings;
-});
-
-const loadTabRestorePolicy = singleFlight(async (): Promise<TabRestorePolicy> => {
-  const settings = await fetchSettings();
-  await policyCache.store(settings.tabRestorePolicy);
-  return settings.tabRestorePolicy;
+  await settingsCache.store(settings, deviceId);
+  return { deviceId, settings };
 });
 
 /** `fresh` skips the cache, for the popup's settings form: it must show what
  * the server holds now, not what another device changed up to a minute ago. */
 export async function fetchSettings(options?: { fresh?: boolean }): Promise<UserSettingsDto> {
-  if (isHosted(await getDevice())) return HOSTED_SETTINGS;
+  const device = await getDevice();
+  if (isHosted(device)) return HOSTED_SETTINGS;
   if (!options?.fresh) {
-    const cached = await settingsCache.readFresh();
+    const cached = await settingsCache.readFresh(device?.deviceId);
     if (cached) return cached.value;
   }
-  return loadSettings();
+  const { deviceId, settings } = await loadSettings();
+  // It joined a request the previous connection had started.
+  if (deviceId !== device?.deviceId) return fetchSettings(options);
+  // An answer for a connection that ended meanwhile is no one's settings now.
+  if ((await getDevice())?.deviceId !== deviceId) throw new ReauthRequiredError("the device was disconnected");
+  return settings;
 }
 
 export async function fetchTabRestorePolicy(): Promise<TabRestorePolicy> {
-  if (isHosted(await getDevice())) return HOSTED_SETTINGS.tabRestorePolicy;
-  const cached = await policyCache.readFresh();
+  const device = await getDevice();
+  if (isHosted(device)) return HOSTED_SETTINGS.tabRestorePolicy;
+  const cached = await policyCache.readFresh(device?.deviceId);
   if (cached) return cached.value;
-  return loadTabRestorePolicy();
+  const { tabRestorePolicy } = await fetchSettings();
+  await policyCache.store(tabRestorePolicy, device?.deviceId);
+  return tabRestorePolicy;
 }
 
 export type UpdateSettingsRequest = Partial<
@@ -570,6 +574,7 @@ export type UpdateSettingsRequest = Partial<
 
 /** Bearer-token requests need no CSRF protection (docs/security.md §2). */
 export async function updateSettings(patch: UpdateSettingsRequest): Promise<UserSettingsDto> {
+  const deviceId = (await getDevice())?.deviceId;
   const res = await authedFetch("/sync/settings", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -579,8 +584,8 @@ export async function updateSettings(patch: UpdateSettingsRequest): Promise<User
     throw await buildApiError(res, `failed to update settings (${res.status})`);
   }
   const settings: UserSettingsDto = await res.json();
-  await settingsCache.store(settings);
-  await policyCache.store(settings.tabRestorePolicy);
+  await settingsCache.store(settings, deviceId);
+  await policyCache.store(settings.tabRestorePolicy, deviceId);
   return settings;
 }
 

@@ -19,7 +19,7 @@ import {
   UnsupportedEnvelopeVersionError,
 } from "../crypto";
 import type { EncryptionEnvelope } from "../crypto";
-import { getDevice, putDevice, reserveSequenceBatch } from "../storage/db";
+import { changeDevice, getDevice, reserveSequenceBatch } from "../storage/db";
 import { isBulkContainer } from "../sync/bulk-container";
 import { deflateRaw, inflateRaw, resetDeflateSupportForTesting, supportsDeflateRaw } from "../util/compression";
 import { uploadPending } from "../sync/engine";
@@ -403,12 +403,12 @@ export async function collectHistoryBulk(
     }
     uploadedChunks = 0;
     uploadedVisits = 0;
-    await putDevice({
-      ...device,
+    await changeDevice(device.deviceId, (current) => ({
+      ...current,
       [fields.rulesetHash]: rulesHash === "" ? undefined : rulesHash,
       [fields.uploadedChunks]: undefined,
       [fields.uploadedVisits]: undefined,
-    });
+    }));
   }
 
   const startedAt = Date.now();
@@ -520,14 +520,11 @@ export async function collectHistoryBulk(
     // just re-sends one chunk, which the server dedups.
     uploadedChunks = chunkIndex;
     uploadedVisits += thisChunkVisitCount;
-    const current = await getDevice();
-    if (current) {
-      await putDevice({
-        ...current,
-        [fields.uploadedChunks]: uploadedChunks,
-        [fields.uploadedVisits]: uploadedVisits,
-      });
-    }
+    await changeDevice(device.deviceId, (current) => ({
+      ...current,
+      [fields.uploadedChunks]: uploadedChunks,
+      [fields.uploadedVisits]: uploadedVisits,
+    }));
     console.log("Xenon Sync: bulk history checkpoint persisted", { uploadedChunks, uploadedVisits });
     await sleep(bulkChunkUploadDelayMs);
   };
@@ -589,14 +586,11 @@ export async function collectHistoryBulk(
     if (!aborted) {
       await flushChunk();
       // Complete: clear the checkpoint but keep the scope.
-      const current = await getDevice();
-      if (current) {
-        await putDevice({
-          ...current,
-          [fields.uploadedChunks]: undefined,
-          [fields.uploadedVisits]: undefined,
-        });
-      }
+      await changeDevice(device.deviceId, (current) => ({
+        ...current,
+        [fields.uploadedChunks]: undefined,
+        [fields.uploadedVisits]: undefined,
+      }));
     }
   } finally {
     clearInterval(keepAliveIntervalId);
@@ -618,11 +612,11 @@ export async function collectHistoryBulk(
 export async function uploadHistoryBulk(operation: BulkChunkOperation): Promise<void> {
   const device = await getDevice();
   if (!device) return;
-  await putDevice({
-    ...device,
+  await changeDevice(device.deviceId, (current) => ({
+    ...current,
     historyBulkOperationId: operation.operationId,
     historyBulkObjectId: operation.objectId,
-  });
+  }));
 
   const payloadBytes = operation.chunkBytes;
   console.log("Xenon Sync: bulk history upload starting", {
@@ -674,12 +668,11 @@ export async function backfillHistoryBulk(cutoffMs: number): Promise<void> {
   const effectiveCutoff = device.historyBulkCutoffMs !== undefined ? device.historyBulkCutoffMs : cutoffMs;
   const effectiveEndMs = device.historyBulkEndMs !== undefined ? device.historyBulkEndMs : Date.now();
   if (device.historyBulkCutoffMs === undefined) {
-    const current = await getDevice();
-    if (!current) {
+    const scope = { historyBulkCutoffMs: effectiveCutoff, historyBulkEndMs: effectiveEndMs };
+    if (!(await changeDevice(device.deviceId, (current) => ({ ...current, ...scope })))) {
       console.log("Xenon Sync: backfillHistoryBulk skipped (device gone before cutoff persist)");
       return;
     }
-    await putDevice({ ...current, historyBulkCutoffMs: effectiveCutoff, historyBulkEndMs: effectiveEndMs });
   }
   const result = await collectHistoryBulk(effectiveCutoff, effectiveEndMs, async (operation) => {
     if (!(await getDevice())) {
@@ -725,7 +718,8 @@ async function importOlderHistoryPass(cutoffMs: number): Promise<boolean> {
       });
       return false;
     }
-    await putDevice({ ...device, historyOlderCutoffMs: cutoffMs, historyOlderEndMs: coveredFromMs });
+    const scope = { historyOlderCutoffMs: cutoffMs, historyOlderEndMs: coveredFromMs };
+    await changeDevice(device.deviceId, (current) => ({ ...current, ...scope }));
   }
   const scoped = await getDevice();
   if (scoped?.historyOlderCutoffMs === undefined || scoped.historyOlderEndMs === undefined) return false;
@@ -743,15 +737,13 @@ async function importOlderHistoryPass(cutoffMs: number): Promise<boolean> {
   );
   console.log("Xenon Sync: older history import finished", result);
   if (result.aborted) return false;
-  const current = await getDevice();
-  if (!current) return false;
-  await putDevice({
+  const finished = await changeDevice(scoped.deviceId, (current) => ({
     ...current,
     historyBulkCutoffMs: olderCutoff,
     historyOlderCutoffMs: undefined,
     historyOlderEndMs: undefined,
-  });
-  return true;
+  }));
+  return finished !== undefined;
 }
 
 // --- Peer expansion -----------------------------------------------------

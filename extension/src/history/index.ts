@@ -12,7 +12,7 @@ import { createLocalOperationsBatch, registerApplier, registerBatchApplier } fro
 import type { PendingLocalOperation } from "../sync/engine";
 import { readCaptureSettings } from "../api/capture";
 import { fetchSettings } from "../api/client";
-import { getDevice, putDevice } from "../storage/db";
+import { changeDevice, getDevice } from "../storage/db";
 import { getEffectiveRules, isUrlBlocked } from "../rulesets";
 import { createMicroBatchQueue } from "../sync/micro-batch";
 import { hourKey } from "../util/hour";
@@ -160,7 +160,10 @@ function isBulkImport(op: OperationOut, payload: unknown): boolean {
 async function ensureHistoryBulkBoundary(): Promise<void> {
   const device = await getDevice();
   if (!device || device.initialImportCompletedAt || device.historyBulkEndMs !== undefined) return;
-  await putDevice({ ...device, historyBulkEndMs: Date.now() });
+  await changeDevice(device.deviceId, (current) => ({
+    ...current,
+    historyBulkEndMs: current.historyBulkEndMs ?? Date.now(),
+  }));
 }
 
 /** Never throws: a failed replay must not stall the sync (a throw would

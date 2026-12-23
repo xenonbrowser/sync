@@ -133,7 +133,7 @@ const initialDevice: Record<string, unknown> = {
 };
 
 let mockDevice: Record<string, unknown> | undefined = { ...initialDevice };
-const putDeviceCalls: Array<Record<string, unknown>> = [];
+const storedDevices: Array<Record<string, unknown>> = [];
 
 vi.mock("../storage/db", () => ({
   clearAllLocalData: vi.fn(async () => {}),
@@ -149,9 +149,11 @@ vi.mock("../storage/db", () => ({
     lastMaintenanceAt: new Date().toISOString(),
   })),
   invalidateDeviceMemory: vi.fn(),
-  putDevice: vi.fn(async (record: Record<string, unknown>) => {
-    mockDevice = record;
-    putDeviceCalls.push(record);
+  changeDevice: vi.fn(async (deviceId: string, change: (current: object) => Record<string, unknown>) => {
+    if (mockDevice?.deviceId !== deviceId) return undefined;
+    mockDevice = change(mockDevice!);
+    storedDevices.push(mockDevice);
+    return mockDevice;
   }),
   updateSyncState: vi.fn(),
   pruneAppliedOperations: vi.fn(),
@@ -191,7 +193,7 @@ describe("[SEC-15] initial-import completion stamp vs. concurrent disconnect", (
       await flushMicrotasks();
 
       expect(mockDevice).toBeUndefined();
-      expect(putDeviceCalls.some((r) => r.initialImportCompletedAt !== undefined)).toBe(false);
+      expect(storedDevices.some((r) => r.initialImportCompletedAt !== undefined)).toBe(false);
     } finally {
       vi.useRealTimers();
     }

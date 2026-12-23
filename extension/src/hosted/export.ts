@@ -96,7 +96,7 @@ export async function exportAccount(): Promise<object> {
       return UNREADABLE;
     }
   };
-  return {
+  const exported = {
     exportedAt: new Date().toISOString(),
     service: hostedService!.accounts,
     accountId: device.userId,
@@ -111,4 +111,6 @@ export async function exportAccount(): Promise<object> {
       earlierLayers.map(async (row) => ({ ...row, entry: await openRow(row.entry as Row, resolveSdek) })),
     ),
   };
+  await stillConnected();
+  return exported;
 }

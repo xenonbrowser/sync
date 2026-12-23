@@ -499,9 +499,15 @@ addSessionStorageChangeListener((changes) => {
   if (DEVICE_CACHE_STORAGE_KEY in changes) invalidateDeviceMemory();
 });
 
-export async function getDevice(): Promise<DeviceRecord | undefined> {
-  if (deviceCacheLoaded) return deviceCache;
+/** Only one window or worker at a time loads, changes or wipes the device.
+ * Otherwise a write, or a read that fills the caches, could undo a disconnect. */
+const deviceLock = <T>(work: () => Promise<T>): Promise<T> => navigator.locks.request("xenon-device", work);
 
+export const getDevice = async (): Promise<DeviceRecord | undefined> =>
+  deviceCacheLoaded ? deviceCache : deviceLock(loadDevice);
+
+/** Call it with the lock held. */
+async function loadDevice(): Promise<DeviceRecord | undefined> {
   const stored = await chrome.storage.session.get(DEVICE_CACHE_STORAGE_KEY);
   const sessionCached = stored[DEVICE_CACHE_STORAGE_KEY] as DeviceRecord | undefined;
   if (sessionCached !== undefined) {
@@ -524,10 +530,6 @@ export async function getDevice(): Promise<DeviceRecord | undefined> {
   return record;
 }
 
-/** Writing a device reads it, encrypts and stores it. Only one window or
- * worker does that at a time, or a write could undo a disconnect. */
-const deviceLock = <T>(work: () => Promise<T>): Promise<T> => navigator.locks.request("xenon-device", work);
-
 async function storeDevice(record: DeviceRecord): Promise<void> {
   const db = await getDb();
   const toStore = await withDeviceSecrets(record, encryptDeviceSecret);
@@ -546,7 +548,7 @@ export const putDevice = (record: DeviceRecord): Promise<void> => deviceLock(() 
 export const addDevice = (record: DeviceRecord): Promise<boolean> =>
   deviceLock(async () => {
     invalidateDeviceMemory();
-    if (await getDevice()) return false;
+    if (await loadDevice()) return false;
     await storeDevice(record);
     return true;
   });
@@ -559,7 +561,7 @@ export const changeDevice = (
 ): Promise<DeviceRecord | undefined> =>
   deviceLock(async () => {
     invalidateDeviceMemory();
-    const current = await getDevice();
+    const current = await loadDevice();
     if (current?.deviceId !== deviceId) return undefined;
     const changed = change(current);
     if (changed !== current) await storeDevice(changed);
@@ -587,6 +589,9 @@ export async function clearJoining(): Promise<void> {
 export const clearAllLocalData = (): Promise<void> => deviceLock(wipe);
 
 async function wipe(): Promise<void> {
+  // First: if the window closes in between, the device is still connected
+  // rather than gone from disk but kept by this cache.
+  await chrome.storage.session.remove(DEVICE_CACHE_STORAGE_KEY);
   const db = await getDb();
   const stores = [
     "device",
@@ -609,7 +614,6 @@ async function wipe(): Promise<void> {
   deviceCache = undefined;
   deviceCacheLoaded = true;
   deviceSecretKeyPromise = null;
-  await chrome.storage.session.remove(DEVICE_CACHE_STORAGE_KEY);
 }
 
 export async function getSyncState(): Promise<SyncStateRecord> {
