@@ -105,12 +105,19 @@ export async function hostedAccount() {
     last?: string;
   }
   const subscriptions = new Set<Subscription>();
-  const refresh = async (sub: Subscription) => {
+  const deliver = async (sub: Subscription) => {
     const value = convexToJson(await t.query(sub.query, sub.args));
     const text = JSON.stringify(value);
     if (text === sub.last || !subscriptions.has(sub) || !sub.worker.online || sub.worker.dead) return;
     sub.last = text;
     context.run(sub.worker, () => sub.update(value));
+  };
+  /** Live updates on their way. A browser asks for no changes before it was
+   * told of some, so nothing may count on them until these have arrived. */
+  const arriving = new Set<Promise<void>>();
+  const refresh = (sub: Subscription) => {
+    const delivery = deliver(sub).finally(() => arriving.delete(delivery));
+    arriving.add(delivery);
   };
   const connections = new Map<Worker, Set<(state: { isWebSocketConnected: boolean }) => void>>();
   vi.doMock("convex/browser", () => ({
@@ -121,7 +128,7 @@ export async function hostedAccount() {
         const sub = { worker: this.worker, query, args, update };
         this.own.add(sub);
         subscriptions.add(sub);
-        void refresh(sub);
+        refresh(sub);
       }
       subscribeToConnectionState(update: (state: { isWebSocketConnected: boolean }) => void) {
         connections.set(this.worker, (connections.get(this.worker) ?? new Set()).add(update));
@@ -163,7 +170,7 @@ export async function hostedAccount() {
             ),
           ),
         });
-    if (kind !== "query") for (const sub of subscriptions) void refresh(sub);
+    if (kind !== "query") for (const sub of subscriptions) refresh(sub);
     if (fault === "lose-reply") throw new TypeError("Failed to fetch");
     return worker.dead ? never : reply;
   });
@@ -209,7 +216,7 @@ export async function hostedAccount() {
         worker.online = online;
         for (const update of connections.get(worker) ?? []) update({ isWebSocketConnected: online });
         connections.delete(worker);
-        if (online) for (const sub of subscriptions) void refresh(sub);
+        if (online) for (const sub of subscriptions) refresh(sub);
       }),
       /** What happens after joining, and what a user picks there. */
       async choose(choices: Partial<Pick<HostedChoices, "bookmarks" | "tabs" | "tabGroups">>) {
@@ -274,6 +281,7 @@ export async function hostedAccount() {
           // A cycle the worker started itself may have been running instead.
           await engine.runExclusive(async () => {});
         });
+        await Promise.all(arriving);
       }
     }
   }
