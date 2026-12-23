@@ -170,6 +170,12 @@ typecheck` and `pnpm run build`, and `pnpm lint` and `pnpm fmt:check` at the rep
 [Web dashboard](../CONTRIBUTING.md#web-dashboard). In `web/`, `pnpm run design:static` exports the pinned `@xenonbrowser/design` static bundle and `pnpm run design:check` runs the offline Playwright browser audit across production CSP headers, light/dark themes, RTL Arabic, 200% text, reduced motion, print isolation, `/sync/` subpath builds, and the phone/iPhone Duo viewport matrix. It also builds the hosted account portal and serves it under `web/vercel.json` against a synthetic account service and the synthetic installed client in `web/design-check/handoff-receiver.ts`, which the portal's UI tests (`web/src/hosted/App.test.tsx`) use too. In `extension/`, `pnpm run design:check` checks both built packages the same way with the synthetic `chrome` API and account service in `extension/scripts/design-fixtures.mjs`. The translation tests in both clients fail when a language's keys,
 placeholders or plural forms differ from English ([Translations](../CONTRIBUTING.md#translations)).
 
+The extension's Xenon Account tests in `extension/src/hosted/account-*.test.ts` run whole extension workers, each with a
+Chromium or Firefox browser of its own, against the real functions of `hosted/convex` in the same process
+(`extension/src/test-support/hosted-service.ts`). Only the browser API, the network between the two and Convex's client
+library are stand-ins. A test can lose a reply, close a worker in the middle of a request or take a browser offline, and
+can read everything that was sent.
+
 The status page's feed, states and Vercel headers are tested in `web/status/status.test.ts`, and
 `design:check` builds it in each state of `web/status/fixtures.ts` and audits every one across the
 viewport matrix with every other host unreachable. `hosted/tests/privacy.test.ts` fails when
@@ -326,6 +332,25 @@ one client's real output and test the other against it:
 
 Each fixture's `_comment` says how it was produced. Change a fixture only together with the encryption or matching
 behavior it pins, and keep the web and extension copies identical.
+
+### Hosted desktop scenarios
+
+[desktop-v1.json](../extension/src/hosted/fixtures/desktop-v1.json) holds what a desktop browser with a Xenon Account
+must show after it takes in a given log: a first merge with nested duplicates, sibling order, concurrent edits,
+deletions and restores, and other devices' tabs. `extension/src/hosted/desktop-scenarios.test.ts` runs it for the
+Chromium and the Firefox extension. Xenon Browser and other installed clients can run the same file. Reject an unknown
+`schema`. Each scenario starts with a new account:
+
+1. Join devices `a` and `b`, named in the order of their IDs, and append `log` step by step. `by` is the device, `at`
+   the Lamport value and `do` the operation type. The step names its object under `bookmark`, `folder`
+   (`bookmarkFolder`), `tab`, `window` or `tabGroup`: give each name one UUIDv7. `to` is the payload before
+   encryption, empty when absent. In it, `parent`, `windowObjectId` and `groupObjectId` hold names too. `bar` and
+   `other` are the fixed root folders ([protocol §1](protocol.md)).
+2. Join the client under test with the bookmarks in `local`. Each line is a path of titles. A folder ends with `/`, a
+   bookmark with its URL. A path means the last folder made under it.
+3. Compare the merge preview with `preview`, turn on bookmarks, tabs and tab groups, sync, append `later`, and sync.
+4. Compare `bar` and `other` with those folders in order, `open` with the tabs open in the client, and `elsewhere`, in
+   the order of the URLs, with the tabs it lists for other devices. An absent field is not compared.
 
 ### Portable Sync vectors
 

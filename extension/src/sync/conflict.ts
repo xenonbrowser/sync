@@ -96,6 +96,26 @@ function arbitrateField(
   return { result: { applied: false, value: current.value }, next: undefined };
 }
 
+/** Arbitrates `entries` one after another, on top of `current` (which it
+ * updates), without storing anything. */
+export function foldFields(
+  entries: BatchFieldResolution[],
+  current = new Map<string, FieldStateRecord | undefined>(),
+): { results: ResolveResult[]; winners: Map<string, FieldStateRecord> } {
+  const winners = new Map<string, FieldStateRecord>();
+  const recordedAt = Date.now();
+  const results = entries.map(({ objectId, field, incoming }) => {
+    const key = fieldStateKey(objectId, field);
+    const { result, next } = arbitrateField(current.get(key), objectId, field, incoming, recordedAt);
+    if (next) {
+      current.set(key, next);
+      winners.set(key, next);
+    }
+    return result;
+  });
+  return { results, winners };
+}
+
 /** One batched read, an in-memory walk in array order, then one batched
  * write of the winners. A repeated (objectId, field) sees the earlier
  * entry's result, exactly as sequential resolution would. */
@@ -111,20 +131,7 @@ async function resolveEntriesInTx(tx: FieldStateTx, entries: BatchFieldResolutio
     fetched.forEach((rec, j) => currentByKey.set(slice[j], rec));
   }
 
-  const results: ResolveResult[] = [];
-  const pendingWrites = new Map<string, FieldStateRecord>();
-  const recordedAt = Date.now();
-  for (let i = 0; i < entries.length; i++) {
-    const { objectId, field, incoming } = entries[i];
-    const key = keys[i];
-    const current = currentByKey.get(key);
-    const { result, next } = arbitrateField(current, objectId, field, incoming, recordedAt);
-    results.push(result);
-    if (next) {
-      currentByKey.set(key, next);
-      pendingWrites.set(key, next);
-    }
-  }
+  const { results, winners: pendingWrites } = foldFields(entries, currentByKey);
 
   // Only each key's final winner is observable after the transaction.
   const pendingList = [...pendingWrites.values()];

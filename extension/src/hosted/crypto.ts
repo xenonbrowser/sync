@@ -7,6 +7,7 @@ import {
   decryptBytesWithSdek,
   decryptWithSdek,
   encryptAccountKeyForRequest,
+  encryptBytesWithSdek,
   encryptWithSdek,
   fromB64,
   generateAuthRequestKeyPair,
@@ -75,6 +76,36 @@ export async function createDeviceGrant() {
 export function rootFor(device: DeviceRecord, keyVersion: number): string | undefined {
   if (!isHosted(device) || keyVersion === device.accountKeyVersion) return device.accountKey;
   return hostedKeys(device).earlier.find(([generation]) => generation === keyVersion)?.[1];
+}
+
+/** Derives each key version's SDEK once per batch instead of per operation. */
+export function createSdekResolver(device: DeviceRecord): (keyVersion: number) => Promise<Uint8Array> {
+  const sdekByVersion = new Map<number, Uint8Array>();
+  return async (keyVersion: number): Promise<Uint8Array> => {
+    let sdek = sdekByVersion.get(keyVersion);
+    if (!sdek) {
+      const root = rootFor(device, keyVersion);
+      if (!root) throw new Error(`no key for generation ${keyVersion}`);
+      sdek = await getSdek(root, keyVersion);
+      sdekByVersion.set(keyVersion, sdek);
+    }
+    return sdek;
+  };
+}
+
+/** `envelope` as the account takes it now: one sealed before the keys changed
+ * is sealed again, so a device removed since can't open it. */
+export async function underCurrentKey(
+  device: DeviceRecord,
+  envelope: EncryptionEnvelope,
+  aad: Uint8Array,
+): Promise<EncryptionEnvelope> {
+  const generation = device.accountKeyVersion;
+  if (envelope.keyVersion === generation) return envelope;
+  const root = rootFor(device, envelope.keyVersion);
+  if (!root) throw new Error(`no key for generation ${envelope.keyVersion}`);
+  const content = decryptBytesWithSdek(envelope, await getSdek(root, envelope.keyVersion), aad);
+  return encryptBytesWithSdek(content, await getSdek(device.accountKey, generation), generation, aad);
 }
 
 // --- Recovery kit (docs/encryption.md §9.1, §10.1) ---------------------------

@@ -4,6 +4,9 @@
 import { ApiError } from "../api/http";
 import { authRequestFingerprint } from "../crypto";
 import { MAX_DEVICE_NAME, formatKit, randomSecret, verifierOf, type RecoveryKit } from "../hosted/crypto";
+import { updateSettings } from "../api/client";
+import type { MergePreview } from "../bookmarks";
+import { hostedChoices, type HostedChoices } from "../hosted/collections";
 import { exportAccount } from "../hosted/export";
 import { PORTAL_ORIGIN, setHostedOptIn } from "../hosted/service";
 import {
@@ -40,15 +43,19 @@ import {
   app,
   bindAbout,
   bindLanguageField,
+  bindSendTabNotifications,
   createSection,
   errorMessage,
   escapeAttr,
   fieldHtml,
   languageFieldHtml,
   renderKeyCheck,
+  sendTabSettingsHtml,
   showConfirmDialog,
   showError,
   showTextDialog,
+  switchHtml,
+  TAB_GROUPS_PERMISSION,
   th,
 } from "./view";
 
@@ -390,7 +397,8 @@ function renderKitCheck(ctx: HostedContext): void {
 export async function hostedNotices(device: DeviceRecord): Promise<HTMLElement[]> {
   if (device.accessLost) return [statusLine(t("hosted_accessLost"), "error")];
   const state = await vaultState().catch(() => undefined);
-  const notices = [statusLine(t("hosted_noCollections"))];
+  const { bookmarks, tabs } = hostedChoices(device);
+  const notices = bookmarks || tabs ? [] : [statusLine(t("hosted_noCollections"))];
   if (state?.rotate) notices.unshift(statusLine(t("hosted_rotateNeeded"), "error"));
   else if (state && !state.kit?.confirmed) notices.unshift(statusLine(t("hosted_kitNeeded"), "error"));
   return notices;
@@ -430,7 +438,9 @@ export async function renderHostedSettings(device: DeviceRecord, ctx: HostedCont
   app.innerHTML = `
     <div class="account-row"><h2 class="view-title">${th("hosted_title")}</h2></div>
     ${STATUS_LINE_HTML}
+    ${collectionsHtml()}
     <div id="account" class="stack"></div>
+    ${sendTabSettingsHtml()}
     <fieldset>
       <legend>${th("language_legend")}</legend>
       ${await languageFieldHtml()}
@@ -440,6 +450,8 @@ export async function renderHostedSettings(device: DeviceRecord, ctx: HostedCont
   bindAbout();
   bindLanguageField(ctx.rerender);
   const status = byId("status");
+  bindCollections(device, status);
+  void bindSendTabNotifications(status);
 
   let state: VaultState | undefined;
   let devices: HostedDevice[] = [];
@@ -471,6 +483,77 @@ export async function renderHostedSettings(device: DeviceRecord, ctx: HostedCont
     kitSection(state, device, status, ctx),
     dataSection(status),
   );
+}
+
+const collectionsHtml = (): string => `
+    <fieldset id="collections">
+      <legend>${th("settings_sync")}</legend>
+      ${switchHtml("syncBookmarks", th("settings_bookmarks"))}
+      ${switchHtml("syncTabs", th("settings_tabs"))}
+      ${switchHtml("syncTabGroups", th("settings_tabGroups"))}
+      ${switchHtml("restorePointsAutomatic", th("settings_autoRestorePoints"))}
+      <div class="item-meta">${th("hosted_syncHelp")}</div>
+    </fieldset>`;
+
+/** The worker's answer, or its refusal as the error the views know. */
+async function ask<T>(message: Record<string, unknown>): Promise<T> {
+  const reply = await chrome.runtime.sendMessage(message);
+  if (reply?.ok) return reply as T;
+  throw new ApiError(reply?.error?.message ?? t("rp_err_noAnswer"), 0, reply?.error?.code);
+}
+
+/** The switches of what this browser takes part in. Each applies at once,
+ * after the user saw what it would do; until then nothing changes. */
+function bindCollections(device: DeviceRecord, status: HTMLElement): void {
+  let choices = hostedChoices(device);
+  const inputs = {
+    bookmarks: byId("syncBookmarks") as HTMLInputElement,
+    tabs: byId("syncTabs") as HTMLInputElement,
+    tabGroups: byId("syncTabGroups") as HTMLInputElement,
+    automaticPoints: byId("restorePointsAutomatic") as HTMLInputElement,
+  };
+  const show = () => {
+    for (const name of Object.keys(inputs) as Array<keyof HostedChoices>) {
+      inputs[name].checked = choices[name];
+      inputs[name].disabled = Boolean(device.accessLost);
+    }
+    inputs.tabGroups.disabled ||= !choices.tabs;
+    inputs.automaticPoints.disabled ||= !choices.bookmarks;
+  };
+  show();
+
+  const confirmed = async (name: keyof HostedChoices): Promise<boolean> => {
+    if (name !== "bookmarks" && name !== "tabs") return true;
+    setStatus(status, t("hosted_previewing"));
+    const { bookmarks, tabs } = await ask<{ bookmarks: MergePreview; tabs: number }>({ type: "PREVIEW_COLLECTIONS" });
+    setStatus(status, "");
+    return name === "bookmarks"
+      ? showConfirmDialog(t("hosted_mergeConfirm", { ...bookmarks }), t("hosted_mergeSubmit"), "primary")
+      : showConfirmDialog(t("hosted_tabsConfirm", { count: tabs }), t("hosted_tabsSubmit"), "primary");
+  };
+
+  for (const [name, input] of Object.entries(inputs) as Array<[keyof HostedChoices, HTMLInputElement]>) {
+    input.addEventListener("change", async () => {
+      const on = input.checked;
+      // Before any await: the request needs the click's user gesture.
+      const granted = on && name === "tabGroups" ? chrome.permissions.request(TAB_GROUPS_PERMISSION) : true;
+      for (const other of Object.values(inputs)) other.disabled = true;
+      try {
+        if (!(await granted)) throw new Error(t("settings_tabGroupsDenied"));
+        if (on && !(await confirmed(name))) return;
+        setStatus(status, t("settings_saving"));
+        const next = { ...choices, [name]: on };
+        if (name === "automaticPoints") await updateSettings({ restorePointsAutomatic: on });
+        else await ask({ type: "SET_COLLECTIONS", choices: next });
+        choices = { ...next, tabGroups: next.tabs && next.tabGroups };
+        setStatus(status, "");
+      } catch (err) {
+        showError(status, errorMessage(err));
+      } finally {
+        show();
+      }
+    });
+  }
 }
 
 function rotateSection(status: HTMLElement, ctx: HostedContext): HTMLElement {

@@ -25,7 +25,8 @@ import {
   tickLamportClock,
   type PendingOperationRecord,
 } from "../storage/db";
-import { rootFor } from "../hosted/crypto";
+import { createSdekResolver } from "../hosted/crypto";
+import { HOSTED_UPLOAD_BATCH } from "../hosted/replication";
 import { isHosted } from "../hosted/service";
 import { recordLocalFieldStatesBatch } from "./conflict";
 import {
@@ -40,6 +41,7 @@ import {
 import { isConnected as isWebSocketConnected } from "../api/websocket";
 import { isBulkContainer } from "./bulk-container";
 import type {
+  HeldReason,
   BookmarkPayload,
   LocalOperation,
   ObjectType,
@@ -120,7 +122,7 @@ export function syncErrorCode(err: unknown): string | undefined {
   if (err instanceof ApiError) return err.status === 429 ? "rate_limited" : err.code;
   // Other TypeErrors are bugs and keep their own message.
   if (err instanceof NetworkError) return "network";
-  if (err instanceof UnreadableRecordError) return err.code;
+  if (err instanceof UnreadableRecordError || err instanceof UploadHeldError) return err.code;
   return undefined;
 }
 
@@ -316,12 +318,31 @@ async function reissueRestoresAsCreate(records: PendingOperationRecord[]): Promi
   );
 }
 
+/** Gives queued operations new places in the device's sequence, behind what the
+ * service took meanwhile. Their IDs and ordering keys stay, so every device
+ * still arbitrates them as when they were made. */
+async function moveToEndOfSequence(records: PendingOperationRecord[], deviceId: string): Promise<void> {
+  const { startDeviceSequence } = await reserveSequenceBatch(records.length);
+  const moved = records.map(({ operation }, i) => ({ ...operation, deviceSequence: startDeviceSequence + i + 1 }));
+  await replaceQueuedOperations([], moved, deviceId);
+}
+
+/** The hosted service refuses new writes for a reason the user has to deal
+ * with, such as a full account. Everything stays queued as it was. */
+export class UploadHeldError extends Error {
+  constructor(readonly code: HeldReason) {
+    super(`uploads are held back: ${code}`);
+  }
+}
+
 /** Returns true when the batch budget ran out with a full final batch, i.e.
  * more backlog may remain. */
 export async function uploadPending(): Promise<boolean> {
   // Read before the queue, so its operations are only ever sent as the device
   // that made them.
-  const deviceId = (await getDevice())?.deviceId;
+  const device = await getDevice();
+  const deviceId = device?.deviceId;
+  const batchLimit = isHosted(device) ? HOSTED_UPLOAD_BATCH : MAX_UPLOAD_BATCH;
   // Ops requeued as object_not_found in this call are skipped by later
   // batches, so they neither block the head of the queue nor burn through
   // attempts before a download can land their dependency.
@@ -329,9 +350,9 @@ export async function uploadPending(): Promise<boolean> {
   let lastBatchFull = false;
 
   for (let batch = 0; batch < MAX_BATCHES_PER_CYCLE; batch++) {
-    const pending = await getPendingOperations(MAX_UPLOAD_BATCH, requeuedThisCycle);
+    const pending = await getPendingOperations(batchLimit, requeuedThisCycle);
     if (pending.length === 0) return false;
-    lastBatchFull = pending.length >= MAX_UPLOAD_BATCH;
+    lastBatchFull = pending.length >= batchLimit;
 
     const stuck = pending.filter((p) => p.attempts >= MAX_UPLOAD_ATTEMPTS);
     if (stuck.length > 0) {
@@ -347,7 +368,7 @@ export async function uploadPending(): Promise<boolean> {
 
     if (retryable.length === 0) {
       // Without dropped stuck items there's no progress to continue from.
-      if (stuck.length === 0 || pending.length < MAX_UPLOAD_BATCH) return false;
+      if (stuck.length === 0 || pending.length < batchLimit) return false;
       continue;
     }
 
@@ -358,6 +379,7 @@ export async function uploadPending(): Promise<boolean> {
     // Replacements for rejected restores are queued behind this batch, and
     // the same call should send them.
     let reissued = false;
+    let heldBy: HeldReason | undefined;
     try {
       const response = await uploadOperations(
         retryable.map((p) => p.operation),
@@ -407,6 +429,15 @@ export async function uploadPending(): Promise<boolean> {
         await removeFromQueue(toRemove);
         progressed = true;
       }
+      const recordsOf = (ids: string[] = []) => ids.map((id) => retryableById.get(id)).filter((r) => r !== undefined);
+      const passed = recordsOf(response.outOfSequence);
+      if (passed.length > 0) {
+        await moveToEndOfSequence(passed, deviceId!);
+        progressed = true;
+        reissued = true;
+      }
+      await requeueInFlightRecords(recordsOf(response.held));
+      heldBy = response.heldBy;
     } catch (err) {
       // The server never judged these individually: requeue without
       // counting an attempt.
@@ -414,8 +445,9 @@ export async function uploadPending(): Promise<boolean> {
       throw err;
     }
 
+    if (heldBy) throw new UploadHeldError(heldBy);
     if (!progressed) return false;
-    if (pending.length < MAX_UPLOAD_BATCH && !reissued) return false;
+    if (pending.length < batchLimit && !reissued) return false;
     await yieldToEventLoop();
   }
   return lastBatchFull;
@@ -439,21 +471,6 @@ const MAX_DOWNLOAD_PAGES_PER_CYCLE = 50;
 // re-applies everything since the last write, which isn't idempotent for
 // every applier. 50 bounds that window while avoiding one transaction per op.
 const MARK_APPLIED_CHUNK = 50;
-
-/** Derives each key version's SDEK once per batch instead of per operation. */
-export function createSdekResolver(device: DeviceRecord): (keyVersion: number) => Promise<Uint8Array> {
-  const sdekByVersion = new Map<number, Uint8Array>();
-  return async (keyVersion: number): Promise<Uint8Array> => {
-    let sdek = sdekByVersion.get(keyVersion);
-    if (!sdek) {
-      const root = rootFor(device, keyVersion);
-      if (!root) throw new Error(`no key for generation ${keyVersion}`);
-      sdek = await getSdek(root, keyVersion);
-      sdekByVersion.set(keyVersion, sdek);
-    }
-    return sdek;
-  };
-}
 
 /** A bulk history import is the one operation whose payload is not a single
  * envelope: it is a plaintext container (visit count, layout versions) around
@@ -666,6 +683,9 @@ export async function downloadAndApply(): Promise<boolean> {
       // was read. Only the cursor is ours to write.
       await updateSyncState({ cursor: response.nextCursor, lastSyncAt: new Date().toISOString() }, device.deviceId);
       if (isHosted(device)) await acknowledgeChanges(device, response.nextCursor);
+    } else if (isHosted(device)) {
+      // The popup shows when the account last confirmed this browser is current.
+      await updateSyncState({ lastSyncAt: new Date().toISOString() }, device.deviceId);
     }
 
     if (!response.hasMore) return false;
@@ -978,13 +998,20 @@ export async function runSyncCycle(): Promise<void> {
       emitStatus("syncing");
       const deviceId = (await getDevice())?.deviceId;
       try {
-        const moreUpload = await uploadPending();
+        // Held uploads don't keep the account's changes from this browser.
+        let held: UploadHeldError | undefined;
+        const moreUpload = await uploadPending().catch((err: unknown) => {
+          if (!(err instanceof UploadHeldError)) throw err;
+          held = err;
+          return false;
+        });
         let moreDownload = false;
         if (!moreUpload && (await countPendingOperations()) === 0 && shouldSkipDownload()) {
           emitStatus("idle");
         } else {
           peerNotified = false;
           moreDownload = await downloadAndApply();
+          if (held) throw held;
           emitStatus("idle");
           if (cycleMovedOps === 0 && !moreDownload) lastEmptyPollAt = Date.now();
         }

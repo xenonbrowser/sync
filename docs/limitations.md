@@ -38,6 +38,10 @@
   bookmark or tab in full, the Vault needs its earlier changes. A server older
   than 1.1.0 dropped those when it compacted objects into a stored snapshot, so
   the Vault leaves such items out and says how many.
+- **A Xenon Account syncs bookmarks and open tabs only.** It never syncs
+  history, and the extension neither syncs the list of extensions nor applies
+  rulesets with one. Sending a tab needs the other browser to be connected at
+  that moment. The popup says so when it is not, and nothing is delivered later.
 - **Tab groups need a permission in each browser.** Turning on Tab Groups in a
   browser's popup asks for it; when the setting was turned on elsewhere, open
   the popup's settings and press Save. Tab, tab group and restore behavior is

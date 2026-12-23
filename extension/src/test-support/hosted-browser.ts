@@ -64,7 +64,8 @@ export function stubService(replies: Record<string, unknown>) {
   return { calls, replies: all, names: () => calls.map((c) => c.name) };
 }
 
-/** A connected hosted device's record, with `root` as its generation 1 key. */
+/** A connected hosted device's record, with `root` as its generation 1 key. It
+ * syncs everything there is. */
 export const hostedDevice = (root: string, over: Partial<DeviceRecord> = {}): DeviceRecord => ({
   id: "self",
   profile: "hosted",
@@ -78,5 +79,6 @@ export const hostedDevice = (root: string, over: Partial<DeviceRecord> = {}): De
   accountKey: root,
   accountKeyVersion: 1,
   hostedKeys: JSON.stringify({ identity: {}, earlier: [] }),
+  choices: { bookmarks: true, tabs: true, tabGroups: true, automaticPoints: true },
   ...over,
 });

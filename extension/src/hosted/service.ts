@@ -4,6 +4,7 @@ import { ApiError, buildApiError, fetchWithTimeout } from "../api/http";
 import { assertCompatible } from "../api/negotiate";
 import { assertSecureServerUrl } from "../popup/serverUrl";
 import type { DeviceRecord } from "../storage/db";
+import { isSyncableUrl } from "../util/url-scheme";
 
 function originOf(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
@@ -23,6 +24,15 @@ const deployment = originOf(import.meta.env.VITE_XENON_DEPLOYMENT_URL);
 export const hostedService = accounts && deployment ? { accounts, deployment } : undefined;
 
 export const PORTAL_ORIGIN = "https://account.xenonbrowser.com";
+
+/** Whether a page may be part of an account's open tabs, or be sent to another
+ * of its devices. An address that signs someone in is a secret even under the
+ * account's own keys, and only web pages open elsewhere at all. */
+export function isShareableUrl(text: string): boolean {
+  if (!isSyncableUrl(text)) return false;
+  const { origin, username, password } = new URL(text);
+  return !username && !password && origin !== PORTAL_ORIGIN && origin !== hostedService?.accounts;
+}
 
 function service(): NonNullable<typeof hostedService> {
   if (!hostedService) throw new ApiError("this build has no hosted service", 0, "unsupported");

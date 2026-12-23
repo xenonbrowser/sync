@@ -9,13 +9,15 @@ import {
   type RestorePointMeta,
 } from "../api/client";
 import { applyRestoreOperations, readLiveBookmarks, sweepStaleBookmarkMappings } from "../bookmarks";
-import { getSdek, UnsupportedEnvelopeVersionError } from "../crypto";
+import { UnsupportedEnvelopeVersionError } from "../crypto";
+import { createSdekResolver } from "../hosted/crypto";
 import { deleteRestoreJob, getDevice, getRestoreJob, putRestoreJob, type RestoreJobRecord } from "../storage/db";
 import {
   createLocalOperationsBatch,
   downloadAndApply,
   runExclusive,
   scheduleLocalSync,
+  UploadHeldError,
   uploadPending,
   type PendingLocalOperation,
 } from "../sync/engine";
@@ -77,9 +79,9 @@ export async function loadRestorePoint(pointId: string): Promise<LoadedPoint> {
     throw new RestoreError("download_failed", "Could not download the restore point. Check your connection.");
   }
   try {
-    const point = await decodePoint(downloaded.envelope, downloaded.codec, pointId, (keyVersion) =>
-      getSdek(device.accountKey, keyVersion),
-    );
+    // Read again: the download may have picked up changed keys.
+    const resolveSdek = createSdekResolver((await getDevice()) ?? device);
+    const point = await decodePoint(downloaded.envelope, downloaded.codec, pointId, resolveSdek);
     const { envelope: _envelope, ...meta } = downloaded;
     loadedCache = { meta, point };
     return loadedCache;
@@ -204,7 +206,8 @@ async function applyUnderLock(
   try {
     await uploadPending();
     await downloadAndApply();
-  } catch {
+  } catch (err) {
+    if (err instanceof UploadHeldError) throw new RestoreError(err.code, err.message);
     throw new RestoreError("sync_failed", "Could not sync before restoring. Check your connection and try again.");
   }
   await sweepStaleBookmarkMappings();

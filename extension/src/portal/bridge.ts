@@ -9,7 +9,7 @@ import { getEffectiveRules, isUrlBlocked, type EffectiveRules } from "../ruleset
 import { getActiveRemoteObjectsByType, getDevice, type DeviceRecord } from "../storage/db";
 import { readCaptureSettings } from "../api/capture";
 import { ReauthRequiredError } from "../api/http";
-import { hostedOptIn, isHosted, PORTAL_ORIGIN } from "../hosted/service";
+import { hostedOptIn, isHosted, isShareableUrl, PORTAL_ORIGIN } from "../hosted/service";
 import { MAX_DEVICE_NAME } from "../hosted/crypto";
 import { listHostedDevices, renameDevice } from "../hosted/vault";
 import { openPopupWindow } from "../util/popup-window";
@@ -855,8 +855,14 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
   const tabGroups: BridgeTabGroup[] = [];
 
   if (toggles.tabs) {
-    const [localTabs, remoteTabs, remoteWindows, remoteGroups] = await Promise.all([
+    const active = devices.length > 0 ? new Set(devices.map((d) => d.deviceId)) : undefined;
+    // This browser's own come from the browser, not from the account's copy.
+    // A removed device's are nobody's any more.
+    const fromOthers = ({ originDeviceId: from }: { originDeviceId: string }) =>
+      from !== selfDeviceId && (!active || active.has(from));
+    const [localTabs, localGroups, remoteTabs, remoteWindows, remoteGroups] = await Promise.all([
       chrome.tabs.query({}),
+      toggles.tabGroups && chrome.tabGroups ? chrome.tabGroups.query({}) : Promise.resolve([]),
       getActiveRemoteObjectsByType("tab"),
       getActiveRemoteObjectsByType("window"),
       toggles.tabGroups ? getActiveRemoteObjectsByType("tabGroup") : Promise.resolve([]),
@@ -864,7 +870,7 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
 
     const seenWindows = new Set<string>();
     for (const tab of localTabs) {
-      if (tab.incognito || !tab.url || !isSyncableUrl(tab.url) || isUrlBlocked(tab.url, rules)) continue;
+      if (tab.incognito || !tab.url || !isShareableUrl(tab.url) || isUrlBlocked(tab.url, rules)) continue;
       const windowId = `local-win-${tab.windowId}`;
       if (!seenWindows.has(windowId)) {
         seenWindows.add(windowId);
@@ -874,7 +880,7 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
         id: `local-tab-${tab.id ?? tabs.length}`,
         deviceId: selfDeviceId,
         windowId,
-        groupId: null,
+        groupId: localGroups.some((g) => g.id === tab.groupId) ? `local-group-${tab.groupId}` : null,
         url: tab.url,
         title: tab.title ?? "",
         pinned: Boolean(tab.pinned),
@@ -883,8 +889,12 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
       });
     }
 
+    for (const { id, title, color, collapsed } of localGroups) {
+      tabGroups.push({ id: `local-group-${id}`, deviceId: selfDeviceId, title: title ?? "", color, collapsed });
+    }
+
     const privateWindows = new Set<string>();
-    for (const row of remoteWindows) {
+    for (const row of remoteWindows.filter(fromOthers)) {
       const p = (row.payload ?? {}) as Record<string, unknown>;
       if (p.incognito === true) {
         privateWindows.add(row.objectId);
@@ -899,7 +909,7 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
     }
 
     if (toggles.tabGroups) {
-      for (const row of remoteGroups) {
+      for (const row of remoteGroups.filter(fromOthers)) {
         const p = (row.payload ?? {}) as Record<string, unknown>;
         tabGroups.push({
           id: row.objectId,
@@ -911,9 +921,9 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
       }
     }
 
-    for (const row of remoteTabs) {
+    for (const row of remoteTabs.filter(fromOthers)) {
       const p = (row.payload ?? {}) as Record<string, unknown>;
-      if (typeof p.url !== "string" || !isSyncableUrl(p.url) || isUrlBlocked(p.url, rules)) continue;
+      if (typeof p.url !== "string" || !isShareableUrl(p.url) || isUrlBlocked(p.url, rules)) continue;
       const windowId = typeof p.windowObjectId === "string" ? p.windowObjectId : "default";
       if (privateWindows.has(windowId)) continue;
       tabs.push({

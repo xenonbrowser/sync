@@ -106,9 +106,10 @@ encrypting, planning and applying bookmark restore points), `rulesets/`
 `crypto/` (key derivation and XChaCha20-Poly1305 E2E encryption), `api/` (typed
 REST and WebSocket client, and the check that a service is compatible),
 `hosted/` (the Xenon Account service: device enrolment, recovery kits, key
-rotation, change reads and the live subscription, in the shapes `sync/` and
-`api/` already use), `portal/` (the account portal's bridge), `popup/` (the
-extension's whole UI, including settings) and `util/`. `DeviceRecord.profile`
+rotation, collection choices and the first merge, changes, restore points and
+the live subscription, in the shapes `sync/` and `api/` already use), `portal/`
+(the account portal's bridge), `popup/` (the extension's whole UI, including
+settings) and `util/`. `DeviceRecord.profile`
 selects the service: `hosted`, or a custom server when it is absent.
 
 ### Web (`web/`)

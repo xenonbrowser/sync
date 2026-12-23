@@ -218,6 +218,9 @@
   "pending_restore": {
     "message": "还原"
   },
+  "pending_openCopy": {
+    "message": "打开副本"
+  },
   "pending_showMore": {
     "message": "再显示 {count} 个"
   },
@@ -813,10 +816,28 @@
     "message": "此浏览器已无法访问该帐户。它已被移除，或其访问权限已过期。请断开连接，然后重新添加。"
   },
   "hosted_noCollections": {
-    "message": "已连接。此浏览器尚不能与 Xenon Account 同步书签或标签页。"
+    "message": "已连接。目前尚未同步任何内容。请在“设置”中选择此浏览器要同步的内容。"
   },
   "hosted_noRestore": {
-    "message": "此浏览器尚不能与 Xenon Account 同步书签，因此也无法还原书签。"
+    "message": "请先在“设置”中开启书签。还原点保存的是此浏览器的书签。"
+  },
+  "hosted_syncHelp": {
+    "message": "Xenon Account 不同步历史记录、扩展程序或规则集。"
+  },
+  "hosted_previewing": {
+    "message": "正在与你的帐户比较…"
+  },
+  "hosted_mergeConfirm": {
+    "message": "将此浏览器的书签与你的帐户合并？此浏览器新增：{toBrowser}。帐户新增：{toAccount}。两者都有：{shared}。不会删除任何内容。"
+  },
+  "hosted_mergeSubmit": {
+    "message": "合并"
+  },
+  "hosted_tabsConfirm": {
+    "message": "与你的其他设备共享此浏览器中打开的标签页？当前打开：{count}。隐私窗口绝不会共享。"
+  },
+  "hosted_tabsSubmit": {
+    "message": "共享标签页"
   },
   "hosted_kitNeeded": {
     "message": "你没有已检查的恢复套件。如果现在丢失设备，你的数据也将丢失。请打开设置进行处理。"
@@ -958,5 +979,14 @@
   },
   "statusErr_capacity": {
     "message": "此帐户打开的登录过多。请在其他位置退出登录，或在 15 分钟后重试。"
+  },
+  "statusErr_storage_quota_exceeded": {
+    "message": "你的帐户存储空间已满。腾出空间之前不会存储新内容。你的更改保留在此浏览器中。"
+  },
+  "statusErr_cursor_exhausted": {
+    "message": "你的帐户无法再接收更改。你的更改保留在此浏览器中。"
+  },
+  "statusErr_revision_conflict": {
+    "message": "同步期间帐户密钥发生了变化。稍后将自动重试。"
   }
 }

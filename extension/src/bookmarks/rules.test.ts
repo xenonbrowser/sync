@@ -126,6 +126,7 @@ vi.mock("../sync/engine", () => ({
   ),
   registerApplier: vi.fn(),
   registerBatchApplier: (...args: unknown[]) => registerBatchApplierMock(...args),
+  runExclusive: (fn: () => Promise<unknown>) => fn(),
   scheduleLocalSync: vi.fn(),
 }));
 
@@ -532,14 +533,8 @@ describe("first connect: a local folder like an excluded one", () => {
     rules = folderRules(exclude("O-personal"));
   });
 
-  async function download(items: Array<{ op: OperationOut; payload: unknown }>) {
-    bookmarks.setLinkExistingBookmarks(true);
-    try {
-      await applyRemoteBatch(items);
-    } finally {
-      bookmarks.setLinkExistingBookmarks(false);
-    }
-  }
+  const download = (items: Array<{ op: OperationOut; payload: unknown }>) =>
+    bookmarks.importAccountBookmarks(() => applyRemoteBatch(items));
 
   it("links the account's excluded folder to the local one, touching nothing", async () => {
     const before = fake.count();

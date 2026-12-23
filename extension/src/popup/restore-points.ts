@@ -6,7 +6,7 @@
 import type { RestorePointMeta } from "../api/client";
 import type { OutboxItem } from "../restore-points/outbox";
 import type { RestoreProgress } from "../restore-points/state";
-import { formatDateTime, formatNumber, t, tp } from "../i18n";
+import { formatDateTime, formatNumber, hasMessage, t, tp } from "../i18n";
 import { button, iconButton, setStatus, statusLine } from "./controls";
 
 export interface ViewContext {
@@ -57,6 +57,7 @@ export function describeError(error: ServiceError): string {
     case "no_answer":
       return t("rp_err_noAnswer");
     default:
+      if (hasMessage(`statusErr_${error.code}`)) return t(`statusErr_${error.code}`);
       return error.message || t("rp_err_generic");
   }
 }

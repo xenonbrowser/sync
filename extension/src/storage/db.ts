@@ -1,13 +1,13 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import { fromB64, toB64 } from "../crypto";
 import type { CaptureTypes } from "../api/capture";
-import type { LocalOperation, ObjectType } from "../sync/types";
+import type { HostedChoices } from "../hosted/collections";
+import type { LocalOperation, ObjectType, TabPayload } from "../sync/types";
 import { addSessionStorageChangeListener } from "../util/session-storage";
 import { yieldToEventLoop } from "../util/yield";
 import {
   isPendingTabRestore,
   selectFieldStateGcCandidates,
-  selectPendingTabRestores,
   selectStaleDeferredMaterializations,
   type PendingTabRestore,
 } from "./selectors";
@@ -62,6 +62,9 @@ export interface DeviceRecord {
   // Hosted only: the service refused this device's grant (it was removed, or
   // its grant expired). Nothing is sent as it again until the user retries.
   accessLost?: true;
+  // Hosted only: what this browser syncs (hosted/collections.ts). Unset until
+  // the user turns something on.
+  choices?: HostedChoices;
   deviceId: string;
   userId: string;
   email: string;
@@ -1186,34 +1189,34 @@ async function forEachLiveRemoteTab(visit: (record: RemoteObjectRecord) => void)
   }
 }
 
+/** Which remote tab rows the user can still open. A Xenon Account's own tabs
+ * come back to the device that sent them, and are open there already. */
+async function pendingTabFilter() {
+  const [materialized, device] = await Promise.all([getMaterializedTabObjectIds(), getDevice()]);
+  const self = device?.profile === "hosted" ? device.deviceId : undefined;
+  return (record: RemoteObjectRecord) => isPendingTabRestore(record, materialized, self);
+}
+
 /** Remote tabs tracked but not yet restored locally; see
- * `selectPendingTabRestores`. */
+ * `isPendingTabRestore`. */
 export async function getPendingTabRestores(): Promise<PendingTabRestore[]> {
-  const [records, materializedObjectIds] = await Promise.all([
-    getActiveRemoteObjectsByType("tab"),
-    getMaterializedTabObjectIds(),
-  ]);
-  return selectPendingTabRestores(records, materializedObjectIds);
+  return (await getPendingTabRestoresPage(Infinity)).items;
 }
 
 export async function countPendingTabRestores(): Promise<number> {
-  const materializedObjectIds = await getMaterializedTabObjectIds();
-  let count = 0;
-  await forEachLiveRemoteTab((record) => {
-    if (isPendingTabRestore(record, materializedObjectIds)) count++;
-  });
-  return count;
+  return (await getPendingTabRestoresPage(0)).total;
 }
 
 /** The popup's first page of pending restores plus the total, in one walk. */
 export async function getPendingTabRestoresPage(limit: number): Promise<{ items: PendingTabRestore[]; total: number }> {
-  const materializedObjectIds = await getMaterializedTabObjectIds();
+  const isPending = await pendingTabFilter();
   const items: PendingTabRestore[] = [];
   let total = 0;
   await forEachLiveRemoteTab((record) => {
-    if (!isPendingTabRestore(record, materializedObjectIds)) return;
+    if (!isPending(record)) return;
     total++;
-    if (items.length < limit) items.push({ objectId: record.objectId, payload: record.payload });
+    const { objectId, originDeviceId, payload } = record;
+    if (items.length < limit) items.push({ objectId, originDeviceId, payload: payload as TabPayload });
   });
   return { items, total };
 }
@@ -1329,6 +1332,57 @@ export async function gcFieldStates(): Promise<void> {
  * cleared and every snapshot field lands via the "no prior record" path. */
 export async function clearFieldState(): Promise<void> {
   await (await getDb()).clear("field_state");
+}
+
+/** The fields that tell what kind of object a row belongs to. */
+const COLLECTION_FIELDS: Record<"bookmarks" | "tabs", string[]> = {
+  bookmarks: ["title", "url", "move"],
+  tabs: ["state", "active"],
+};
+
+/** Drops everything this device keeps of a collection the user turned off:
+ * what it knows of the account's objects, which local ones they are, and
+ * changes not uploaded. The browser's own bookmarks and tabs stay. */
+export async function forgetCollection(collection: "bookmarks" | "tabs"): Promise<void> {
+  const types = new Set<ObjectType>(
+    collection === "bookmarks" ? ["bookmark", "bookmarkFolder"] : ["tab", "window", "tabGroup"],
+  );
+  const stores = [
+    "pending_operations",
+    "object_mappings",
+    "remote_objects",
+    "deferred_materializations",
+    "conflicts",
+    "field_state",
+  ] as const;
+  const tx = (await getDb()).transaction(stores, "readwrite");
+  const objectIds = new Set<string>();
+  for await (const { value } of tx.objectStore("field_state")) {
+    if (COLLECTION_FIELDS[collection].includes(value.field)) objectIds.add(value.objectId);
+  }
+  for await (const cursor of tx.objectStore("pending_operations")) {
+    if (!types.has(cursor.value.operation.objectType)) continue;
+    objectIds.add(cursor.value.operation.objectId);
+    await cursor.delete();
+  }
+  for (const name of ["object_mappings", "remote_objects", "deferred_materializations", "conflicts"] as const) {
+    for await (const cursor of tx.objectStore(name)) {
+      if (!types.has(cursor.value.objectType)) continue;
+      objectIds.add(cursor.value.objectId);
+      await cursor.delete();
+    }
+  }
+  for await (const cursor of tx.objectStore("field_state")) {
+    if (objectIds.has(cursor.value.objectId)) await cursor.delete();
+  }
+  await tx.done;
+}
+
+/** Makes the next download start over, for a collection whose changes were
+ * passed over so far. What is applied a second time changes nothing. */
+export async function rereadAccount(deviceId: string): Promise<void> {
+  await (await getDb()).clear("applied_operations");
+  await updateSyncState({ cursor: 0, cursorGeneration: undefined }, deviceId);
 }
 
 // --- Restore points --------------------------------------------------------

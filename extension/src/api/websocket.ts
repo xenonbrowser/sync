@@ -182,6 +182,7 @@ async function connect(startedIn: number): Promise<void> {
       connected: resetBackoff,
       changesAvailable: () => changesHandler?.(),
       pairingRequestsChanged: () => authRequestHandler?.(),
+      tabSent: (frame) => tabSendHandler?.(frame),
       closed: () => {
         if (socket !== channel) return;
         socket = undefined;

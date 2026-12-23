@@ -1,5 +1,6 @@
 import { ApiError, sendTabToServer, serverSupportsSendTab } from "../api/client";
 import { buildTabSendAad, encryptPayload } from "../crypto";
+import { isHosted, isShareableUrl } from "../hosted/service";
 import { getDevice } from "../storage/db";
 import { isSyncableUrl } from "../util/url-scheme";
 import { MAX_ENVELOPE_BYTES, MAX_TITLE_CHARS } from "./limits";
@@ -12,6 +13,7 @@ export type SendTabFailure =
   | "offline"
   | "device_gone"
   | "rate_limited"
+  | "rotation_required"
   | "failed";
 
 export type SendTabResult = { ok: true } | { ok: false; reason: SendTabFailure; message?: string };
@@ -28,7 +30,7 @@ export interface TabSendPayload {
 export async function sendTabToDevice(targetDeviceId: string, url: string, title?: string): Promise<SendTabResult> {
   const device = await getDevice();
   if (!device) return { ok: false, reason: "not_connected" };
-  if (!isSyncableUrl(url)) return { ok: false, reason: "bad_url" };
+  if (!(isHosted(device) ? isShareableUrl(url) : isSyncableUrl(url))) return { ok: false, reason: "bad_url" };
   if (!(await serverSupportsSendTab())) return { ok: false, reason: "unsupported" };
 
   const payload: TabSendPayload = { url: new URL(url).href, sentAt: Date.now() };
@@ -51,6 +53,7 @@ export async function sendTabToDevice(targetDeviceId: string, url: string, title
   } catch (err) {
     if (err instanceof ApiError) {
       if (err.status === 404) return { ok: false, reason: "device_gone" };
+      if (err.code === "rotation_required") return { ok: false, reason: "rotation_required" };
       if (err.status === 429) return { ok: false, reason: "rate_limited" };
     }
     return { ok: false, reason: "failed", message: err instanceof Error ? err.message : String(err) };

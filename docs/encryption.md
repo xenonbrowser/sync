@@ -1197,7 +1197,10 @@ SDEK and compact UTF-8 JSON AAD
 preferences, rules and file manifests encrypted. Bind a file's purpose,
 logical ID, generation, length and ordered chunk identities in the
 authenticated manifest. Reuse §6.3–6.5 for their defined purposes.
-Never relabel an existing envelope. Hosted settings use the §6 operation
+Never relabel an existing envelope. After a key change, an installed client
+opens each change and restore point it has not sent yet and seals the same
+content again under the new SDEK with a fresh nonce, so a device removed by that
+change cannot read it. Its ID and AAD stay. Hosted settings use the §6 operation
 context. Hosted rulesets use §6.5 with the object ID and revision. Bind
 the verb inside the encrypted ruleset plaintext and check it before
 application, including deletion. Only installed devices write hosted rules.

@@ -4,8 +4,12 @@
 // reconnecting for both.
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import { ApiError } from "../api/http";
+import type { TabSendFrame } from "../api/websocket";
+import { buildTabSendAad, type EncryptionEnvelope } from "../crypto";
 import { getDevice, type DeviceRecord } from "../storage/db";
 import { assertHostedCompatible, callFunction, hostedService } from "./service";
+import { underCurrentKey } from "./crypto";
 import { announceName, callAsDevice, proofOf } from "./vault";
 
 /** What api/websocket.ts keeps of a connection, whichever service it is to. */
@@ -19,6 +23,7 @@ export interface LiveHandlers {
   connected(): void;
   changesAvailable(): void;
   pairingRequestsChanged(): void;
+  tabSent(frame: TabSendFrame): void;
   /** Called once, for any end but `close()`. */
   closed(): void;
 }
@@ -73,14 +78,24 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
     if (!live()) return stop();
     announceName(device).catch((err) => console.warn("Xenon Sync: could not name this device", err));
 
+    /** A sent tab is handed out once, and only to this listener. */
+    const take = () =>
+      callFunction<TabSendFrame | null>("mutation", "live:take", { ...proofOf(device), listener }).then(
+        (frame) => {
+          if (live() && frame) on.tabSent(frame);
+        },
+        (err) => console.warn("Xenon Sync: could not collect a sent tab", err),
+      );
+
     client = new ConvexClient(hostedService!.deployment);
     const proof = proofOf(device);
     let head: number | undefined;
     let requests: string | undefined;
+    let sentTab: string | null = null;
     client.onUpdate(
       makeFunctionReference<"query">("live:watch"),
       { ...proof, listener },
-      (hint: { head: number } | null) => {
+      (hint: { head: number; tab: string | null } | null) => {
         if (!live()) return;
         if (!hint) return lost("the listener expired or the device was removed");
         if (state === WebSocket.CONNECTING) {
@@ -89,6 +104,8 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
         }
         if (hint.head !== head) on.changesAvailable();
         head = hint.head;
+        if (hint.tab && hint.tab !== sentTab) void take();
+        sentTab = hint.tab;
       },
       lost,
     );
@@ -126,4 +143,24 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
     },
     close: stop,
   };
+}
+
+/** Pushes a tab to another device while that one is connected. It is not
+ * repeated: after a lost reply it may have arrived. */
+export async function sendHostedTab(
+  target: string,
+  { id, envelope }: { id: string; envelope: unknown },
+): Promise<{ delivered: boolean }> {
+  const outcome = await callAsDevice<string>("mutation", "live:send", async (device: DeviceRecord) => ({
+    target,
+    id,
+    envelope: await underCurrentKey(
+      device,
+      envelope as EncryptionEnvelope,
+      buildTabSendAad(id, device.deviceId, target),
+    ),
+  }));
+  if (outcome === "denied") throw new ApiError("that device was removed", 404, "not_found");
+  if (outcome === "rotation_required") throw new ApiError("the account's keys must change first", 409, outcome);
+  return { delivered: outcome === "delivered" };
 }

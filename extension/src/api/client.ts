@@ -1,7 +1,16 @@
 import type { DownloadResponse, LocalOperation, SnapshotResponse, UploadResponse } from "../sync/types";
 import { isHosted } from "../hosted/service";
-import { acknowledge, hostedChanges, hostedSnapshot } from "../hosted/replication";
-import { callAsDevice, pendingPairings, type PairingRequest } from "../hosted/vault";
+import { hostedChoices, hostedSettings } from "../hosted/collections";
+import { sendHostedTab } from "../hosted/live";
+import {
+  deleteHostedPoint,
+  downloadHostedPoint,
+  hostedPoints,
+  pinHostedPoint,
+  uploadHostedPoint,
+} from "../hosted/points";
+import { acknowledge, appendOperations, hostedChanges, hostedSnapshot } from "../hosted/replication";
+import { callAsDevice, listHostedDevices, pendingPairings, type PairingRequest } from "../hosted/vault";
 import { changeDevice, getDevice, type DeviceRecord } from "../storage/db";
 import { addSessionStorageChangeListener } from "../util/session-storage";
 import { singleFlight } from "../util/single-flight";
@@ -360,6 +369,7 @@ export async function uploadOperations(
   timeoutMs?: number,
   deviceId?: string,
 ): Promise<UploadResponse> {
+  if (isHosted(await getDevice())) return appendOperations(operations, deviceId);
   const res = await authedFetch(
     "/sync/operations",
     {
@@ -503,21 +513,6 @@ export async function invalidateSettingsCache(): Promise<void> {
   await policyCache.clear();
 }
 
-// A hosted device selects no collections yet, and history is never one of
-// them (docs/protocol.md "Hosted collection scope"). Not a request, so there
-// is no answer that could turn anything on.
-const HOSTED_SETTINGS: UserSettingsDto = {
-  syncBookmarks: false,
-  syncHistory: false,
-  syncTabs: false,
-  syncTabGroups: false,
-  syncExtensions: false,
-  tabRestorePolicy: "disabled",
-  historyRetention: "7d",
-  requireEncryption: true,
-  restorePointsAutomatic: false,
-};
-
 // Single-flight so callers that all find the cache expired at once send one
 // request, not a burst that could trip the route's rate limit.
 const loadSettings = singleFlight(async (): Promise<{ deviceId?: string; settings: UserSettingsDto }> => {
@@ -535,7 +530,7 @@ const loadSettings = singleFlight(async (): Promise<{ deviceId?: string; setting
  * the server holds now, not what another device changed up to a minute ago. */
 export async function fetchSettings(options?: { fresh?: boolean }): Promise<UserSettingsDto> {
   const device = await getDevice();
-  if (isHosted(device)) return HOSTED_SETTINGS;
+  if (device && isHosted(device)) return hostedSettings(device);
   if (!options?.fresh) {
     const cached = await settingsCache.readFresh(device?.deviceId);
     if (cached) return cached.value;
@@ -550,7 +545,7 @@ export async function fetchSettings(options?: { fresh?: boolean }): Promise<User
 
 export async function fetchTabRestorePolicy(): Promise<TabRestorePolicy> {
   const device = await getDevice();
-  if (isHosted(device)) return HOSTED_SETTINGS.tabRestorePolicy;
+  if (device && isHosted(device)) return hostedSettings(device).tabRestorePolicy;
   const cached = await policyCache.readFresh(device?.deviceId);
   if (cached) return cached.value;
   const { tabRestorePolicy } = await fetchSettings();
@@ -574,7 +569,19 @@ export type UpdateSettingsRequest = Partial<
 
 /** Bearer-token requests need no CSRF protection (docs/security.md §2). */
 export async function updateSettings(patch: UpdateSettingsRequest): Promise<UserSettingsDto> {
-  const deviceId = (await getDevice())?.deviceId;
+  const device = await getDevice();
+  const deviceId = device?.deviceId;
+  if (device && isHosted(device)) {
+    // What this browser takes part in changes through hosted/merge.ts only.
+    const automaticPoints = patch.restorePointsAutomatic;
+    if (automaticPoints === undefined) throw new ApiError("not a setting of a Xenon Account", 404, "unsupported");
+    const updated = await changeDevice(device.deviceId, (current) => ({
+      ...current,
+      choices: { ...hostedChoices(current), automaticPoints },
+    }));
+    if (!updated) throw new ReauthRequiredError("the device was disconnected");
+    return hostedSettings(updated);
+  }
   const res = await authedFetch("/sync/settings", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -631,7 +638,8 @@ const RESTORE_POINTS_SUPPORT_TTL_MS = 10 * 60_000;
  * unsupported without being cached. */
 export async function serverSupportsRestorePoints(): Promise<boolean> {
   const device = await getDevice();
-  if (!device || isHosted(device)) return false;
+  if (!device) return false;
+  if (isHosted(device)) return true;
   const cached = restorePointsSupportCache;
   if (cached && cached.serverUrl === device.serverUrl && Date.now() - cached.at < RESTORE_POINTS_SUPPORT_TTL_MS) {
     return cached.supported;
@@ -653,6 +661,7 @@ export function resetRestorePointsSupportCache(): void {
 }
 
 export async function listRestorePoints(): Promise<RestorePointMeta[]> {
+  if (isHosted(await getDevice())) return hostedPoints();
   const res = await authedFetch("/restore-points");
   if (!res.ok) {
     throw await buildApiError(res, `listing restore points failed (${res.status})`);
@@ -661,6 +670,7 @@ export async function listRestorePoints(): Promise<RestorePointMeta[]> {
 }
 
 export async function uploadRestorePoint(point: RestorePointUpload): Promise<RestorePointMeta> {
+  if (isHosted(await getDevice())) return uploadHostedPoint(point);
   const res = await authedFetch(
     "/restore-points",
     {
@@ -677,6 +687,7 @@ export async function uploadRestorePoint(point: RestorePointUpload): Promise<Res
 }
 
 export async function downloadRestorePoint(id: string): Promise<RestorePointDownload> {
+  if (isHosted(await getDevice())) return downloadHostedPoint(id);
   const res = await authedFetch(`/restore-points/${encodeURIComponent(id)}`, {}, RESTORE_POINT_TRANSFER_TIMEOUT_MS);
   if (!res.ok) {
     throw await buildApiError(res, `restore point download failed (${res.status})`);
@@ -685,6 +696,7 @@ export async function downloadRestorePoint(id: string): Promise<RestorePointDown
 }
 
 export async function setRestorePointPinned(id: string, pinned: boolean): Promise<RestorePointMeta> {
+  if (isHosted(await getDevice())) return pinHostedPoint(id, pinned);
   const res = await authedFetch(`/restore-points/${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -697,6 +709,7 @@ export async function setRestorePointPinned(id: string, pinned: boolean): Promis
 }
 
 export async function deleteRestorePoint(id: string): Promise<void> {
+  if (isHosted(await getDevice())) return deleteHostedPoint(id);
   const res = await authedFetch(`/restore-points/${encodeURIComponent(id)}`, { method: "DELETE" });
   if (!res.ok) {
     throw await buildApiError(res, `deleting the restore point failed (${res.status})`);
@@ -704,6 +717,10 @@ export async function deleteRestorePoint(id: string): Promise<void> {
 }
 
 export async function reportRestoreApplied(id: string, mode: "merge" | "exact", partial: boolean): Promise<void> {
+  if (isHosted(await getDevice())) {
+    await callAsDevice("mutation", "points:applied", { id, mode });
+    return;
+  }
   const res = await authedFetch(`/restore-points/${encodeURIComponent(id)}/applied`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -717,7 +734,7 @@ export async function reportRestoreApplied(id: string, mode: "merge" | "exact", 
 // --- Send tab (docs/protocol.md §12.5) ---------------------------------------
 
 /** A row of `GET /devices`. `online` is missing on a server that predates
- * send-tab. */
+ * send-tab, and on the hosted service, which tells only the sender of a tab. */
 export interface DeviceListEntry {
   id: string;
   name: string;
@@ -729,6 +746,10 @@ export interface DeviceListEntry {
 }
 
 export async function listDevices(): Promise<DeviceListEntry[]> {
+  if (isHosted(await getDevice())) {
+    // A device nobody vouched for has no name, and gets nothing sent.
+    return (await listHostedDevices()).flatMap(({ deviceId, name }) => (name ? [{ id: deviceId, name }] : []));
+  }
   const res = await authedFetch("/devices");
   if (!res.ok) {
     throw await buildApiError(res, `listing devices failed (${res.status})`);
@@ -742,6 +763,7 @@ export async function sendTabToServer(
   targetDeviceId: string,
   body: { id: string; envelope: unknown },
 ): Promise<{ delivered: boolean }> {
+  if (isHosted(await getDevice())) return sendHostedTab(targetDeviceId, body);
   const res = await authedFetch(`/devices/${encodeURIComponent(targetDeviceId)}/send-tab`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -762,7 +784,8 @@ const SEND_TAB_SUPPORT_TTL_MS = 10 * 60_000;
  * being cached. */
 export async function serverSupportsSendTab(): Promise<boolean> {
   const device = await getDevice();
-  if (!device || isHosted(device)) return false;
+  if (!device) return false;
+  if (isHosted(device)) return true;
   const cached = sendTabSupportCache;
   if (cached && cached.serverUrl === device.serverUrl && Date.now() - cached.at < SEND_TAB_SUPPORT_TTL_MS) {
     return cached.supported;

@@ -181,8 +181,7 @@ async function checkKeyboard(page, label) {
         control: node.outerHTML.slice(0, 120),
         ring: style.boxShadow !== "none",
         place: `${rect.top} to ${rect.bottom} of ${innerHeight}`,
-        // Firefox does not scroll for the last few pixels of a control.
-        inView: Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0) >= 0.8 * rect.height,
+        inView: rect.top > -1 && rect.bottom < innerHeight + 1,
       };
     });
     if (!focus) continue;

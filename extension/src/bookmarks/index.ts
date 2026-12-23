@@ -7,6 +7,7 @@ import {
   deleteDeferredMaterialization,
   deleteDeferredMaterializationsBatch,
   deleteMappingsBatch,
+  fieldStateKey,
   getDeferredMaterializationsWaitingOn,
   getDevice,
   getFieldState,
@@ -27,6 +28,7 @@ import {
 } from "../storage/db";
 import { establishMapping, forgetMapping, lookupChromiumLocalId, lookupObjectId } from "../sync/mapping";
 import {
+  foldFields,
   recordLocalFieldStatesBatch,
   resolveFields,
   resolveFieldsBatch,
@@ -35,7 +37,13 @@ import {
   type LocalFieldStateEntry,
   type ResolveResult,
 } from "../sync/conflict";
-import { createLocalOperationsBatch, registerApplier, registerBatchApplier, scheduleLocalSync } from "../sync/engine";
+import {
+  createLocalOperationsBatch,
+  registerApplier,
+  registerBatchApplier,
+  runExclusive,
+  scheduleLocalSync,
+} from "../sync/engine";
 import type { CreatedOperation, PendingLocalOperation } from "../sync/engine";
 import { isSyncableUrl } from "../util/url-scheme";
 import { readCaptureSettings } from "../api/capture";
@@ -59,6 +67,7 @@ import {
   isLazyRootObjectId,
   isNativeRootId,
   lazyRootObjectIds,
+  presentRoots,
   standInRootObjectId,
   type BookmarkRoots,
 } from "./roots";
@@ -1230,16 +1239,33 @@ async function restoreIfStandInRoot(chromiumId: string, removeInfo: BookmarkRemo
 
 // --- Remote apply: operation -> browser mutation -------------------------
 
-// On while a newly connected device downloads the account, before its first
-// bookmark import. A remote bookmark then links to a matching one this
-// browser already has (same folder, title and URL) instead of being created
-// next to it, and the import uploads only what didn't match. Two browsers
-// that each had the same bookmarks would otherwise both end up with two of
-// each.
+// On while recorded bookmarks of the account are made here. One then links to
+// a matching one this browser already has (same folder, title and URL)
+// instead of being created next to it, and the import uploads only what
+// didn't match. Two browsers that each had the same bookmarks would otherwise
+// both end up with two of each.
 let linkExistingBookmarks = false;
 
-export function setLinkExistingBookmarks(enabled: boolean): void {
-  linkExistingBookmarks = enabled;
+// On during the first import: a bookmark without a node here is only
+// recorded. Going through the account's history step by step would rename or
+// delete bookmarks this browser already has because the account once had the
+// same ones.
+let recordOnly = false;
+
+/** The account's part of the first import: gets everything with `download`,
+ * then makes what the account holds in the end, linking what this browser
+ * already has. Safe to repeat after an interruption. */
+export async function importAccountBookmarks(download: () => Promise<void>): Promise<void> {
+  recordOnly = true;
+  try {
+    await download();
+    await runExclusive(async () => {
+      await materializeRecorded(true);
+      recordOnly = false;
+    });
+  } finally {
+    recordOnly = false;
+  }
 }
 
 /** A child of `parentChromiumId` matching `p` that isn't linked to any
@@ -1258,25 +1284,68 @@ async function findUnlinkedMatch(parentChromiumId: string, p: BookmarkPayload): 
   return candidates.find((node) => !linked.has(node.id))?.id;
 }
 
-/** While linking is on, a create a folder rule leaves out of this device
+/** During the first import, a bookmark a folder rule leaves out of this device
  * still links to a matching node this browser already has, without touching
- * it. The first import then knows that node is the account's (excluded)
- * folder and keeps it out rather than uploading a second one, and lifting the
- * rule later merges the two instead of leaving both. */
-async function linkExcludedCreate(
-  objectId: string,
-  p: BookmarkPayload,
-  prefetched?: Map<string, string>,
-): Promise<void> {
-  if (!linkExistingBookmarks || !p.parent) return;
-  const ids = await chromiumIdsFor([objectId, p.parent]);
-  if (ids.has(objectId)) return;
-  const parentChromiumId = ids.get(p.parent);
-  if (!parentChromiumId) return;
-  const linkedId = await findUnlinkedMatch(parentChromiumId, p);
-  if (!linkedId) return;
-  await establishMapping(MAP_TYPE, linkedId, objectId);
-  prefetched?.set(objectId, linkedId);
+ * it. The import then knows that node is the account's (excluded) folder and
+ * keeps it out rather than uploading a second one, and lifting the rule later
+ * merges the two instead of leaving both. */
+async function linkExcluded(objectId: string, p: BookmarkPayload): Promise<void> {
+  const parentChromiumId = p.parent ? await chromiumIdFor(p.parent) : undefined;
+  const linkedId = parentChromiumId && (await findUnlinkedMatch(parentChromiumId, p));
+  if (linkedId) await establishMapping(MAP_TYPE, linkedId, objectId);
+}
+
+export interface MergePreview {
+  /** Bookmarks and folders the account would add to this browser. */
+  toBrowser: number;
+  /** Bookmarks and folders this browser would add to the account. */
+  toAccount: number;
+  /** Those both have, which become one. */
+  shared: number;
+}
+
+/** What the first import would do with the account's `items`, by the rules it
+ * uses (findUnlinkedMatch). Changes nothing, here or in the account. */
+export async function previewMerge(items: Array<{ op: OperationOut; payload: unknown }>): Promise<MergePreview> {
+  const entries = items.flatMap(({ op, payload }) =>
+    remoteFieldResolutions(op, payload).fields.flatMap((f) => (f ? [{ objectId: op.objectId, ...f }] : [])),
+  );
+  const { winners } = foldFields(entries);
+  const valueOf = (objectId: string, field: string) => winners.get(fieldStateKey(objectId, field))?.value;
+  const childrenOf = new Map<string, string[]>();
+  for (const objectId of new Set(entries.map((e) => e.objectId))) {
+    const parent = (valueOf(objectId, "move") as BookmarkMove | undefined)?.parent;
+    const url = valueOf(objectId, "url") as string | null | undefined;
+    if (!parent || valueOf(objectId, "liveness") !== "live" || (url && !isSyncableUrl(url))) continue;
+    childrenOf.set(parent, [...(childrenOf.get(parent) ?? []), objectId]);
+  }
+
+  const rootIds = await presentRoots();
+  const preview: MergePreview = { toBrowser: 0, toAccount: 0, shared: 0 };
+  const compare = (local: chrome.bookmarks.BookmarkTreeNode[], accountIds: string[]) => {
+    const nodes = local.filter((node) => !rootIds.has(node.id));
+    for (const objectId of accountIds) {
+      const url = valueOf(objectId, "url") ?? null;
+      const i = nodes.findIndex(
+        (node) => syncedTitle(node) === valueOf(objectId, "title") && (syncedUrl(node) ?? null) === url,
+      );
+      const [match] = i < 0 ? [] : nodes.splice(i, 1);
+      preview[match ? "shared" : "toBrowser"]++;
+      compare(match?.children ?? [], childrenOf.get(objectId) ?? []);
+    }
+    preview.toAccount += nodes.length;
+    for (const node of nodes) compare(node.children ?? [], []);
+  };
+  const waiting = new Set(Object.values(ROOT_OBJECT_IDS));
+  const visit = (node: chrome.bookmarks.BookmarkTreeNode) => {
+    const root = rootIds.get(node.id);
+    if (root && waiting.delete(root)) compare(node.children ?? [], childrenOf.get(root) ?? []);
+    for (const child of node.children ?? []) visit(child);
+  };
+  for (const node of await chrome.bookmarks.getTree()) visit(node);
+  // Roots this browser has no folder for yet.
+  for (const root of waiting) compare([], childrenOf.get(root) ?? []);
+  return preview;
 }
 
 function deferUntilParentMaterializes(objectId: string, objectType: ObjectType, parent: string): Promise<void> {
@@ -1489,55 +1558,8 @@ async function applyUrl(objectId: string, url: string, prefetched?: ReadonlyMap<
   }
 }
 
-async function applyMove(
-  objectId: string,
-  objectType: ObjectType,
-  p: BookmarkMove,
-  prefetched?: ReadonlyMap<string, string>,
-): Promise<void> {
-  const chromiumIds =
-    prefetched && prefetched.has(objectId) && prefetched.has(p.parent)
-      ? prefetched
-      : await chromiumIdsFor([objectId, p.parent]);
-  const chromiumId = chromiumIds.get(objectId);
-  // Not materialized yet: it will read the current "move" state when it is.
-  if (!chromiumId) return;
-
-  const parentChromiumId = chromiumIds.get(p.parent);
-  if (!parentChromiumId) {
-    await deferUntilParentMaterializes(objectId, objectType, p.parent);
-    if (isLazyRootObjectId(p.parent)) await materializeLazyRoot(p.parent);
-    return;
-  }
-  await deleteDeferredMaterialization(objectId);
-
-  // A one-off move reads the live tree; consecutive moves go through
-  // applyMovesBatch's cache instead.
-  const siblings = await chrome.bookmarks.getChildren(parentChromiumId);
-  const siblingChromiumIds = siblings.filter((s) => s.id !== chromiumId).map((s) => s.id);
-  const mappingBySiblingId = await getMappingsByLocalIds(MAP_TYPE, siblingChromiumIds);
-  const siblingObjectIds = siblingChromiumIds
-    .map((id) => mappingBySiblingId.get(id)?.objectId)
-    .filter((id): id is string => !!id);
-  const moveStateByObjectId = await getFieldStatesForObjects(siblingObjectIds, "move");
-
-  const withPositions: Array<{ chromiumId: string; position: string }> = [];
-  for (const siblingChromiumId of siblingChromiumIds) {
-    const siblingObjectId = mappingBySiblingId.get(siblingChromiumId)?.objectId;
-    if (!siblingObjectId) continue;
-    const position = (moveStateByObjectId.get(siblingObjectId)?.value as { position?: string } | undefined)?.position;
-    if (position) withPositions.push({ chromiumId: siblingChromiumId, position });
-  }
-  withPositions.sort(byPosition);
-  const before = withPositions.find((s) => s.position > p.position)?.chromiumId;
-  const index = moveIndex(
-    siblings.map((s) => s.id),
-    chromiumId,
-    before,
-  );
-
-  await guard.run(() => chrome.bookmarks.move(chromiumId, { parentId: parentChromiumId, index }));
-}
+const applyMove = (objectId: string, objectType: ObjectType, move: BookmarkMove): Promise<void> =>
+  applyMovesBatch([{ objectId, objectType, ...move }]);
 
 /** The chrome.bookmarks.move index that puts `moverId` just before
  * `beforeId` among `liveOrder` (the destination's current children), or
@@ -1584,10 +1606,28 @@ export function sortedInsertIndex(sorted: ReadonlyArray<{ position: string }>, p
   return lo;
 }
 
-/** Applies a run of already-resolved moves. Chrome has no bulk move, so the
- * moves stay sequential, but each destination's child order is loaded once
- * and kept up to date. The cache is dropped as soon as a real local change
- * is observed. */
+/** Whether `moverId` already sits between `afterId` and `beforeId`, not
+ * counting siblings without a position. */
+function isInPlace(
+  { liveOrder, objectIdByChromiumId, positionByObjectId }: CachedParentOrder,
+  moverId: string,
+  afterId: string | undefined,
+  beforeId: string | undefined,
+): boolean {
+  const at = liveOrder.indexOf(moverId);
+  if (at === -1) return false;
+  const neighbour = (step: 1 | -1): string | undefined => {
+    let i = at + step;
+    while (i in liveOrder && !positionByObjectId.has(objectIdByChromiumId.get(liveOrder[i]) ?? "")) i += step;
+    return liveOrder[i];
+  };
+  return neighbour(-1) === afterId && neighbour(1) === beforeId;
+}
+
+/** Applies a run of already-resolved moves. A node that is in place stays
+ * there. Chrome has no bulk move, so the moves stay sequential, but each
+ * destination's child order is loaded once and kept up to date. The cache is
+ * dropped as soon as a real local change is observed. */
 async function applyMovesBatch(moves: RemoteMove[]): Promise<void> {
   if (moves.length === 0) return;
 
@@ -1613,15 +1653,16 @@ async function applyMovesBatch(moves: RemoteMove[]): Promise<void> {
       if (objectId) objectIdByChromiumId.set(chromiumId, objectId);
     }
     for (const objectId of objectIds) {
-      const position = (states.get(objectId)?.value as { position?: string } | undefined)?.position;
+      // This batch's incoming positions take precedence over stored ones.
+      const stored = (states.get(objectId)?.value as { position?: string } | undefined)?.position;
+      const position = incomingPositionByObjectId.get(objectId) ?? stored;
       if (position) positionByObjectId.set(objectId, position);
     }
-    // This batch's incoming positions take precedence over stored ones.
     const sorted: Array<{ chromiumId: string; position: string }> = [];
     for (const siblingChromiumId of childChromiumIds) {
       const siblingObjectId = objectIdByChromiumId.get(siblingChromiumId);
       if (!siblingObjectId) continue;
-      const position = incomingPositionByObjectId.get(siblingObjectId) ?? positionByObjectId.get(siblingObjectId);
+      const position = positionByObjectId.get(siblingObjectId);
       if (position) sorted.push({ chromiumId: siblingChromiumId, position });
     }
     sorted.sort(byPosition);
@@ -1653,6 +1694,10 @@ async function applyMovesBatch(moves: RemoteMove[]): Promise<void> {
     if (cur !== -1) order.sorted.splice(cur, 1);
     const index = sortedInsertIndex(order.sorted, move.position);
     const before = order.sorted[index]?.chromiumId;
+    if (isInPlace(order, chromiumId, order.sorted[index - 1]?.chromiumId, before)) {
+      order.sorted.splice(index, 0, { chromiumId, position: move.position });
+      continue;
+    }
     const liveIndex = moveIndex(order.liveOrder, chromiumId, before);
 
     await guard.run(() => chrome.bookmarks.move(chromiumId, { parentId: parentChromiumId, index: liveIndex }));
@@ -1777,7 +1822,6 @@ async function applyRemote(op: OperationOut, payload: unknown): Promise<void> {
       kind === "create" || kind === "move" ? ((payload as BookmarkPayload | BookmarkMove).parent ?? null) : undefined;
     if (await remoteExcluded(rr, op.objectId, target)) {
       await deleteDeferredMaterialization(op.objectId);
-      if (kind === "create" && res[0]?.applied) await linkExcludedCreate(op.objectId, payload as BookmarkPayload);
       return;
     }
   }
@@ -1785,10 +1829,10 @@ async function applyRemote(op: OperationOut, payload: unknown): Promise<void> {
   switch (kind) {
     case "create":
       if (res[0]!.applied) {
+        const { parent, position } = payload as BookmarkPayload;
         await materialize(op.objectId, op.objectType, payload as BookmarkPayload);
-        // A restored node is created at the end of its folder; put it where
-        // the point had it.
-        if (op.operationType === "restore") await placeRestored(op.objectId, op.objectType, payload as BookmarkPayload);
+        // It was created at the end of its folder.
+        if (parent) await applyMove(op.objectId, op.objectType, { parent, position });
       }
       return;
     case "update": {
@@ -1806,10 +1850,6 @@ async function applyRemote(op: OperationOut, payload: unknown): Promise<void> {
       if (res[0]!.applied) await applyDelete(op.objectId);
       return;
   }
-}
-
-async function placeRestored(objectId: string, objectType: ObjectType, p: BookmarkPayload): Promise<void> {
-  if (p.parent) await applyMove(objectId, objectType, { parent: p.parent, position: p.position });
 }
 
 const REMOTE_BATCH_YIELD_CHUNK = 10;
@@ -1866,10 +1906,10 @@ async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknow
   }
 
   let pendingMoves: RemoteMove[] = [];
-  // Restored nodes are created at the end of their folder. They are placed
-  // together once the batch is done, so one folder's cache serves them all
-  // instead of being rebuilt after every create.
-  const restorePlacements: RemoteMove[] = [];
+  // Nodes are created at the end of their folder. They are placed together
+  // once the batch is done, so one folder's cache serves them all instead of
+  // being rebuilt after every create.
+  const placements = new Map<string, RemoteMove>();
   const flushMoves = async () => {
     if (pendingMoves.length === 0) return;
     const moves = pendingMoves;
@@ -1907,6 +1947,7 @@ async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknow
 
     for (let k = 0; k < slice.length; k++) {
       const { op, payload } = slice[k];
+      if (recordOnly && !prefetched.has(op.objectId)) continue;
       const { kind, res } = resolved[k];
       if (rr.active && kind !== "unknown") {
         const target =
@@ -1917,8 +1958,6 @@ async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknow
           // Left out of this device: recorded, not applied, and nothing local
           // is touched (a folder that was synced stays as it is).
           await deleteDeferredMaterialization(op.objectId);
-          if (kind === "create" && res[0]?.applied)
-            await linkExcludedCreate(op.objectId, payload as BookmarkPayload, prefetched);
           await maybeYield();
           continue;
         }
@@ -1936,16 +1975,9 @@ async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknow
               if (anchor !== toMaterialize.parent) toMaterialize = { ...toMaterialize, parent: anchor };
             }
             await materialize(op.objectId, op.objectType, toMaterialize, prefetched);
-            // As in applyRemote: restored nodes go where the point had them.
-            const restored = payload as BookmarkPayload;
-            if (op.operationType === "restore" && restored.parent) {
-              restorePlacements.push({
-                objectId: op.objectId,
-                objectType: op.objectType,
-                parent: restored.parent,
-                position: restored.position,
-              });
-            }
+            const { parent, position } = toMaterialize;
+            const { objectId, objectType } = op;
+            if (parent) placements.set(objectId, { objectId, objectType, parent, position });
           }
           break;
         }
@@ -1967,6 +1999,7 @@ async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknow
             const move = { ...(payload as BookmarkMove) };
             if (rr.includeMode && move.parent) move.parent = await remoteAnchor(rr, move.parent);
             pendingMoves.push({ objectId: op.objectId, objectType: op.objectType, ...move });
+            placements.delete(op.objectId);
           }
           break;
         }
@@ -1992,7 +2025,7 @@ async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknow
   }
   await flushTitleUrl();
   await flushMoves();
-  await applyMovesBatch(restorePlacements);
+  await applyMovesBatch([...placements.values()]);
 }
 
 // --- Folder rules changed ---------------------------------------------------
@@ -2006,77 +2039,78 @@ async function markFolderRulesApplied(next: { excluded: string[]; included: stri
   await putRulesetsRecord({ ...record, appliedFolderRules: next });
 }
 
-/** Brings this device's bookmarks in line after folder rules widened what it
- * syncs (an excluded folder lifted, an include rule added, include mode off).
- * First the account's bookmarks that are now in scope but have no node here
- * are made, linking to a node this browser already has with the same folder,
- * title and URL rather than creating a second one; then whatever is left
- * locally and unlinked is uploaded. Same order as the first import. */
-async function catchUpWidenedFolderRules(): Promise<void> {
-  await flushAllMicroBatchQueuesAndWait();
+/** Makes the account's recorded bookmarks that belong here and have no node,
+ * linking to a node this browser already has with the same folder, title and
+ * URL rather than creating a second one. */
+async function materializeRecorded(firstImport: boolean): Promise<void> {
   const rr = createRemoteRuleRuntime(await getEffectiveRules());
   const moveStates = await getAllMoveStates();
   for (const [objectId, state] of moveStates) rr.parentCache.set(objectId, state.parent);
 
-  // Parents before children, from the roots down.
-  const childrenOf = new Map<string, string[]>();
-  for (const [objectId, state] of moveStates) {
-    if (!state.parent) continue;
-    const list = childrenOf.get(state.parent);
-    if (list) list.push(objectId);
-    else childrenOf.set(state.parent, [objectId]);
+  // Parents before children, from the roots down, and siblings in order. What
+  // no root leads to comes last, and waits for its parent.
+  const childrenOf = new Map<string, Array<{ objectId: string; position: string }>>();
+  for (const [objectId, { parent, position }] of moveStates) {
+    if (!parent) continue;
+    const list = childrenOf.get(parent);
+    if (list) list.push({ objectId, position });
+    else childrenOf.set(parent, [{ objectId, position }]);
   }
-  const order: string[] = [];
-  const queue = [...ROOT_OBJECT_ID_SET];
-  const visited = new Set<string>(queue);
-  for (let i = 0; i < queue.length; i++) {
-    for (const child of childrenOf.get(queue[i]) ?? []) {
-      if (visited.has(child)) continue;
-      visited.add(child);
-      queue.push(child);
-      order.push(child);
-    }
+  const visited = new Set<string>(ROOT_OBJECT_ID_SET);
+  for (const parent of visited) {
+    for (const { objectId } of (childrenOf.get(parent) ?? []).sort(byPosition)) visited.add(objectId);
   }
+  for (const objectId of moveStates.keys()) visited.add(objectId);
+  const order = [...visited].filter((objectId) => !ROOT_OBJECT_ID_SET.has(objectId));
 
-  setLinkExistingBookmarks(true);
+  linkExistingBookmarks = true;
   try {
     for (const batch of chunk(order, 200)) {
       const mapped = await chromiumIdsFor(batch);
-      const candidates: string[] = [];
-      for (const objectId of batch) {
-        if (mapped.has(objectId)) continue;
-        if (await remoteExcluded(rr, objectId)) continue;
-        candidates.push(objectId);
-      }
-      if (candidates.length === 0) {
-        await yieldToEventLoop();
-        continue;
-      }
+      const candidates = batch.filter((objectId) => !mapped.has(objectId));
       const [liveness, titles, urls] = await Promise.all([
         getFieldStatesForObjects(candidates, "liveness"),
         getFieldStatesForObjects(candidates, "title"),
         getFieldStatesForObjects(candidates, "url"),
       ]);
+      const placements: RemoteMove[] = [];
       for (const objectId of candidates) {
-        if (liveness.get(objectId)?.value !== "live") continue;
-        const move = moveStates.get(objectId)!;
+        const move = moveStates.get(objectId);
+        if (!move || liveness.get(objectId)?.value !== "live") continue;
         const url = (urls.get(objectId)?.value as string | null | undefined) ?? null;
+        const title = (titles.get(objectId)?.value as string | undefined) ?? "";
+        const { position } = move;
+        if (await remoteExcluded(rr, objectId)) {
+          if (firstImport) await linkExcluded(objectId, { title, url, parent: move.parent, position });
+          continue;
+        }
         // A parent this device doesn't sync (include rules) is replaced by the
         // nearest one it does.
         const parent = move.parent ? await remoteAnchor(rr, move.parent) : null;
-        await materialize(objectId, url ? "bookmark" : "bookmarkFolder", {
-          title: (titles.get(objectId)?.value as string | undefined) ?? "",
-          url,
-          parent,
-          position: move.position,
-        });
+        const objectType = url ? "bookmark" : "bookmarkFolder";
+        if (parent && !isLazyRootObjectId(parent) && !(await chromiumIdFor(parent))) {
+          // Its folder was deleted, or is unknown so far.
+          await deferUntilParentMaterializes(objectId, objectType, parent);
+          continue;
+        }
+        await materialize(objectId, objectType, { title, url, parent, position });
+        if (parent) placements.push({ objectId, objectType, parent, position });
       }
+      await applyMovesBatch(placements);
       await yieldToEventLoop();
     }
   } finally {
-    setLinkExistingBookmarks(false);
+    linkExistingBookmarks = false;
   }
+}
 
+/** Brings this device's bookmarks in line after folder rules widened what it
+ * syncs (an excluded folder lifted, an include rule added, include mode off).
+ * First the account's bookmarks that are now in scope, then whatever is left
+ * locally and unlinked is uploaded. Same order as the first import. */
+async function catchUpWidenedFolderRules(): Promise<void> {
+  await flushAllMicroBatchQueuesAndWait();
+  await materializeRecorded(false);
   await backfillExisting();
 }
 

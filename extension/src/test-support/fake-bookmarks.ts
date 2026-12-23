@@ -1,7 +1,7 @@
 // An in-memory stand-in for chrome.bookmarks, with Chromium's tree semantics
 // (ids, ordering, `move` index meaning, removeTree) so restore tests can run
-// the real bookmark code end to end. Events are not emitted: the code under
-// test mutates through its suppression guard anyway.
+// the real bookmark code end to end. Every change fires its event, whoever
+// made it, before the call returns.
 interface FakeNode {
   id: string;
   title: string;
@@ -11,7 +11,21 @@ interface FakeNode {
 }
 
 type Tree = chrome.bookmarks.BookmarkTreeNode;
-type Listener = { addListener: () => void };
+
+/** A chrome.* event that `emit` fires. */
+export function createFakeEvent<A extends unknown[]>() {
+  const listeners = new Set<(...args: A) => unknown>();
+  return {
+    addListener: (listener: (...args: A) => unknown) => void listeners.add(listener),
+    removeListener: (listener: (...args: A) => unknown) => void listeners.delete(listener),
+    clear: () => listeners.clear(),
+    emit: (...args: A) => [...listeners].map((listener) => listener(...args)),
+  };
+}
+type FakeEvent<A extends unknown[]> = ReturnType<typeof createFakeEvent<A>>;
+
+/** The built-in folders: the tree's root, bookmarks bar, other and mobile. */
+type RootIds = readonly [string, string, string, string];
 
 export interface FakeBookmarksApi {
   getTree(): Promise<Tree[]>;
@@ -23,10 +37,10 @@ export interface FakeBookmarksApi {
   move(id: string, destination: { parentId?: string; index?: number }): Promise<Tree>;
   remove(id: string): Promise<void>;
   removeTree(id: string): Promise<void>;
-  onCreated: Listener;
-  onRemoved: Listener;
-  onChanged: Listener;
-  onMoved: Listener;
+  onCreated: FakeEvent<[string, Tree]>;
+  onRemoved: FakeEvent<[string, { parentId: string; index: number; node: Tree }]>;
+  onChanged: FakeEvent<[string, { title: string; url?: string }]>;
+  onMoved: FakeEvent<[string, { parentId: string; index: number; oldParentId: string; oldIndex: number }]>;
 }
 
 export interface FakeBookmarks {
@@ -35,6 +49,7 @@ export interface FakeBookmarks {
   add(parentId: string, title: string, url?: string, index?: number): string;
   remove(id: string): void;
   has(id: string): boolean;
+  node(id: string): Tree;
   /** Titles of a folder's children, in order. */
   titles(parentId: string): string[];
   childIds(parentId: string): string[];
@@ -42,13 +57,14 @@ export interface FakeBookmarks {
   count(): number;
 }
 
-export function createFakeBookmarks(): FakeBookmarks {
+export function createFakeBookmarks([top, ...folders]: RootIds = ["0", "1", "2", "3"]): FakeBookmarks {
   const nodes = new Map<string, FakeNode>();
   let nextId = 10;
-  nodes.set("0", { id: "0", title: "", children: ["1", "2", "3"] });
-  nodes.set("1", { id: "1", title: "Bookmarks bar", parentId: "0", children: [] });
-  nodes.set("2", { id: "2", title: "Other bookmarks", parentId: "0", children: [] });
-  nodes.set("3", { id: "3", title: "Mobile bookmarks", parentId: "0", children: [] });
+  nodes.set(top, { id: top, title: "", children: [...folders] });
+  folders.forEach((id, i) => {
+    const title = ["Bookmarks bar", "Other bookmarks", "Mobile bookmarks"][i];
+    nodes.set(id, { id, title, parentId: top, children: [] });
+  });
 
   const must = (id: string): FakeNode => {
     const node = nodes.get(id);
@@ -80,11 +96,20 @@ export function createFakeBookmarks(): FakeBookmarks {
     const id = String(nextId++);
     nodes.set(id, { id, title, ...(url !== undefined ? { url } : {}), parentId, children: [] });
     parent.children.splice(index ?? parent.children.length, 0, id);
+    api.onCreated.emit(id, view(must(id), false));
     return id;
+  };
+  const drop = (id: string) => {
+    const node = must(id);
+    const parentId = node.parentId!;
+    const info = { parentId, index: must(parentId).children.indexOf(id), node: view(node, true) };
+    detach(node);
+    dropSubtree(id);
+    api.onRemoved.emit(id, info);
   };
 
   const api: FakeBookmarksApi = {
-    getTree: async () => [view(must("0"), true)],
+    getTree: async () => [view(must(top), true)],
     get: async (id: string | string[]) => (Array.isArray(id) ? id : [id]).map((i) => view(must(i), false)),
     getChildren: async (id: string) => must(id).children.map((c) => view(must(c), false)),
     getSubTree: async (id: string) => [view(must(id), true)],
@@ -96,12 +121,14 @@ export function createFakeBookmarks(): FakeBookmarks {
       const node = must(id);
       if (changes.title !== undefined) node.title = changes.title;
       if (changes.url !== undefined) node.url = changes.url;
+      api.onChanged.emit(id, { title: node.title, ...(node.url !== undefined && { url: node.url }) });
       return view(node, false);
     },
     move: async (id: string, destination: { parentId?: string; index?: number }) => {
       const node = must(id);
       const parentId = destination.parentId ?? node.parentId!;
-      const oldParent = must(node.parentId!);
+      const oldParentId = node.parentId!;
+      const oldParent = must(oldParentId);
       const oldIndex = oldParent.children.indexOf(id);
       let index = destination.index ?? must(parentId).children.length;
       // Chromium reads the index as if the node were still where it was.
@@ -109,33 +136,27 @@ export function createFakeBookmarks(): FakeBookmarks {
       detach(node);
       node.parentId = parentId;
       must(parentId).children.splice(index, 0, id);
+      api.onMoved.emit(id, { parentId, index, oldParentId, oldIndex });
       return view(node, false);
     },
     remove: async (id: string) => {
       const node = must(id);
       if (node.children.length > 0) throw new Error("Can't remove non-empty folder (use removeTree instead).");
-      detach(node);
-      nodes.delete(id);
+      drop(id);
     },
-    removeTree: async (id: string) => {
-      const node = must(id);
-      detach(node);
-      dropSubtree(id);
-    },
-    onCreated: { addListener: () => {} },
-    onRemoved: { addListener: () => {} },
-    onChanged: { addListener: () => {} },
-    onMoved: { addListener: () => {} },
+    removeTree: async (id: string) => drop(id),
+    onCreated: createFakeEvent(),
+    onRemoved: createFakeEvent(),
+    onChanged: createFakeEvent(),
+    onMoved: createFakeEvent(),
   };
 
   return {
     api,
     add,
-    remove: (id) => {
-      detach(must(id));
-      dropSubtree(id);
-    },
+    remove: drop,
     has: (id) => nodes.has(id),
+    node: (id) => view(must(id), false),
     titles: (parentId) => must(parentId).children.map((c) => must(c).title),
     childIds: (parentId) => [...must(parentId).children],
     find: (parentId, title) => must(parentId).children.find((c) => must(c).title === title),
