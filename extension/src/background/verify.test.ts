@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { UserSettingsDto } from "../api/client";
 
 // Verifies perf fixes P3 (badge throttle-before-fetch + skip-identical) and
 // P5 (sequential backfills) through the real background module with mocked
@@ -243,6 +244,8 @@ vi.mock("../sync/micro-batch", () => ({
 vi.useFakeTimers();
 
 const bg = await import("./index");
+const { setBookmarkCaptureEnabled } = await import("../bookmarks");
+const { fetchSettings } = await import("../api/client");
 
 describe("sequential backfills (perf fix P5)", () => {
   it("starts history backfill only after bookmarks backfill finishes", async () => {
@@ -438,6 +441,22 @@ describe("alarm and push wiring (unchanged behavior)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("turns capture on at the next alarm when the settings could not be read before", async () => {
+    vi.mocked(fetchSettings).mockRejectedValueOnce(new Error("offline"));
+    messageListener!(
+      { type: "REFRESH_CAPTURE_CONFIG" },
+      { id: "test-ext", url: "chrome-extension://test-ext/popup.html" },
+      vi.fn(),
+    );
+    await flushMicrotasks();
+    expect(setBookmarkCaptureEnabled).toHaveBeenLastCalledWith(false);
+
+    vi.mocked(fetchSettings).mockResolvedValueOnce({ syncBookmarks: true } as UserSettingsDto);
+    alarmListener!({ name: "xenonsync-periodic-sync" });
+    await flushMicrotasks();
+    expect(setBookmarkCaptureEnabled).toHaveBeenLastCalledWith(true);
   });
 
   it("SYNC_NOW forces a badge recount inside the throttle window", async () => {

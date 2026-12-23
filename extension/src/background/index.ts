@@ -256,9 +256,9 @@ export async function updateBadge(force = false): Promise<void> {
   }
 }
 
-// Set while the first import waits for a rulesets fetch the server could not
-// answer; the periodic sync tries again.
-let rulesetsDelayedImport = false;
+// Set while the server could not answer for the settings, or for the rulesets
+// the first import waits for; the periodic sync tries again.
+let captureSetupIncomplete = false;
 
 // Dedupes concurrent initial imports within one worker. The message that
 // wakes a fresh worker races that worker's own startup chain; both would see
@@ -384,7 +384,8 @@ async function initializeCaptureForSettings(): Promise<void> {
     captureOpenTabs();
   }
 
-  // Offline: rulesets and the first import are retried on the next wake.
+  // Offline: capture, rulesets and the first import are retried.
+  captureSetupIncomplete = !capture.fresh;
   if (!capture.fresh) return;
 
   if (!device.initialImportCompletedAt) {
@@ -394,9 +395,8 @@ async function initializeCaptureForSettings(): Promise<void> {
     // retried on the next periodic sync and the next start.
     try {
       await refreshRulesets(true);
-      rulesetsDelayedImport = false;
     } catch (e) {
-      rulesetsDelayedImport = true;
+      captureSetupIncomplete = true;
       console.warn("Xenon Sync: rulesets could not be fetched, delaying the initial import", e);
       return;
     }
@@ -460,7 +460,7 @@ async function runPeriodicSync(): Promise<void> {
   void ensureWebSocketConnected();
   refreshSendTabMenuQuietly();
   try {
-    if (rulesetsDelayedImport) {
+    if (captureSetupIncomplete) {
       await initializeCaptureForSettings();
     } else {
       // Cheap: skipped while the last fetch is under a minute old.
