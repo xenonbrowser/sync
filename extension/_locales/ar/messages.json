@@ -218,9 +218,6 @@
   "pending_restore": {
     "message": "استعادة"
   },
-  "pending_restoring": {
-    "message": "جارٍ الاستعادة…"
-  },
   "pending_showMore": {
     "message": "عرض {count} أخرى"
   },
@@ -527,6 +524,9 @@
   "rp_untitled": {
     "message": "(بلا عنوان)"
   },
+  "rp_subfolders": {
+    "message": "المجلدات الفرعية في {name}"
+  },
   "rp_working": {
     "message": "جارٍ الحساب…"
   },
@@ -766,5 +766,23 @@
   },
   "settings_sendTabDenied": {
     "message": "لم يتم منح إذن الإشعارات."
+  },
+  "about_title": {
+    "message": "حول"
+  },
+  "about_copyright": {
+    "message": "Copyright © 2026 Xenon Sync contributors."
+  },
+  "about_license": {
+    "message": "Xenon Sync برنامج حر مرخّص بموجب رخصة جنو العمومية الإصدار 3 (GPLv3) ويأتي دون أي ضمان."
+  },
+  "about_licenseLink": {
+    "message": "الترخيص"
+  },
+  "about_noticesLink": {
+    "message": "الإشعارات"
+  },
+  "about_sourceLink": {
+    "message": "الشيفرة المصدرية"
   }
 }

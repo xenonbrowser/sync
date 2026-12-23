@@ -1,6 +1,6 @@
 // `deflate-raw` through CompressionStream, feature-detected rather than
 // version-gated: support in a service worker at the minimum Chrome version
-// (116) is unverified. Callers omit their `codec` marker when it is missing
+// (120) is unverified. Callers omit their `codec` marker when it is missing
 // and store the bytes uncompressed.
 let deflateSupported: boolean | null = null;
 

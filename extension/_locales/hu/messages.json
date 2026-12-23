@@ -218,9 +218,6 @@
   "pending_restore": {
     "message": "Visszaállítás"
   },
-  "pending_restoring": {
-    "message": "Visszaállítás…"
-  },
   "pending_showMore": {
     "message": "Még {count} megjelenítése"
   },
@@ -503,6 +500,9 @@
   "rp_untitled": {
     "message": "(névtelen)"
   },
+  "rp_subfolders": {
+    "message": "{name} almappái"
+  },
   "rp_working": {
     "message": "Számolás…"
   },
@@ -682,5 +682,23 @@
   },
   "settings_sendTabDenied": {
     "message": "Az értesítési engedély nem lett megadva."
+  },
+  "about_title": {
+    "message": "Névjegy"
+  },
+  "about_copyright": {
+    "message": "Copyright © 2026 Xenon Sync contributors."
+  },
+  "about_license": {
+    "message": "A Xenon Sync a GNU General Public License v3 alatt licencelt szabad szoftver, és semmilyen garanciát nem tartalmaz."
+  },
+  "about_licenseLink": {
+    "message": "Licenc"
+  },
+  "about_noticesLink": {
+    "message": "Közlemények"
+  },
+  "about_sourceLink": {
+    "message": "Forráskód"
   }
 }

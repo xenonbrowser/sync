@@ -212,6 +212,9 @@ importers:
       '@noble/hashes':
         specifier: ^2.4.0
         version: 2.5.0
+      '@xenonbrowser/design':
+        specifier: 'catalog:'
+        version: https://codeload.github.com/xenonbrowser/design/tar.gz/9f1141715734e11415ed23551c77d0624c65530c
       idb:
         specifier: ^8.0.4
         version: 8.0.4

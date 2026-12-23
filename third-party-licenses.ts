@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync } from "fs";
-import { join } from "path";
+import { readdirSync, readFileSync, realpathSync } from "fs";
+import { join, resolve } from "path";
 import type { Plugin } from "vite";
 import { readDesignPin } from "./web/scripts/build-design-static.mjs";
 
@@ -7,23 +7,31 @@ import { readDesignPin } from "./web/scripts/build-design-static.mjs";
 /// and NOTICE.md from the repository root, and THIRD_PARTY_LICENSES.txt with
 /// the license of every npm package whose code ends up in the build, which
 /// those licenses require to ship with it. Packages are taken from the modules
-/// actually rendered into the output, so build tools and tree-shaken packages
-/// are left out. The extension and the web dashboard both build with it.
+/// actually rendered into the output and from the files it emits (a stylesheet's
+/// fonts and images), so build tools and tree-shaken packages are left out. The
+/// extension and the web dashboard both build with it.
 export function thirdPartyLicenses(product: string): Plugin {
+  let root = "";
   return {
     name: "xenonsync-third-party-licenses",
+    configResolved(config) {
+      root = config.root;
+    },
     generateBundle(_options, bundle) {
       // Vite module ids use "/" on every OS.
       const marker = "/node_modules/";
       const packageDirs = new Set<string>();
       for (const output of Object.values(bundle)) {
-        if (output.type !== "chunk") continue;
-        for (const [id, module] of Object.entries(output.modules)) {
+        const files =
+          output.type === "chunk"
+            ? Object.keys(output.modules).filter((id) => output.modules[id].renderedLength > 0)
+            : output.originalFileNames.map((file) => resolve(root, file).replaceAll("\\", "/"));
+        for (const id of files) {
           const at = id.lastIndexOf(marker);
-          if (at === -1 || module.renderedLength === 0) continue;
+          if (at === -1) continue;
           const parts = id.slice(at + marker.length).split("/");
           const name = parts[0].startsWith("@") ? parts.slice(0, 2) : parts.slice(0, 1);
-          packageDirs.add(id.slice(0, at + marker.length) + name.join("/"));
+          packageDirs.add(realpathSync(id.slice(0, at + marker.length) + name.join("/")));
         }
       }
 

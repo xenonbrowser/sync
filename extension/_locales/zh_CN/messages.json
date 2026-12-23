@@ -218,9 +218,6 @@
   "pending_restore": {
     "message": "还原"
   },
-  "pending_restoring": {
-    "message": "正在还原…"
-  },
   "pending_showMore": {
     "message": "再显示 {count} 个"
   },
@@ -497,6 +494,9 @@
   "rp_untitled": {
     "message": "（无标题）"
   },
+  "rp_subfolders": {
+    "message": "{name} 的子文件夹"
+  },
   "rp_working": {
     "message": "正在计算…"
   },
@@ -661,5 +661,23 @@
   },
   "settings_sendTabDenied": {
     "message": "未授予通知权限。"
+  },
+  "about_title": {
+    "message": "关于"
+  },
+  "about_copyright": {
+    "message": "Copyright © 2026 Xenon Sync contributors."
+  },
+  "about_license": {
+    "message": "Xenon Sync 是基于 GNU 通用公共许可证第 3 版（GPLv3）发布的自由软件，不提供任何担保。"
+  },
+  "about_licenseLink": {
+    "message": "许可证"
+  },
+  "about_noticesLink": {
+    "message": "声明"
+  },
+  "about_sourceLink": {
+    "message": "源代码"
   }
 }

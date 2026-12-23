@@ -113,6 +113,12 @@ right-to-left layout, reduced motion and the phone and iPhone Duo viewports
 (`pnpm --dir web run design:check`); its screen reader output has not been
 verified with a screen reader.
 
+The extension's popup and approval pages are checked automatically in
+Chromium and Firefox for keyboard focus, accessible names, 200% text,
+right-to-left layout and light and dark themes, and in Chromium for contrast
+(`pnpm --dir extension run design:check`). Their screen reader output has not
+been verified with a screen reader.
+
 ## Feedback and improvements
 
 To suggest changes to this statement or our practices, open a GitHub issue or

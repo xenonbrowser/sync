@@ -36,7 +36,7 @@ need to reach it.
   v2 plugin, or for [option E](#e-without-docker) a stable Rust toolchain,
   the Node.js major in `.node-version` and SQLite or PostgreSQL 16.
 - A domain name and a TLS proxy for use from any other machine.
-- Browsers: Helium and other Chromium browsers 116 or newer, Firefox 159 or
+- Browsers: Helium and other Chromium browsers 120 or newer, Firefox 159 or
   newer.
 
 ## 1. Run the server

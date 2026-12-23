@@ -27,6 +27,11 @@ function copyStaticAssets(): Plugin {
       if (existsSync(localesDir)) {
         cpSync(localesDir, resolve(out, "_locales"), { recursive: true });
       }
+      // The font license ships next to the shared design package's font.
+      cpSync(
+        resolve(__dirname, "node_modules/@xenonbrowser/design/src/assets/fonts/Unbounded-LICENSE.txt"),
+        resolve(out, "Unbounded-LICENSE.txt"),
+      );
       const iconsDir = resolve(__dirname, "icons");
       if (existsSync(iconsDir)) {
         cpSync(iconsDir, resolve(out, "icons"), { recursive: true });
@@ -44,6 +49,8 @@ export default defineConfig({
     outDir: OUT_DIR,
     emptyOutDir: true,
     target: "es2022",
+    // Fonts and images stay files, so scripts/design-check.mjs can list what the package ships.
+    assetsInlineLimit: 0,
     rollupOptions: {
       input: {
         popup: resolve(__dirname, "popup.html"),

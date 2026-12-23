@@ -157,6 +157,13 @@ To try it, open `chrome://extensions`, enable Developer mode and load
 `extension/dist/` as an unpacked extension. The popup is the whole UI; set its
 Server URL to your dashboard's origin (HTTPS, except `localhost`).
 
+**Design check.** `pnpm run design:check` builds both packages and checks them
+offline: the files each contains, its design pin, and every popup and approval
+page in light, dark, Arabic, German and 200% text, `dist/` in Chromium and
+`dist-firefox/` in Firefox. It uses synthetic data and needs no server.
+Screenshots go to `extension/dist-design-check/screenshots`. Install its
+browsers once with `pnpm --dir ../web exec playwright-core install --with-deps chromium firefox`.
+
 **End-to-end test.** `pnpm run test:e2e` drives the built extension in two
 throwaway browser profiles against a local stack and checks every feature
 from a user's side: connecting (password, and approval from the other
@@ -207,8 +214,8 @@ the server's address and add that origin to the server's `CORS_ALLOWED_ORIGINS`.
 
 ### Design updates
 
-The dashboard, the Xenon Account portal and the status page share one
-`@xenonbrowser/design` pin: the `catalog:` entry in
+The dashboard, the Xenon Account portal, the status page and both extension
+packages share one `@xenonbrowser/design` pin: the `catalog:` entry in
 [`pnpm-workspace.yaml`](pnpm-workspace.yaml), set to the full source commit of a
 published design release. A later workspace package joins it by naming
 `"@xenonbrowser/design": "catalog:"`. Dependabot skips this package; one command
@@ -230,7 +237,7 @@ reads a reviewed release list instead of GitHub.
 Open the result as a pull request under your own account with the printed
 body. It changes only `pnpm-workspace.yaml` and `pnpm-lock.yaml`, so CI runs the
 web, hosted, extension and js suites and not the server. Before merging, attach
-the `design:check` screenshots and run the single-container image check
+the screenshots of both `design:check` runs (`web/` and `extension/`) and run the single-container image check
 (`docker buildx bake`, then `standalone/check.sh`). Never merge a visual change
 without that review. To hold an update, close its pull request; to roll one
 back, revert its merge commit. Other design consumers update and roll back on

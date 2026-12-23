@@ -218,9 +218,6 @@
   "pending_restore": {
     "message": "Restaurar"
   },
-  "pending_restoring": {
-    "message": "Restaurando…"
-  },
   "pending_showMore": {
     "message": "Mostrar {count} más"
   },
@@ -503,6 +500,9 @@
   "rp_untitled": {
     "message": "(sin título)"
   },
+  "rp_subfolders": {
+    "message": "Subcarpetas de {name}"
+  },
   "rp_working": {
     "message": "Calculando…"
   },
@@ -682,5 +682,23 @@
   },
   "settings_sendTabDenied": {
     "message": "No se concedió el permiso de notificaciones."
+  },
+  "about_title": {
+    "message": "Acerca de"
+  },
+  "about_copyright": {
+    "message": "Copyright © 2026 Xenon Sync contributors."
+  },
+  "about_license": {
+    "message": "Xenon Sync es software libre bajo la Licencia Pública General de GNU v3 y no incluye ninguna garantía."
+  },
+  "about_licenseLink": {
+    "message": "Licencia"
+  },
+  "about_noticesLink": {
+    "message": "Avisos"
+  },
+  "about_sourceLink": {
+    "message": "Código fuente"
   }
 }

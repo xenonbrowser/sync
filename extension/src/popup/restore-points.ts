@@ -7,6 +7,7 @@ import type { RestorePointMeta } from "../api/client";
 import type { OutboxItem } from "../restore-points/outbox";
 import type { RestoreProgress } from "../restore-points/state";
 import { formatDateTime, formatNumber, t, tp } from "../i18n";
+import { button, iconButton, setStatus, statusLine } from "./controls";
 
 export interface ViewContext {
   /** Draws the view again from scratch. */
@@ -79,8 +80,34 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function button(text: string, className?: string): HTMLButtonElement {
-  const node = el("button", { text, className });
+/** A radio button with its label. The first choice of a group is selected. */
+function radio(name: string, text: string, checked: boolean): { label: HTMLLabelElement; input: HTMLInputElement } {
+  const label = el("label");
+  label.dataset.xnCheck = "";
+  const input = el("input");
+  input.type = "radio";
+  input.name = name;
+  input.checked = checked;
+  label.append(input, el("span", { text }));
+  return { label, input };
+}
+
+/** One list row: its text on the left, its buttons on the right. */
+function row(title: string, metas: string[], actions: HTMLElement[] = []): HTMLLIElement {
+  const node = el("li");
+  node.dataset.xnRow = "";
+  const main = el("div");
+  main.dataset.xnRowMain = "";
+  const titleNode = el("div", { className: "item-title", text: title });
+  titleNode.dataset.xnRowTitle = "";
+  main.append(titleNode, ...metas.map((text) => el("div", { className: "item-meta", text })));
+  node.append(main);
+  if (actions.length > 0) {
+    const group = el("div");
+    group.dataset.xnRowActions = "";
+    group.append(...actions);
+    node.append(group);
+  }
   return node;
 }
 
@@ -96,7 +123,7 @@ export function formatSize(bytes: number): string {
 const formatDate = formatDateTime;
 
 export async function renderRestorePointsView(app: HTMLElement, ctx: ViewContext): Promise<void> {
-  app.replaceChildren(el("div", { className: "meta", text: t("rp_loading") }));
+  app.replaceChildren(el("div", { className: "item-meta", text: t("rp_loading") }));
 
   // A restore may be running (or have just finished) from an earlier open.
   const current = await ask<{ progress: RestoreProgress }>({ type: "GET_RESTORE_PROGRESS" });
@@ -114,7 +141,7 @@ export async function renderRestorePointsView(app: HTMLElement, ctx: ViewContext
     type: "LIST_RESTORE_POINTS",
   });
 
-  const root = el("div");
+  const root = el("div", { className: "stack" });
   root.append(
     el("h2", { className: "view-title", text: t("rp_title") }),
     el("p", { className: "view-subtitle", text: t("rp_subtitle") }),
@@ -122,101 +149,51 @@ export async function renderRestorePointsView(app: HTMLElement, ctx: ViewContext
   app.replaceChildren(root);
 
   if (!listed.ok) {
-    root.append(el("div", { className: "status-message error", text: describeError(listed.error) }));
+    root.append(statusLine(describeError(listed.error), "error"));
     return;
   }
   if (!listed.available) {
-    root.append(
-      el("div", {
-        className: "status-message",
-        text: t("rp_unavailable"),
-      }),
-    );
+    root.append(statusLine(t("rp_unavailable")));
     return;
   }
 
-  const status = el("div", { className: "status-message" });
-  const create = button(t("rp_create"), "primary");
+  const status = statusLine();
+  const create = iconButton("add", t("rp_create"), { tone: "primary" });
   create.addEventListener("click", async () => {
     create.disabled = true;
-    create.textContent = t("rp_saving");
-    status.className = "status-message";
-    status.textContent = "";
+    setStatus(status, t("rp_saving"));
     const reply = await ask<{ id: string; uploaded: boolean }>({ type: "CREATE_RESTORE_POINT" });
     if (!reply.ok) {
-      status.className = "status-message error";
-      status.textContent = describeError(reply.error);
+      setStatus(status, describeError(reply.error), "error");
       create.disabled = false;
-      create.textContent = t("rp_create");
       return;
     }
     await ctx.rerender();
   });
-  root.append(create, status);
+  const saved = el("div", { className: "account-row" });
+  saved.append(el("h2", { className: "section-label", text: t("rp_saved") }), create);
+  root.append(saved, status);
 
-  if (!listed.automatic) {
-    root.append(
-      el("div", {
-        className: "meta",
-        text: t("rp_autoOff"),
-      }),
-    );
-  }
+  if (!listed.automatic) root.append(el("div", { className: "item-meta", text: t("rp_autoOff") }));
 
-  const list = el("ul", { className: "item-list restore-points" });
-  list.style.maxHeight = "none";
+  const list = el("ul", { className: "restore-points" });
+  list.dataset.xnList = "";
   for (const item of listed.pending) {
-    const row = el("li", { className: "item" });
-    row.append(
-      el("div", { className: "item-title", text: t("rp_uploading", { kind: kindLabel(item.kind) }) }),
-      el("div", {
-        className: "item-meta",
-        text: `${formatDate(item.createdAt)} · ${tp("rp_bookmarks", item.bookmarkCount)}`,
-      }),
+    list.append(
+      row(t("rp_uploading", { kind: kindLabel(item.kind) }), [
+        `${formatDate(item.createdAt)} · ${tp("rp_bookmarks", item.bookmarkCount)}`,
+      ]),
     );
-    list.append(row);
   }
   for (const point of listed.points) list.append(renderPointRow(point, app, ctx, status));
-  if (listed.points.length === 0 && listed.pending.length === 0) {
-    const empty = el("li", { className: "item" });
-    empty.append(el("div", { className: "item-meta", text: t("rp_empty") }));
-    list.append(empty);
-  }
-  root.append(el("div", { className: "section-label", text: t("rp_saved") }), list);
+  if (listed.points.length === 0 && listed.pending.length === 0) list.append(row(t("rp_empty"), []));
+  root.append(list);
 }
 
 function renderPointRow(point: RestorePointMeta, app: HTMLElement, ctx: ViewContext, status: HTMLElement): HTMLElement {
-  const row = el("li", { className: "item" });
-  const title = el("div", { className: "item-title", text: formatDate(point.createdAt) });
-  if (point.pinned) {
-    const badge = el("span", { text: ` · ${t("rp_pinned")}` });
-    badge.style.color = "var(--accent)";
-    title.append(badge);
-  }
-  const meta = el("div", {
-    className: "item-meta",
-    text: [
-      kindLabel(point.kind),
-      point.deviceName ?? t("rp_removedDevice"),
-      tp("rp_bookmarks", point.bookmarkCount),
-      formatSize(point.sizeBytes),
-    ].join(" · "),
-  });
-  const restoredLine = point.lastRestoredAt
-    ? el("div", { className: "item-meta", text: t("rp_lastRestored", { date: formatDate(point.lastRestoredAt) }) })
-    : undefined;
-
-  const actions = el("div", { className: "auth-actions" });
-  actions.style.marginTop = "6px";
-  const restore = button(t("rp_restoreEllipsis"), "primary");
-  const pin = button(point.pinned ? t("rp_unpin") : t("rp_pin"));
-  const remove = button(t("rp_delete"), "danger");
-  for (const b of [restore, pin, remove]) {
-    b.style.marginTop = "0";
-    b.style.padding = "5px";
-    b.style.fontSize = "12px";
-  }
-  actions.append(restore, pin, remove);
+  const restore = iconButton("restore", t("rp_restoreEllipsis"));
+  const pin = iconButton(point.pinned ? "unpin" : "pin", point.pinned ? t("rp_unpin") : t("rp_pin"));
+  const remove = iconButton("remove", t("rp_delete"), { tone: "danger" });
 
   restore.addEventListener("click", () => void renderRestoreFlow(app, ctx, point));
   pin.addEventListener("click", async () => {
@@ -227,8 +204,7 @@ function renderPointRow(point: RestorePointMeta, app: HTMLElement, ctx: ViewCont
       pinned: !point.pinned,
     });
     if (!reply.ok) {
-      status.className = "status-message error";
-      status.textContent = describeError(reply.error);
+      setStatus(status, describeError(reply.error), "error");
       pin.disabled = false;
       return;
     }
@@ -240,18 +216,26 @@ function renderPointRow(point: RestorePointMeta, app: HTMLElement, ctx: ViewCont
     remove.disabled = true;
     const reply = await ask<{ deleted: true }>({ type: "DELETE_RESTORE_POINT", pointId: point.id });
     if (!reply.ok) {
-      status.className = "status-message error";
-      status.textContent = describeError(reply.error);
+      setStatus(status, describeError(reply.error), "error");
       remove.disabled = false;
       return;
     }
     await ctx.rerender();
   });
 
-  row.append(title, meta);
-  if (restoredLine) row.append(restoredLine);
-  row.append(actions);
-  return row;
+  return row(
+    formatDate(point.createdAt) + (point.pinned ? ` · ${t("rp_pinned")}` : ""),
+    [
+      [
+        kindLabel(point.kind),
+        point.deviceName ?? t("rp_removedDevice"),
+        tp("rp_bookmarks", point.bookmarkCount),
+        formatSize(point.sizeBytes),
+      ].join(" · "),
+      ...(point.lastRestoredAt ? [t("rp_lastRestored", { date: formatDate(point.lastRestoredAt) })] : []),
+    ],
+    [restore, pin, remove],
+  );
 }
 
 // --- Restore flow -----------------------------------------------------------
@@ -263,13 +247,13 @@ interface FolderInfo {
 }
 
 async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: RestorePointMeta): Promise<void> {
-  app.replaceChildren(el("div", { className: "meta", text: t("rp_opening") }));
+  app.replaceChildren(el("div", { className: "item-meta", text: t("rp_opening") }));
   const tree = await ask<{ folders: FolderInfo[]; bookmarkCount: number }>({
     type: "GET_RESTORE_POINT_TREE",
     pointId: point.id,
   });
 
-  const root = el("div");
+  const root = el("div", { className: "stack" });
   app.replaceChildren(root);
   root.append(
     el("h2", { className: "view-title", text: t("rp_restoreTitle") }),
@@ -280,7 +264,7 @@ async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: Rest
   back.addEventListener("click", () => void ctx.rerender());
 
   if (!tree.ok) {
-    root.append(el("div", { className: "status-message error", text: describeError(tree.error) }), back);
+    root.append(statusLine(describeError(tree.error), "error"), back);
     return;
   }
 
@@ -289,41 +273,23 @@ async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: Rest
   let mode: "merge" | "exact" = "merge";
 
   // Scope
-  const scopeBox = el("fieldset");
+  const scopeBox = el("fieldset", { className: "choices" });
   scopeBox.append(el("legend", { text: t("rp_whatToRestore") }));
-  const wholeLabel = el("label", { className: "row" });
-  const whole = document.createElement("input");
-  whole.type = "radio";
-  whole.name = "scope";
-  whole.checked = true;
-  wholeLabel.append(el("span", { className: "row-label", text: t("rp_allBookmarks") }), whole);
-  const folderLabel = el("label", { className: "row" });
-  const folderRadio = document.createElement("input");
-  folderRadio.type = "radio";
-  folderRadio.name = "scope";
-  folderLabel.append(el("span", { className: "row-label", text: t("rp_oneFolder") }), folderRadio);
+  const { label: wholeLabel, input: whole } = radio("scope", t("rp_allBookmarks"), true);
+  const { label: folderLabel, input: folderRadio } = radio("scope", t("rp_oneFolder"), false);
   const picker = el("div");
   picker.hidden = true;
   const chosen = el("div", { className: "item-meta" });
   scopeBox.append(wholeLabel, folderLabel, picker, chosen);
 
   // Mode
-  const modeBox = el("fieldset");
+  const modeBox = el("fieldset", { className: "choices" });
   modeBox.append(el("legend", { text: t("rp_how") }));
-  const mergeLabel = el("label", { className: "row" });
-  const merge = document.createElement("input");
-  merge.type = "radio";
-  merge.name = "mode";
-  merge.checked = true;
-  mergeLabel.append(el("span", { className: "row-label", text: t("rp_modeMerge") }), merge);
-  const exactLabel = el("label", { className: "row" });
-  const exact = document.createElement("input");
-  exact.type = "radio";
-  exact.name = "mode";
-  exactLabel.append(el("span", { className: "row-label", text: t("rp_modeExact") }), exact);
+  const { label: mergeLabel, input: merge } = radio("mode", t("rp_modeMerge"), true);
+  const { label: exactLabel, input: exact } = radio("mode", t("rp_modeExact"), false);
   modeBox.append(mergeLabel, exactLabel);
 
-  const previewBox = el("div", { className: "status-message" });
+  const previewBox = statusLine();
   const previewButton = button(t("rp_preview"));
   const restoreButton = button(t("rp_restoreAction"), "primary");
   restoreButton.disabled = true;
@@ -331,8 +297,7 @@ async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: Rest
 
   const resetPreview = () => {
     restoreButton.disabled = true;
-    previewBox.className = "status-message";
-    previewBox.replaceChildren();
+    setStatus(previewBox, "");
   };
 
   whole.addEventListener("change", () => {
@@ -365,21 +330,18 @@ async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: Rest
 
   previewButton.addEventListener("click", async () => {
     if (scope === "") {
-      previewBox.className = "status-message error";
-      previewBox.textContent = t("rp_pickFolderFirst");
+      setStatus(previewBox, t("rp_pickFolderFirst"), "error");
       return;
     }
     previewButton.disabled = true;
-    previewBox.className = "status-message";
-    previewBox.textContent = t("rp_working");
+    setStatus(previewBox, t("rp_working"));
     const reply = await ask<{
       counts: { restored: number; updated: number; moved: number; deleted: number; skipped: number };
       sample: { restored: string[]; updated: string[]; moved: string[]; deleted: string[] };
     }>({ type: "PREVIEW_RESTORE", pointId: point.id, mode, scope });
     previewButton.disabled = false;
     if (!reply.ok) {
-      previewBox.className = "status-message error";
-      previewBox.textContent = describeError(reply.error);
+      setStatus(previewBox, describeError(reply.error), "error");
       return;
     }
     previewBox.replaceChildren();
@@ -397,9 +359,7 @@ async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: Rest
     }
     for (const [labelKey, n, titles] of lines) {
       if (n === 0) continue;
-      const line = el("div", { text: tp(labelKey, n) });
-      line.style.fontWeight = "500";
-      previewBox.append(line);
+      previewBox.append(el("strong", { text: tp(labelKey, n) }));
       if (titles.length > 0) {
         const shown = titles.map((title) => title || t("rp_untitled")).join(", ");
         const text =
@@ -428,18 +388,12 @@ async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: Rest
     restoreButton.disabled = true;
     const reply = await ask<{ started: true }>({ type: "START_RESTORE", pointId: point.id, mode, scope });
     if (!reply.ok) {
-      previewBox.className = "status-message error";
-      previewBox.textContent = describeError(reply.error);
+      setStatus(previewBox, describeError(reply.error), "error");
       restoreButton.disabled = false;
       return;
     }
     renderProgress(app, ctx);
   });
-}
-
-// The "closed" arrow points to where the text continues.
-function closedArrow(): string {
-  return document.documentElement.dir === "rtl" ? "◂" : "▸";
 }
 
 /** Folders as a tree, children drawn only when their parent is opened. */
@@ -455,45 +409,40 @@ function renderFolderPicker(container: HTMLElement, folders: FolderInfo[], onPic
   }
 
   let selected: HTMLElement | undefined;
-  const draw = (parentKey: string, into: HTMLElement, depth: number) => {
-    const list = el("ul", { className: "item-list" });
-    list.style.maxHeight = "160px";
-    list.style.margin = "4px 0";
-    if (depth > 0) list.style.marginInlineStart = "12px";
+  const draw = (parentKey: string, into: HTMLElement) => {
+    const list = el("ul", { className: "folders" });
+    list.dataset.xnList = "";
     for (const folder of byParent.get(parentKey) ?? []) {
-      const item = el("li", { className: "item" });
-      const line = el("div", { className: "restore-item" });
-      const hasChildren = (byParent.get(folder.id)?.length ?? 0) > 0;
-      const toggle = button(hasChildren ? closedArrow() : "·", "ghost");
-      toggle.style.width = "22px";
-      toggle.style.padding = "0";
-      toggle.style.marginTop = "0";
-      toggle.disabled = !hasChildren;
-      const name = button(folder.title || t("rp_untitled"), "ghost");
-      name.style.textAlign = "start";
-      name.style.marginTop = "0";
-      name.style.padding = "3px 4px";
-      line.append(toggle, name);
+      const title = folder.title || t("rp_untitled");
+      const item = el("li");
+      const line = el("div", { className: "folder" });
+      const name = button(title, "ghost");
+      name.classList.add("name");
+      line.append(name);
       item.append(line);
       list.append(item);
 
-      let opened: HTMLElement | undefined;
-      toggle.addEventListener("click", () => {
-        if (opened) {
-          opened.remove();
-          opened = undefined;
-          toggle.textContent = closedArrow();
-          return;
-        }
-        opened = el("div");
-        item.append(opened);
-        draw(folder.id, opened, depth + 1);
-        toggle.textContent = "▾";
-      });
+      if (byParent.has(folder.id)) {
+        const toggle = iconButton("chevron", t("rp_subfolders", { name: title }), { tone: "ghost", align: "start" });
+        toggle.setAttribute("aria-expanded", "false");
+        line.prepend(toggle);
+        let opened: HTMLElement | undefined;
+        toggle.addEventListener("click", () => {
+          toggle.setAttribute("aria-expanded", String(!opened));
+          if (opened) {
+            opened.remove();
+            opened = undefined;
+            return;
+          }
+          opened = el("div");
+          item.append(opened);
+          draw(folder.id, opened);
+        });
+      }
       name.addEventListener("click", () => {
-        if (selected) selected.style.background = "";
-        selected = item;
-        item.style.background = "var(--surface-subtle)";
+        selected?.removeAttribute("aria-pressed");
+        selected = name;
+        name.setAttribute("aria-pressed", "true");
         onPick(folder);
       });
     }
@@ -503,7 +452,7 @@ function renderFolderPicker(container: HTMLElement, folders: FolderInfo[], onPic
     container.append(el("div", { className: "item-meta", text: t("rp_noFolders") }));
     return;
   }
-  draw("", container, 0);
+  draw("", container);
 }
 
 // --- Progress -----------------------------------------------------------------
@@ -511,15 +460,16 @@ function renderFolderPicker(container: HTMLElement, folders: FolderInfo[], onPic
 const PROGRESS_POLL_MS = 700;
 
 function renderProgress(app: HTMLElement, ctx: ViewContext): void {
-  const root = el("div");
+  const root = el("div", { className: "stack" });
   app.replaceChildren(root);
   root.append(el("h2", { className: "view-title", text: t("rp_restoring") }));
   const message = el("p", { className: "view-subtitle" });
-  const bar = document.createElement("progress");
-  bar.style.width = "100%";
+  message.id = "restore-progress";
+  const bar = el("progress");
+  bar.setAttribute("aria-labelledby", message.id);
   bar.max = 1;
   bar.value = 0;
-  const result = el("div", { className: "status-message" });
+  const result = statusLine();
   const done = button(t("rp_doneButton"), "primary");
   done.hidden = true;
   // A finished restore stays reported until dismissed here; without this the
@@ -561,8 +511,7 @@ function renderProgress(app: HTMLElement, ctx: ViewContext): void {
       } else if (p.phase === "error") {
         stopped = true;
         message.textContent = t("rp_stopped");
-        result.className = "status-message error";
-        result.textContent = p.error ? describeError(p.error) : t("rp_err_generic");
+        setStatus(result, p.error ? describeError(p.error) : t("rp_err_generic"), "error");
         done.hidden = false;
         return;
       } else if (p.phase === "idle") {
