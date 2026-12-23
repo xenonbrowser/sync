@@ -953,6 +953,9 @@
   "statusErr_device_unverified": {
     "message": "Un dispositivo sin nombre no está confirmado como tuyo. Elimínalo primero. Si es tuyo, puede volver a unirse."
   },
+  "statusErr_key_limit": {
+    "message": "La cuenta alcanzó el límite de cambios de claves. Exporta tus datos y empieza de nuevo."
+  },
   "statusErr_rotation_conflict": {
     "message": "Otro dispositivo cambió las claves de cifrado al mismo tiempo. Su kit de recuperación es el que funciona."
   },

@@ -423,12 +423,13 @@ export async function uploadPending(): Promise<boolean> {
 
 // --- Download -------------------------------------------------------------
 
-/** The device was disconnected or replaced while a request was pending.
- * Whatever the old connection returned is dropped. */
-class DeviceChangedError extends Error {}
-
-async function assertStillConnected(device: DeviceRecord): Promise<void> {
-  if ((await getDevice())?.deviceId !== device.deviceId) throw new DeviceChangedError("the device was disconnected");
+/** The device as it is now: a request may have picked up changed keys. Throws
+ * if it was disconnected or replaced while the request was pending, so what
+ * the old connection returned is dropped. */
+async function stillConnected(device: DeviceRecord): Promise<DeviceRecord> {
+  const current = await getDevice();
+  if (current?.deviceId !== device.deviceId) throw new Error("the device was disconnected");
+  return current;
 }
 
 const MAX_DOWNLOAD_PAGES_PER_CYCLE = 50;
@@ -532,11 +533,10 @@ async function decryptWithResolver(
 
 /** Returns true when the page budget ran out with more still available. */
 export async function downloadAndApply(): Promise<boolean> {
-  const device = await getDevice();
+  let device = await getDevice();
   if (!device) return false;
 
   let sinceYield = 0;
-  const resolveSdek = createSdekResolver(device);
   // One snapshot per call: a cursor still stale right after a snapshot
   // (compaction race) must not trigger a snapshot on every page.
   let snapshotTaken = false;
@@ -556,7 +556,7 @@ export async function downloadAndApply(): Promise<boolean> {
         if (snapshotTaken) throw err;
         snapshotTaken = true;
         const snapshot = await fetchSnapshot();
-        await assertStillConnected(device);
+        device = await stillConnected(device);
         await applySnapshot(snapshot, device);
         cycleMovedOps += snapshot.objects.length + snapshot.tombstones.length;
         for (const obj of snapshot.objects) {
@@ -569,7 +569,8 @@ export async function downloadAndApply(): Promise<boolean> {
       throw err;
     }
 
-    await assertStillConnected(device);
+    device = await stillConnected(device);
+    const resolveSdek = createSdekResolver(device);
 
     cycleMovedOps += response.operations.length;
     for (const op of response.operations) {
@@ -637,7 +638,7 @@ export async function downloadAndApply(): Promise<boolean> {
       if (++sinceYield >= CRYPTO_YIELD_CHUNK) {
         sinceYield = 0;
         await yieldToEventLoop();
-        await assertStillConnected(device);
+        await stillConnected(device);
       }
       if (!decrypted) {
         await markApplied(op.operationId);
@@ -783,7 +784,7 @@ export async function applySnapshot(snapshot: SnapshotResponse, device: DeviceRe
     const objectsChunk = snapshot.objects.slice(start, start + SNAPSHOT_DISPATCH_CHUNK);
     const decryptedByType = new Map<ObjectType, DecryptedItem[]>();
 
-    await assertStillConnected(device);
+    await stillConnected(device);
     for (const obj of objectsChunk) {
       const op = syntheticSnapshotOp(snapshot, lamportTimestamp, obj);
       const decrypted = await decryptWithResolver(op, resolveSdek, isHosted(device));
@@ -975,6 +976,7 @@ export async function runSyncCycle(): Promise<void> {
       cycleMovedOps = 0;
       cycleMovedSignificantOps = 0;
       emitStatus("syncing");
+      const deviceId = (await getDevice())?.deviceId;
       try {
         const moreUpload = await uploadPending();
         let moreDownload = false;
@@ -999,10 +1001,11 @@ export async function runSyncCycle(): Promise<void> {
           }
         }
       } catch (err) {
-        if (err instanceof DeviceChangedError) {
+        if ((await getDevice())?.deviceId !== deviceId) {
+          // About a connection that is gone. The new one may have asked for
+          // its own cycle meanwhile, which then runs next.
           emitStatus("idle");
-          rerunRequested = false;
-          break;
+          continue;
         }
         if (err instanceof ReauthRequiredError) {
           // Not a fault: the server no longer accepts this device (revoked,

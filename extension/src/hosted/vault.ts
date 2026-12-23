@@ -11,7 +11,15 @@ import {
   generateAuthRequestKeyPair,
   toB64,
 } from "../crypto";
-import { getDevice, putDevice, type DeviceRecord } from "../storage/db";
+import {
+  addDevice,
+  changeDevice,
+  clearJoining,
+  getDevice,
+  getJoining,
+  putJoining,
+  type DeviceRecord,
+} from "../storage/db";
 import {
   createDeviceGrant,
   createKit,
@@ -34,7 +42,14 @@ import {
   type RecoveryKit,
   type SealedLabel,
 } from "./crypto";
-import { assertHostedCompatible, callAccount, callFunction, hostedService, isHosted } from "./service";
+import {
+  assertHostedCompatible,
+  callAccount,
+  callFunction,
+  hostedService,
+  isHosted,
+  type FunctionKind,
+} from "./service";
 
 /** A management session from the portal handoff. Kept in memory only. */
 export interface Session {
@@ -84,18 +99,24 @@ export const proofOf = (device: DeviceRecord) => ({
   token: device.refreshToken,
 });
 
-/** Writes `changes` unless the device was disconnected or replaced meanwhile. */
-async function updateDevice(device: DeviceRecord, changes: Partial<DeviceRecord>): Promise<DeviceRecord> {
-  const current = await getDevice();
-  if (current?.deviceId !== device.deviceId) throw new ReauthRequiredError("the device was disconnected");
-  const updated = { ...current, ...changes };
-  await putDevice(updated);
+/** `changeDevice`, for a caller that can't go on without the device. */
+async function updateDevice(
+  { deviceId }: DeviceRecord,
+  change: (current: DeviceRecord) => DeviceRecord,
+): Promise<DeviceRecord> {
+  const updated = await changeDevice(deviceId, change);
+  if (!updated) throw new ReauthRequiredError("the device was disconnected");
   return updated;
 }
 
+const withKeys = (device: DeviceRecord, changes: Partial<HostedKeys>): DeviceRecord => ({
+  ...device,
+  hostedKeys: JSON.stringify({ ...hostedKeys(device), ...changes }),
+});
+
 /** Calls `path` as this device. Null means the service refused the grant: the
  * keys may have changed, so the new ones are fetched once before giving up. */
-export async function callAsDevice<T>(kind: "query" | "mutation", path: string, args: object = {}): Promise<T> {
+export async function callAsDevice<T>(kind: FunctionKind, path: string, args: object = {}): Promise<T> {
   const device = await hostedDevice();
   if (device.accessLost) throw new ReauthRequiredError(NO_ACCESS);
   const reply = await callFunction<T | null>(kind, path, { ...proofOf(device), ...args });
@@ -103,7 +124,7 @@ export async function callAsDevice<T>(kind: "query" | "mutation", path: string, 
   const rekeyed = await adoptRekey(device);
   const retried = rekeyed && (await callFunction<T | null>(kind, path, { ...proofOf(rekeyed), ...args }));
   if (!retried) {
-    await updateDevice(device, { accessLost: true });
+    await updateDevice(device, (current) => ({ ...current, accessLost: true }));
     throw new ReauthRequiredError(NO_ACCESS);
   }
   return retried;
@@ -112,7 +133,7 @@ export async function callAsDevice<T>(kind: "query" | "mutation", path: string, 
 /** Lets the user try a refused device once more. */
 export async function retryAccess(): Promise<void> {
   const device = await getDevice();
-  if (device?.accessLost) await updateDevice(device, { accessLost: undefined });
+  if (device?.accessLost) await updateDevice(device, (current) => ({ ...current, accessLost: undefined }));
 }
 
 export const vaultState = () => callAsDevice<VaultState>("query", "vault:state");
@@ -122,56 +143,76 @@ export const vaultState = () => callAsDevice<VaultState>("query", "vault:state")
 type Grant = Awaited<ReturnType<typeof createDeviceGrant>>;
 type Enrolled = { deviceId: string; generation: number };
 
-/** Runs an enrolling request. If its reply was lost, the service may have
- * enrolled the device all the same: its secret then opens one of the account's
- * devices. */
-async function enrollOnce(
-  session: Session,
-  grant: Grant,
-  generation: number,
-  request: () => Promise<Enrolled>,
-): Promise<Enrolled> {
-  try {
-    return await request();
-  } catch (err) {
-    if (err instanceof ApiError && err.status < 500) throw err;
-    const { accountId } = session;
-    const { enrolled } = await callAccount<{ enrolled: string[] }>("inventory", { accountId }, session.token);
-    for (const deviceId of enrolled.reverse()) {
-      const proof = { accountId, deviceId, generation, token: grant.token };
-      if (await callFunction("query", "vault:state", proof)) return { deviceId, generation };
-    }
-    throw err;
-  }
-}
-
-/** Stores the enrolled device and tells the account's other devices its name.
- * If that fails, the next live connection tells them. */
-async function adopt(
+/** What this browser stores once it is enrolled. */
+const newDevice = (
   accountId: string,
   { deviceId, generation }: Enrolled,
   grant: Pick<Grant, "token" | "identity">,
   root: string,
   keys: Omit<HostedKeys, "identity">,
-  name: string,
-): Promise<void> {
+): DeviceRecord => ({
+  id: "self",
+  profile: "hosted",
+  serverUrl: hostedService!.accounts,
+  deviceId,
+  userId: accountId,
+  email: "",
+  accessToken: "",
+  accessTokenExpiresAt: "",
+  refreshToken: grant.token,
+  accountKey: root,
+  accountKeyVersion: generation,
+  hostedKeys: JSON.stringify({ identity: grant.identity, ...keys } satisfies HostedKeys),
+});
+
+/** Runs an enrolling request for `joining`, whose device ID the service picks.
+ * The request can claim the vault or spend the recovery kit even if its reply
+ * never arrives, so the device's keys are stored first. */
+async function enroll(session: Session, joining: DeviceRecord, request: () => Promise<Enrolled>): Promise<Enrolled> {
+  await putJoining(joining);
+  let enrolled: Enrolled | undefined;
+  try {
+    enrolled = await request();
+  } catch (err) {
+    if (err instanceof ApiError && err.status < 500) await clearJoining();
+    else enrolled = await findJoined(session, joining);
+    if (!enrolled) throw err;
+  }
+  await adopt({ ...joining, deviceId: enrolled.deviceId, accountKeyVersion: enrolled.generation });
+  return enrolled;
+}
+
+/** The account's device that `joining`'s secret opens. If there is none, the
+ * request never counted and what it left is dropped. */
+async function findJoined({ accountId, token }: Session, joining: DeviceRecord): Promise<Enrolled | undefined> {
+  const { enrolled } = await callAccount<{ enrolled: string[] }>("inventory", { accountId }, token);
+  for (const deviceId of enrolled.reverse()) {
+    const proof = proofOf({ ...joining, deviceId });
+    if (await callFunction("query", "vault:state", proof)) return { deviceId, generation: proof.generation };
+  }
+  await clearJoining();
+  return undefined;
+}
+
+/** Finishes joining `session`'s account if this browser was cut off after the
+ * service enrolled it. The kit made then was never shown: replace it. */
+export async function resumeJoining(session: Session): Promise<boolean> {
+  const joining = await getJoining();
+  if (joining?.userId !== session.accountId) return false;
+  const enrolled = await findJoined(session, joining);
+  if (!enrolled) return false;
+  await adopt({ ...joining, deviceId: enrolled.deviceId });
+  return true;
+}
+
+/** Stores the enrolled device and tells the account's other devices its name.
+ * If that fails, the next live connection tells them. */
+async function adopt(device: DeviceRecord): Promise<void> {
   // Enrolling took requests; another window may have connected meanwhile.
-  if (await getDevice()) throw problem("already_connected", "this browser is already connected");
-  await putDevice({
-    id: "self",
-    profile: "hosted",
-    serverUrl: hostedService!.accounts,
-    deviceId,
-    userId: accountId,
-    email: "",
-    accessToken: "",
-    accessTokenExpiresAt: "",
-    refreshToken: grant.token,
-    accountKey: root,
-    accountKeyVersion: generation,
-    hostedKeys: JSON.stringify({ identity: grant.identity, ...keys, name } satisfies HostedKeys),
-  });
-  await renameDevice(deviceId, name).catch((err) => console.warn("Xenon Sync: could not name this device", err));
+  if (!(await addDevice({ ...device, id: "self" }))) {
+    throw problem("already_connected", "this browser is already connected");
+  }
+  await announceName(device).catch((err) => console.warn("Xenon Sync: could not name this device", err));
 }
 
 const kitText = (accountId: string, generation: number, kit: { kitId: string; code: string }): RecoveryKit => ({
@@ -190,10 +231,12 @@ export async function setUpVault(session: Session, name: string): Promise<Recove
   const kit = await createKit(accountId, root);
   // ponytail: a lost reply is reconciled at generation 1 only. After a reset
   // the generation is higher, and the user resets once more.
-  const enrolled = await enrollOnce(session, grant, 1, () =>
-    callAccount("vault/initialize", { accountId, device: grant.wire, kit: kit.wire }, session.token),
+  const joining = { deviceId: "", generation: 1 };
+  const enrolled = await enroll(
+    session,
+    newDevice(accountId, joining, grant, root, { earlier: [], kit: kit.wire, name }),
+    () => callAccount("vault/initialize", { accountId, device: grant.wire, kit: kit.wire }, session.token),
   );
-  await adopt(accountId, enrolled, grant, root, { earlier: [], kit: kit.wire }, name);
   return kitText(accountId, enrolled.generation, kit);
 }
 
@@ -227,10 +270,11 @@ export async function recoverVault(session: Session, text: string, name: string)
   const earlier = await openKeyring(held.keyring, accountId, generation, root);
   const grant = await createDeviceGrant();
   const kit = await createKit(accountId, root);
-  const enrolled = await enrollOnce(session, grant, generation, () =>
-    callAccount("recovery/finish", { ...claim, device: grant.wire, kit: kit.wire }, session.token),
+  await enroll(
+    session,
+    newDevice(accountId, { deviceId: "", generation }, grant, root, { earlier, kit: kit.wire, name }),
+    () => callAccount("recovery/finish", { ...claim, device: grant.wire, kit: kit.wire }, session.token),
   );
-  await adopt(accountId, enrolled, grant, root, { earlier, kit: kit.wire }, name);
   return kitText(accountId, generation, kit);
 }
 
@@ -249,7 +293,9 @@ export async function verifyKit(text: string): Promise<void> {
   if (!(await callFunction("mutation", "vault:confirmKit", { ...proofOf(device), ...args }))) {
     throw problem("kit_outdated", "the service refused the recovery kit");
   }
-  await updateDevice(device, { hostedKeys: JSON.stringify({ ...keys, kit: undefined }) });
+  await updateDevice(device, (current) =>
+    hostedKeys(current).kit?.kitId === kit.kitId ? withKeys(current, { kit: undefined }) : current,
+  );
 }
 
 /** Replaces the account's kit, for one that was lost or never verified. */
@@ -258,7 +304,10 @@ export async function replaceKit(): Promise<RecoveryKit> {
   const device = await hostedDevice();
   const kit = await createKit(device.userId, device.accountKey);
   // Stored first: a lost reply then still leaves a kit this device can verify.
-  await updateDevice(device, { hostedKeys: JSON.stringify({ ...hostedKeys(device), kit: kit.wire }) });
+  await updateDevice(device, (current) => {
+    if (current.accountKeyVersion !== device.accountKeyVersion) throw changedElsewhere();
+    return withKeys(current, { kit: kit.wire });
+  });
   if (!(await callFunction("mutation", "vault:replaceKit", { ...proofOf(device), kit: kit.wire }))) {
     throw problem("hosted_error", "the service refused the new recovery kit");
   }
@@ -316,7 +365,7 @@ export async function collectPairing(
 export async function finishPairing(p: PendingPairing, name: string): Promise<void> {
   if (!p.received) throw new Error("the request was not approved");
   const { root, earlier } = p.received;
-  await adopt(p.accountId, p, p.grant, root, { earlier }, name);
+  await adopt(newDevice(p.accountId, p, p.grant, root, { earlier, name }));
 }
 
 /** Removes a device that was enrolled but never trusted with this key. */
@@ -375,6 +424,7 @@ async function vouchedName(device: DeviceRecord, listed: VaultState["devices"][n
   return label && label.key === listed.publicKey ? label.name : undefined;
 }
 
+const changedElsewhere = () => problem("rotation_conflict", "the account's keys were changed elsewhere");
 const unverified = () => problem("device_unverified", "a device's key is not confirmed by the account's devices");
 
 export async function listHostedDevices(state?: VaultState): Promise<HostedDevice[]> {
@@ -406,7 +456,7 @@ export async function renameDevice(target: string, name: string): Promise<void> 
     const label = await sealLabel(device, target, { name: name.trim(), key }, (row.label?.revision ?? 0) + 1);
     const result = await callFunction<string>("mutation", "vault:describe", { ...proofOf(device), target, ...label });
     if (result === "accepted") {
-      if (self && own) await updateDevice(device, { hostedKeys: JSON.stringify(keys) });
+      if (self && own) await updateDevice(device, (current) => withKeys(current, { name: undefined }));
       return;
     }
     if (result !== "conflict" || attempt > 0) throw problem(result, `renaming the device failed: ${result}`);
@@ -452,6 +502,7 @@ export async function rotateKeys(removed?: string): Promise<RecoveryKit> {
       }),
   );
   const keyring = await sealKeyring(earlier, accountId, generation, root);
+  if (!keyring) throw problem("key_limit", "the account can't hold any more earlier keys");
   const committed = await callFunction("mutation", "vault:rotate", {
     ...proofOf(device),
     wraps,
@@ -462,13 +513,13 @@ export async function rotateKeys(removed?: string): Promise<RecoveryKit> {
     // The reply was lost, or another device changed the keys first: go by
     // what the service holds now.
     const current = await adoptRekey(device);
-    if (current?.accountKey !== root) throw problem("rotation_conflict", "the account's keys were changed elsewhere");
+    if (current?.accountKey !== root) throw changedElsewhere();
   }
-  await updateDevice(device, {
-    accountKey: root,
-    accountKeyVersion: generation,
-    hostedKeys: JSON.stringify({ ...keys, earlier, kit: kit.wire } satisfies HostedKeys),
-  });
+  await updateDevice(device, (current) =>
+    current.accountKeyVersion > generation
+      ? current
+      : { ...withKeys(current, { earlier, kit: kit.wire }), accountKey: root, accountKeyVersion: generation },
+  );
   return kitText(accountId, generation, kit);
 }
 
@@ -490,12 +541,10 @@ export async function adoptRekey(device: DeviceRecord): Promise<DeviceRecord | u
   if (!earlier.some(([g, key]) => g === device.accountKeyVersion && key === device.accountKey)) {
     throw problem("untrusted_rotation", "the account's new key was not made by one of its devices");
   }
-  // The other window may have stored them already, together with their kit.
-  const current = await hostedDevice();
-  if (current.deviceId === deviceId && current.accountKeyVersion >= generation) return current;
-  return updateDevice(device, {
-    accountKey: root,
-    accountKeyVersion: generation,
-    hostedKeys: JSON.stringify({ ...keys, earlier, kit: undefined } satisfies HostedKeys),
-  });
+  // Another window may have stored them already, together with their kit.
+  return updateDevice(device, (current) =>
+    current.accountKeyVersion >= generation
+      ? current
+      : { ...withKeys(current, { earlier, kit: undefined }), accountKey: root, accountKeyVersion: generation },
+  );
 }

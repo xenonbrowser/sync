@@ -953,6 +953,9 @@
   "statusErr_device_unverified": {
     "message": "A device without a name is not confirmed as one of yours. Remove it first. If it is yours, it can join again."
   },
+  "statusErr_key_limit": {
+    "message": "The account has reached its limit of key changes. Export your data, then start over."
+  },
   "statusErr_rotation_conflict": {
     "message": "Another device changed the encryption keys at the same time. Its recovery kit is the one that works."
   },

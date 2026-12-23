@@ -128,6 +128,7 @@ it("applies each change once across lost, repeated and reordered signals", async
 });
 
 it("gets a new listener after a dropped connection and pulls what was missed", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   const { append, applied, connect, cursor, names, browser } = await connectedBrowser();
   const first = await connect();
   first.connection(true);
@@ -138,12 +139,29 @@ it("gets a new listener after a dropped connection and pulls what was missed", a
   expect(browser.socket.isConnected()).toBe(false);
   expect(first.closed).toBe(true);
   await append();
+  await vi.advanceTimersByTimeAsync(1_000);
   await vi.waitFor(() => expect(channels).toHaveLength(2));
   channels[1].watch({ head: 1 });
   await vi.waitFor(async () => expect(await cursor()).toBe(1));
 
   expect(applied).toEqual(["bookmark-1"]);
   expect(names().filter((name) => name === "live:open")).toHaveLength(2);
+});
+
+it("ends a channel whose renewal is not answered before its lease runs out", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  const { browser, connect, replies } = await connectedBrowser();
+  const channel = await connect();
+  channel.watch({ head: 0 });
+  await vi.advanceTimersByTimeAsync(20_000);
+  replies["live:renew"] = () => new Promise(() => {});
+  await vi.advanceTimersByTimeAsync(29_000);
+  expect(channel.closed).toBe(false);
+
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  expect(channel.closed).toBe(true);
+  expect(browser.socket.isConnected()).toBe(false);
 });
 
 it("ignores every callback of a channel once it is disconnected or replaced", async () => {
@@ -197,7 +215,9 @@ it("sends no credential to a service that is not the one it understands", async 
 
   await browser.socket.ensureConnected();
   await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+  // The alarm's cycle doesn't wait for the channel.
+  await browser.engine.runSyncCycle();
 
-  expect(names()).toEqual(["version:version"]);
+  expect(new Set(names())).toEqual(new Set(["version:version"]));
   expect(channels).toEqual([]);
 });

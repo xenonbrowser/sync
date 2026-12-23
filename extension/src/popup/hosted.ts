@@ -19,6 +19,7 @@ import {
   renameDevice,
   replaceKit,
   requestPairing,
+  resumeJoining,
   retryAccess,
   rotateKeys,
   setUpVault,
@@ -158,10 +159,20 @@ export async function renderHandoff(action: JoinAction, requestId: string, ctx: 
       await endSession(session);
       return failed(t("hosted_erasing"));
     }
-    renderJoin(startWith(action, vault), session, ctx);
+    if (!(await finishInterrupted(session, ctx))) renderJoin(startWith(action, vault), session, ctx);
   } catch (err) {
     failed(describe(err));
   }
+}
+
+/** Goes on where an earlier attempt to join was cut off after the service had
+ * already enrolled this browser. */
+async function finishInterrupted(session: Session, ctx: HostedContext): Promise<boolean> {
+  if (!(await resumeJoining(session))) return false;
+  await endSession(session);
+  await ctx.joined();
+  renderKit(await replaceKit(), ctx);
+  return true;
 }
 
 /** An account without keys can only be set up, and one with keys never again. */
@@ -195,6 +206,7 @@ function renderJoin(action: JoinAction, session: Session, ctx: HostedContext, na
   byId("join-form").addEventListener("submit", (event) => {
     event.preventDefault();
     void guard(status, t("setup_connecting"), async () => {
+      if (await finishInterrupted(session, ctx)) return;
       const deviceName = typedName();
       if (action === "pair") {
         await savePairing({ ...(await requestPairing(session)), name: deviceName });
@@ -253,8 +265,13 @@ export async function renderPairingWait(p: WaitingPairing, ctx: HostedContext): 
   if (p.received) {
     await renderKeyCheck(await keyCheckPhrase(p.received.root), {
       onMatch: async () => {
-        await finishPairing(p, p.name);
-        await clearPairing();
+        await pairingLock(async (current) => {
+          // Another window may have turned it down.
+          if (current?.requestId !== p.requestId) return;
+          await finishPairing(current, current.name);
+          await clearPairing();
+        });
+        if (!(await getDevice())) return ctx.rerender();
         await ctx.joined();
         await ctx.rerender();
       },
@@ -436,6 +453,7 @@ export async function renderHostedSettings(device: DeviceRecord, ctx: HostedCont
     await guard(status, t("settings_disconnecting"), ctx.disconnect);
   });
 
+  const account = byId("account");
   setStatus(status, t("common_loading"));
   try {
     if (device.accessLost) await retryAccess();
@@ -447,7 +465,7 @@ export async function renderHostedSettings(device: DeviceRecord, ctx: HostedCont
     return;
   }
   setStatus(status, "");
-  byId("account").replaceChildren(
+  account.replaceChildren(
     ...(state.rotate ? [rotateSection(status, ctx)] : []),
     deviceSection(devices, status, ctx),
     kitSection(state, device, status, ctx),

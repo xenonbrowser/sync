@@ -6,13 +6,15 @@ import type { DeviceRecord, SyncStateRecord } from "../storage/db";
 
 let device: Partial<DeviceRecord> | undefined;
 let syncState: Partial<SyncStateRecord>;
+let whileStoring = () => {};
 const fetchSettings = vi.fn<() => Promise<unknown>>();
 
 vi.mock("../storage/db", () => ({
   getDevice: vi.fn(async () => device),
   getSyncState: vi.fn(async () => syncState),
-  updateSyncState: vi.fn(async (patch: Partial<SyncStateRecord>) => {
-    syncState = { ...syncState, ...patch };
+  updateSyncState: vi.fn(async (patch: Partial<SyncStateRecord>, deviceId: string) => {
+    if (deviceId === device?.deviceId) syncState = { ...syncState, ...patch };
+    whileStoring();
   }),
 }));
 vi.mock("./client", () => ({ fetchSettings: () => fetchSettings() }));
@@ -26,6 +28,7 @@ beforeEach(async () => {
   vi.resetModules();
   device = { deviceId: "a" };
   syncState = {};
+  whileStoring = () => {};
   fetchSettings.mockReset();
   ({ readCaptureSettings } = await import("./capture"));
 });
@@ -70,6 +73,14 @@ describe("readCaptureSettings", () => {
     });
     expect(await readCaptureSettings()).toEqual(OFF);
     expect(syncState.confirmedCapture).toBeUndefined();
+  });
+
+  it("allows nothing when the device is disconnected while its answer is stored", async () => {
+    fetchSettings.mockResolvedValue(ALL_ON);
+    whileStoring = () => {
+      device = undefined;
+    };
+    expect(await readCaptureSettings()).toEqual(OFF);
   });
 
   it("never allows history on a hosted device, even when the answer does", async () => {

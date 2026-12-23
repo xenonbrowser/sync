@@ -932,6 +932,9 @@
   "statusErr_device_unverified": {
     "message": "有一台没有名称的设备未确认为你的设备。请先移除它。如果是你的设备，可以重新加入。"
   },
+  "statusErr_key_limit": {
+    "message": "此账户已达到更换密钥的次数上限。请导出数据，然后重新开始。"
+  },
   "statusErr_rotation_conflict": {
     "message": "另一台设备同时更换了加密密钥。请使用该设备生成的恢复套件。"
   },

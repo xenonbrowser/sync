@@ -205,21 +205,19 @@ export async function openRekey(
 const KEYRING_LIMIT = 12_288;
 const keyringAad = (accountId: string, generation: number) => utf8(context("keyring", accountId, generation));
 
-/** Seals the earlier roots under the new one.
- * ponytail: past the service's limit the oldest roots are dropped, after
- * about 130 rotations. Re-encrypt old records before that matters. */
+/** Seals the earlier roots under the new one. Undefined past the service's
+ * limit: leaving a root out would make what it protects unreadable.
+ * ponytail: that ends key changes after about 130. Re-encrypt old records and
+ * retire their roots before it matters. */
 export async function sealKeyring(
   earlier: Keyring,
   accountId: string,
   generation: number,
   root: string,
-): Promise<string> {
+): Promise<string | undefined> {
   const sdek = await getSdek(root, generation);
-  for (let first = 0; ; first++) {
-    const envelope = encryptWithSdek(earlier.slice(first), sdek, generation, keyringAad(accountId, generation));
-    const sealed = JSON.stringify(envelope);
-    if (sealed.length <= KEYRING_LIMIT) return sealed;
-  }
+  const sealed = JSON.stringify(encryptWithSdek(earlier, sdek, generation, keyringAad(accountId, generation)));
+  return sealed.length <= KEYRING_LIMIT ? sealed : undefined;
 }
 
 export async function openKeyring(

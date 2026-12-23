@@ -24,8 +24,9 @@ export interface LiveHandlers {
 }
 
 /** The service drops a listener 30 seconds after it was last renewed, so one
- * failed renewal ends it here too. */
+ * failed or late renewal ends it here too. */
 const RENEW_MS = 20_000;
+const LEASE_MS = 30_000;
 
 /** Opens a listener of its own. Every callback belongs to this channel: after
  * `close()` or the end of its lease none of them runs, however late the
@@ -35,11 +36,13 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
   let client: ConvexClient | undefined;
   let listener: string | undefined;
   let renewal: ReturnType<typeof setInterval> | undefined;
+  let lease: ReturnType<typeof setTimeout> | undefined;
   let device = opened;
 
   const stop = () => {
     state = WebSocket.CLOSED;
     clearInterval(renewal);
+    clearTimeout(lease);
     void client?.close().catch(() => {});
     if (listener) void callFunction("mutation", "live:close", { ...proofOf(device), listener }).catch(() => {});
   };
@@ -51,10 +54,17 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
     on.closed();
   };
 
+  /** The lease runs from when the service took the request, not from its reply. */
+  const extend = (sentAt: number) => {
+    clearTimeout(lease);
+    if (live()) lease = setTimeout(() => lost("the listener was not renewed in time"), sentAt + LEASE_MS - Date.now());
+  };
+
   void (async () => {
     // A service that changed since the last connection gets no credentials.
     await assertHostedCompatible();
     if (!live()) return;
+    const openedAt = Date.now();
     listener = await callAsDevice<string>("mutation", "live:open");
     // The keys may have been changed and fetched on the way.
     const current = await getDevice();
@@ -100,9 +110,11 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
       connected = isWebSocketConnected;
     });
 
+    extend(openedAt);
     renewal = setInterval(() => {
+      const sentAt = Date.now();
       callFunction<boolean>("mutation", "live:renew", { ...proof, listener }).then(
-        (renewed) => renewed || lost("the listener was replaced"),
+        (renewed) => (renewed ? extend(sentAt) : lost("the listener was replaced")),
         lost,
       );
     }, RENEW_MS);

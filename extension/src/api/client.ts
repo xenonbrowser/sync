@@ -2,7 +2,7 @@ import type { DownloadResponse, LocalOperation, SnapshotResponse, UploadResponse
 import { isHosted } from "../hosted/service";
 import { acknowledge, hostedChanges, hostedSnapshot } from "../hosted/replication";
 import { callAsDevice, pendingPairings, type PairingRequest } from "../hosted/vault";
-import { getDevice, putDevice, type DeviceRecord } from "../storage/db";
+import { changeDevice, getDevice, type DeviceRecord } from "../storage/db";
 import { addSessionStorageChangeListener } from "../util/session-storage";
 import { singleFlight } from "../util/single-flight";
 import { assertCompatible } from "./negotiate";
@@ -56,18 +56,13 @@ const refreshAccessTokenOnce = singleFlight(async (serverUrl: string): Promise<s
 
   // SEC-15: the device may have been disconnected or replaced while the
   // request was in flight; writing over it would resurrect wiped credentials.
-  const current = await getDevice();
-  if (!current || current.deviceId !== device.deviceId) {
-    throw new ReauthRequiredError("device disconnected during refresh");
-  }
-
-  const updated = {
+  const updated = await changeDevice(device.deviceId, (current) => ({
     ...current,
     accessToken: body.accessToken as string,
     refreshToken: body.refreshToken as string,
     accessTokenExpiresAt: body.accessTokenExpiresAt as string,
-  };
-  await putDevice(updated);
+  }));
+  if (!updated) throw new ReauthRequiredError("device disconnected during refresh");
   return updated.accessToken;
 });
 
@@ -523,12 +518,14 @@ const HOSTED_SETTINGS: UserSettingsDto = {
 // Single-flight so callers that all find the cache expired at once send one
 // request, not a burst that could trip the route's rate limit.
 const loadSettings = singleFlight(async (): Promise<UserSettingsDto> => {
-  if (isHosted(await getDevice())) return HOSTED_SETTINGS;
+  const device = await getDevice();
   const res = await authedFetch("/sync/settings");
   if (!res.ok) {
     throw await buildApiError(res, `failed to fetch settings (${res.status})`);
   }
   const settings: UserSettingsDto = await res.json();
+  // An answer for a connection that ended meanwhile is no one's settings now.
+  if ((await getDevice())?.deviceId !== device?.deviceId) throw new ReauthRequiredError("the device was disconnected");
   await settingsCache.store(settings);
   return settings;
 });
@@ -542,6 +539,7 @@ const loadTabRestorePolicy = singleFlight(async (): Promise<TabRestorePolicy> =>
 /** `fresh` skips the cache, for the popup's settings form: it must show what
  * the server holds now, not what another device changed up to a minute ago. */
 export async function fetchSettings(options?: { fresh?: boolean }): Promise<UserSettingsDto> {
+  if (isHosted(await getDevice())) return HOSTED_SETTINGS;
   if (!options?.fresh) {
     const cached = await settingsCache.readFresh();
     if (cached) return cached.value;
@@ -550,6 +548,7 @@ export async function fetchSettings(options?: { fresh?: boolean }): Promise<User
 }
 
 export async function fetchTabRestorePolicy(): Promise<TabRestorePolicy> {
+  if (isHosted(await getDevice())) return HOSTED_SETTINGS.tabRestorePolicy;
   const cached = await policyCache.readFresh();
   if (cached) return cached.value;
   return loadTabRestorePolicy();

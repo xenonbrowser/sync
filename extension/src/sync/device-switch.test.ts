@@ -96,4 +96,32 @@ describe("a request pending while another account is connected", () => {
     expect(applied).not.toHaveBeenCalled();
     expect((await db.getSyncState()).cursor).toBe(0);
   });
+
+  it("still runs the cycle the new account asked for meanwhile", async () => {
+    const { db, engine } = await load();
+    const answer = held(download);
+    const cycle = engine.runSyncCycle();
+    await vi.waitFor(() => expect(download).toHaveBeenCalled());
+
+    await db.clearAllLocalData();
+    await db.putDevice(device("second"));
+    await engine.runSyncCycle();
+    download.mockResolvedValue({ operations: [], nextCursor: 4, hasMore: false } as unknown as DownloadResponse);
+    answer.reject(new Error("offline"));
+    await cycle;
+
+    expect((await db.getSyncState()).cursor).toBe(4);
+  });
+
+  it("does not bring a disconnected device back with a write that was under way", async () => {
+    const { db } = await load();
+
+    await Promise.all([
+      db.changeDevice("first", (current) => ({ ...current, accessToken: "renewed" })),
+      db.clearAllLocalData(),
+    ]);
+
+    db.invalidateDeviceMemory();
+    expect(await db.getDevice()).toBeUndefined();
+  });
 });

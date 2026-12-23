@@ -1109,8 +1109,16 @@ and shows that device without a name so the user can remove it. A device seals
 its own label when it joins, repeats that on its next live connection if it
 failed, and only relabels another device it can verify this way. A removed
 device that works together with the service still knows the root labels were
-sealed under before its removal. A keyring that
-would pass the service's limit drops its oldest roots.
+sealed under before its removal. A client never leaves an earlier root out
+of a keyring, because the records under it would become unreadable. It
+refuses a rotation whose keyring would pass the service's limit, after about
+130 rotations.
+
+Setting up a vault or spending a kit takes effect even if the reply is lost.
+The client therefore stores the new device's secret, root and identity key,
+encrypted like a connected device's, before it sends the request. With its
+next session for that account it looks for a device its secret opens, takes
+it up and makes a new kit.
 
 A saved kit is text with the fixed English names `Service`, `Account`,
 `Generation`, `Kit` and `Code`, one `Name: value` per line. A client refuses a

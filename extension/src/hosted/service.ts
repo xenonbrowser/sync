@@ -40,8 +40,23 @@ const post = (url: string, body: unknown, token?: string) =>
     cache: "no-store",
   });
 
+let compatible: Promise<void> | undefined;
+
+/** Asks the service what it is, and fails closed unless it still is the one
+ * this client understands. Every other request waits for the last answer, so
+ * nothing secret goes out before one that fits. */
+export function assertHostedCompatible(): Promise<void> {
+  const check = ask("query", "version:version", {}).then((offer) => assertCompatible("hosted", offer));
+  compatible = check;
+  check.catch(() => {
+    if (compatible === check) compatible = undefined;
+  });
+  return check;
+}
+
 /** An account path, such as `vault/initialize`. */
 export async function callAccount<T>(path: string, body: unknown, token?: string): Promise<T> {
+  await (compatible ?? assertHostedCompatible());
   const res = await post(`${service().accounts}/api/xenon/v1/accounts/${path}`, body, token);
   if (!res.ok) throw await buildApiError(res, `${path} failed (${res.status})`);
   return res.json();
@@ -49,18 +64,20 @@ export async function callAccount<T>(path: string, body: unknown, token?: string
 
 /** A public function, such as `vault:state`. Arguments hold secrets, so a
  * failure names only the function. */
-export async function callFunction<T>(kind: "query" | "mutation" | "action", path: string, args: object): Promise<T> {
+export async function callFunction<T>(kind: FunctionKind, path: string, args: object): Promise<T> {
+  await (compatible ?? assertHostedCompatible());
+  return ask(kind, path, args);
+}
+
+export type FunctionKind = "query" | "mutation" | "action";
+
+async function ask<T>(kind: FunctionKind, path: string, args: object): Promise<T> {
   const res = await post(`${service().deployment}/api/${kind}`, { path, args, format: "json" });
   const reply = (await res.json().catch(() => undefined)) as { status?: unknown; value?: unknown } | undefined;
   if (!res.ok || reply?.status !== "success") {
     throw new ApiError(`${path} failed (${res.status})`, res.ok ? 502 : res.status, "hosted_error");
   }
   return reply.value as T;
-}
-
-/** Fails closed unless the service still is the one this client understands. */
-export async function assertHostedCompatible(): Promise<void> {
-  assertCompatible("hosted", await callFunction("query", "version:version", {}));
 }
 
 export const isHosted = (device: Pick<DeviceRecord, "profile"> | undefined): boolean => device?.profile === "hosted";

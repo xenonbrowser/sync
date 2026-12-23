@@ -953,6 +953,9 @@
   "statusErr_device_unverified": {
     "message": "Egy név nélküli eszközről nincs megerősítve, hogy a tiéd. Előbb távolítsd el. Ha a tiéd, újra csatlakozhat."
   },
+  "statusErr_key_limit": {
+    "message": "A fiók elérte a kulcscserék korlátját. Exportáld az adataidat, majd kezdd újra."
+  },
   "statusErr_rotation_conflict": {
     "message": "Egy másik eszköz ugyanekkor cserélte le a titkosítási kulcsokat. Az ott kapott helyreállítási csomag működik."
   },

@@ -49,6 +49,15 @@ describe("the recovery kit", () => {
   });
 });
 
+it("seals no keyring that has to leave an earlier key out", async () => {
+  const [accountId, root] = [randomSecret(), newRoot()];
+  const earlier = (count: number) => Array.from({ length: count }, (_, i): [number, string] => [i + 1, newRoot()]);
+  const held = earlier(130);
+
+  expect(await openKeyring(await sealKeyring(held, accountId, 131, root), accountId, 131, root)).toEqual(held);
+  expect(await sealKeyring(earlier(200), accountId, 201, root)).toBeUndefined();
+});
+
 describe("a device label", () => {
   const desk = { name: "Desk", key: "identity-key" };
 

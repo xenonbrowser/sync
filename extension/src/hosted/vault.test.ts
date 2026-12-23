@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateAccountKey, generateAuthRequestKeyPair, toB64 } from "../crypto";
+import { buildOperationAad, encryptPayload, generateAccountKey, generateAuthRequestKeyPair, toB64 } from "../crypto";
 import {
   ACCOUNTS,
   HOSTED_OFFER,
@@ -76,7 +76,8 @@ describe("joining an account", () => {
     });
 
     expect(await stored(browser)).toBeUndefined();
-    expect(names()).toEqual(["vault/initialize"]);
+    expect(names()).toEqual(["version:version", "vault/initialize"]);
+    expect(await browser.use(({ vault }) => vault.resumeJoining(session))).toBe(false);
   });
 
   it("redeems no handoff secret at a service it does not understand", async () => {
@@ -129,6 +130,48 @@ describe("recovering with a kit", () => {
   });
 });
 
+describe("a connection lost while joining", () => {
+  /** Recovers, but nothing comes back once the kit was spent. */
+  async function cutOff() {
+    const root = newRoot();
+    const kit = await createKit(accountId, root);
+    const service = stubService({
+      ...joining,
+      "recovery/begin": { wrap: kit.wire.wrap },
+      "recovery/finish": lostReply,
+      inventory: lostReply,
+    });
+    const browser = await hostedBrowser();
+    const text = formatKit({ service: ACCOUNTS, accountId, generation: 1, ...kit });
+    await expect(browser.use(({ vault }) => vault.recoverVault(session, text, "Laptop"))).rejects.toThrow();
+    expect(await stored(browser)).toBeUndefined();
+    return { browser, root, ...service };
+  }
+
+  it("does not cost the account: the device the service enrolled is taken up later", async () => {
+    const { browser, root, replies } = await cutOff();
+    replies.inventory = { enrolled: ["device-1"] };
+
+    expect(await browser.use(({ vault }) => vault.resumeJoining(session))).toBe(true);
+
+    expect(await stored(browser)).toMatchObject({ id: "self", deviceId: "device-1", accountKey: root });
+    expect(await browser.use(({ vault }) => vault.resumeJoining(session))).toBe(false);
+  });
+
+  it("starts over when the service never enrolled it, or for another account", async () => {
+    const { browser, replies } = await cutOff();
+    const other = { ...session, accountId: randomSecret() };
+    replies.inventory = { enrolled: [] };
+
+    expect(await browser.use(({ vault }) => vault.resumeJoining(other))).toBe(false);
+    expect(await browser.use(({ vault }) => vault.resumeJoining(session))).toBe(false);
+    replies.inventory = { enrolled: ["device-1"] };
+    expect(await browser.use(({ vault }) => vault.resumeJoining(session))).toBe(false);
+
+    expect(await stored(browser)).toBeUndefined();
+  });
+});
+
 describe("a key another device changed", () => {
   /** This device at generation 1, and a service that offers it `keyring` under a new root. */
   async function rekeyed(keyringHolds: (current: string) => string) {
@@ -157,6 +200,33 @@ describe("a key another device changed", () => {
     const device = await stored(browser);
     expect(device).toMatchObject({ accountKey: next, accountKeyVersion: 2 });
     expect(JSON.parse(device!.hostedKeys!).earlier).toEqual([[1, current]]);
+  });
+
+  it("opens the changes that came with it in the same cycle", async () => {
+    const { browser, next, replies } = await rekeyed((root) => root);
+    const aad = buildOperationAad("bookmark", "bookmark-1", "create");
+    const change = {
+      operationId: "op-1",
+      deviceId: "peer",
+      deviceSequence: 1,
+      lamportTimestamp: 1,
+      objectType: "bookmark",
+      objectId: "bookmark-1",
+      operationType: "create",
+      encryptionVersion: 1,
+      payload: await encryptPayload({ title: "" }, next, 2, aad),
+      serverCursor: 1,
+    };
+    replies["sync:changes"] = ({ generation }: { generation: number }) =>
+      generation === 2 ? { error: null, operations: [change], nextCursor: 1, hasMore: false } : null;
+    replies["sync:acknowledge"] = null;
+
+    await browser.use(async ({ engine }) => {
+      const applied = vi.fn(async () => {});
+      engine.registerApplier("bookmark", applied);
+      await engine.downloadAndApply();
+      expect(applied).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("is refused when whoever made it never had the current key", async () => {
@@ -202,6 +272,25 @@ describe("changing the keys", () => {
     const target = { accountId, generation: 2, deviceId: "device-2" };
     const { wrap } = wraps.find((w) => w.deviceId === "device-2")!;
     expect(await openRekey(wrap, peer.privateKeyJwk, target)).toBe((await stored(browser))!.accountKey);
+  });
+
+  it("keeps the earlier key when a check of the old kit ends after the change", async () => {
+    const { browser, device, replies } = await twoDevices();
+    const kit = await createKit(accountId, device.accountKey);
+    const hostedKeys = JSON.stringify({ ...JSON.parse(device.hostedKeys!), kit: kit.wire });
+    replies["vault:confirmKit"] = async () => {
+      await browser.vault.rotateKeys();
+      return true;
+    };
+
+    await browser.use(async ({ db, vault }) => {
+      await db.putDevice({ ...device, hostedKeys });
+      await vault.verifyKit(formatKit({ service: ACCOUNTS, accountId, generation: 1, ...kit }));
+    });
+
+    const { earlier, kit: unverified } = JSON.parse((await stored(browser))!.hostedKeys!);
+    expect(earlier).toEqual([[1, device.accountKey]]);
+    expect(unverified.kitId).not.toBe(kit.kitId);
   });
 
   it("gives no key to a device or an identity key only the service vouches for", async () => {
@@ -266,6 +355,29 @@ it("gives a pairing request the key only of the requester it was made for", asyn
   await expect(
     requester.use(({ vault }) => vault.collectPairing({ ...pending, deviceId: "device-3" })),
   ).rejects.toThrow();
+});
+
+it("takes no setting over from the custom server it was connected to before", async () => {
+  let answer!: (settings: unknown) => void;
+  stubService({});
+  const service = globalThis.fetch;
+  const browser = await hostedBrowser();
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+    url.endsWith("/sync/settings")
+      ? new Promise((resolve) => (answer = (settings) => resolve(Response.json(settings))))
+      : service(url, init),
+  );
+  await browser.use(async ({ db, client }) => {
+    await db.putDevice({ ...hostedDevice(newRoot()), profile: "custom", accessToken: "token" });
+    const late = client.fetchSettings();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    await db.clearAllLocalData();
+    await db.putDevice(hostedDevice(newRoot(), { deviceId: "device-2" }));
+    answer({ syncBookmarks: true });
+
+    await expect(late).rejects.toThrow();
+    expect(await client.fetchSettings()).toMatchObject({ syncBookmarks: false });
+  });
 });
 
 it("refuses a custom server's requests while connected to a Xenon Account", async () => {

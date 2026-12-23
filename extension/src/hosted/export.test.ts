@@ -1,11 +1,45 @@
 import { afterEach, expect, it, vi } from "vitest";
 import extension from "../../../web/src/vault/fixtures/extension-vectors.json";
-import { hostedBrowser, hostedDevice, stubService } from "../test-support/hosted-browser";
+import { hostedBrowser, hostedDevice, stubService, type HostedBrowser } from "../test-support/hosted-browser";
 import { sealLabel, verifierOf } from "./crypto";
+
+let browser: HostedBrowser;
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+});
+
+const nothing = { rows: [], cursor: "", done: true };
+
+it.each([
+  ["a restore point can't be read just now", { "points:read": () => new Response(null, { status: 503 }) }],
+  [
+    "another account was connected meanwhile",
+    {
+      "points:read": async () => {
+        await browser.db.clearAllLocalData();
+        await browser.db.putDevice(hostedDevice(extension.akB64, { deviceId: "device-9", userId: "account-9" }));
+        return "missing";
+      },
+    },
+  ],
+])("makes no file when %s", async (_name, replies) => {
+  stubService({
+    "vault:state": { kit: null, rotate: false, devices: [] },
+    "points:list": { points: [{ id: "point-1", codec: null }] },
+    "archive:read": nothing,
+    ...replies,
+  });
+  browser = await hostedBrowser();
+  const { exportAccount } = await import("./export");
+
+  const exported = browser.use(async ({ db }) => {
+    await db.putDevice(hostedDevice(extension.akB64));
+    return exportAccount();
+  });
+
+  await expect(exported).rejects.toThrow();
 });
 
 it("exports what the service holds in readable form, marks what it can't open and leaves every key out", async () => {
@@ -39,7 +73,7 @@ it("exports what the service holds in readable form, marks what it can't open an
       return cursor === null ? { rows: [first], cursor: "next", done: false } : { rows: rest, cursor: "", done: true };
     },
   });
-  const browser = await hostedBrowser();
+  browser = await hostedBrowser();
 
   const { exportAccount } = await import("./export");
 

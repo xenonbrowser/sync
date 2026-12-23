@@ -37,15 +37,12 @@
 
     const nonce = msg.nonce;
     // A page script cannot fake user activation, so a window of the extension
-    // only opens right after the person clicked something on the portal.
-    if ((msg.type === "vault.unlock" || msg.type === "open") && !navigator.userActivation?.isActive) {
-      const refusal =
-        msg.type === "open" ? { type: "declined", action: msg.action } : { type: "vault.denied", reason: "declined" };
-      window.postMessage({ channel: CHANNEL, v: VERSION, nonce, ...refusal }, ALLOWED_ORIGIN);
-      return;
-    }
+    // only opens right after the person clicked something on the portal. The
+    // background refuses the others: only it knows whether to answer at all.
+    const unprompted = (msg.type === "vault.unlock" || msg.type === "open") && !navigator.userActivation?.isActive;
     const payload = {
       type: msg.type,
+      ...(unprompted && { unprompted }),
       ...((msg.type === "open" || msg.type === "authorized") && { nonce }),
       ...(typeof msg.action === "string" && { action: msg.action }),
       ...(typeof msg.sessionId === "string" && { sessionId: msg.sessionId }),

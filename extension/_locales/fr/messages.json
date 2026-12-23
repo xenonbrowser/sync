@@ -953,6 +953,9 @@
   "statusErr_device_unverified": {
     "message": "Un appareil sans nom n'est pas confirmé comme étant le vôtre. Retirez-le d'abord. S'il est à vous, il pourra se joindre à nouveau."
   },
+  "statusErr_key_limit": {
+    "message": "Le compte a atteint sa limite de changements de clés. Exportez vos données, puis recommencez."
+  },
   "statusErr_rotation_conflict": {
     "message": "Un autre appareil a changé les clés de chiffrement au même moment. C’est son kit de récupération qui fonctionne."
   },

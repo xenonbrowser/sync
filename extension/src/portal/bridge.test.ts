@@ -987,6 +987,27 @@ describe("portal handoff to a screen of the extension", () => {
     expect(opened).toEqual([]);
   });
 
+  it("opens nothing for what was sent without a click, and stays silent before the user chose the service", async () => {
+    const windows = vi.fn(async () => ({}));
+    let offered: HandoffAction[] = ["setup", "vault"];
+    const bridge = createPortalBridge({
+      offeredActions: async () => offered,
+      openHandoffScreen: windows,
+      openApprovalPrompt: windows,
+      readSnapshot: async () => sampleSnapshot(),
+      applyMutation: async () => "ok",
+    });
+    const unlock = { type: "vault.unlock", unprompted: true } as const;
+
+    expect(await bridge.handleRequest({ ...open, unprompted: true }, sender)).toMatchObject({ type: "declined" });
+    expect(await bridge.handleRequest(unlock, sender)).toEqual({ type: "vault.denied", reason: "declined" });
+    offered = [];
+    expect(await bridge.handleRequest({ ...open, unprompted: true }, sender)).toBeNull();
+    expect(await bridge.handleRequest(unlock, sender)).toBeNull();
+
+    expect(windows).not.toHaveBeenCalled();
+  });
+
   it.each<[string, (b: ReturnType<typeof handoffBridge>) => unknown]>([
     ["the secret expires", () => vi.advanceTimersByTimeAsync(HANDOFF_SECRET_MS)],
     ["its window closes", ({ bridge }) => bridge.onWindowClosed(1)],

@@ -46,7 +46,9 @@ export interface PendingOperationRecord {
 }
 
 export interface DeviceRecord {
-  id: "self";
+  // "joining" is a hosted device whose enrollment the service hasn't answered
+  // for yet (`putJoining`).
+  id: "self" | "joining";
   serverUrl: string;
   // Which account backend this device is enrolled with. Self-hosted installs
   // leave this unset (or "custom"); hosted enrollment sets "hosted" and uses
@@ -233,10 +235,7 @@ export interface RulesetsRecord {
 }
 
 export interface XenonSyncDB extends DBSchema {
-  device: {
-    key: "self";
-    value: DeviceRecord;
-  };
+  device: { key: DeviceRecord["id"]; value: DeviceRecord };
   sync_state: {
     key: "self";
     value: SyncStateRecord;
@@ -525,17 +524,69 @@ export async function getDevice(): Promise<DeviceRecord | undefined> {
   return record;
 }
 
-export async function putDevice(record: DeviceRecord): Promise<void> {
+/** Writing a device reads it, encrypts and stores it. Only one window or
+ * worker does that at a time, or a write could undo a disconnect. */
+const deviceLock = <T>(work: () => Promise<T>): Promise<T> => navigator.locks.request("xenon-device", work);
+
+async function storeDevice(record: DeviceRecord): Promise<void> {
+  const db = await getDb();
   const toStore = await withDeviceSecrets(record, encryptDeviceSecret);
-  await (await getDb()).put("device", toStore);
+  const tx = db.transaction("device", "readwrite");
+  await tx.store.put(toStore);
+  await tx.store.delete("joining");
+  await tx.done;
   deviceCache = record;
   deviceCacheLoaded = true;
   await chrome.storage.session.set({ [DEVICE_CACHE_STORAGE_KEY]: record });
 }
 
+export const putDevice = (record: DeviceRecord): Promise<void> => deviceLock(() => storeDevice(record));
+
+/** Connects this browser. False if another window did so first. */
+export const addDevice = (record: DeviceRecord): Promise<boolean> =>
+  deviceLock(async () => {
+    invalidateDeviceMemory();
+    if (await getDevice()) return false;
+    await storeDevice(record);
+    return true;
+  });
+
+/** Applies `change` to the device as it is stored now. Undefined, with nothing
+ * written, if `deviceId` was disconnected or replaced. */
+export const changeDevice = (
+  deviceId: string,
+  change: (current: DeviceRecord) => DeviceRecord,
+): Promise<DeviceRecord | undefined> =>
+  deviceLock(async () => {
+    invalidateDeviceMemory();
+    const current = await getDevice();
+    if (current?.deviceId !== deviceId) return undefined;
+    const changed = change(current);
+    if (changed !== current) await storeDevice(changed);
+    return changed;
+  });
+
+/** Keeps what a joining device needs before the service is asked to enroll it.
+ * If the answer is lost, the device can still be found and used. */
+export async function putJoining(record: DeviceRecord): Promise<void> {
+  const db = await getDb();
+  await db.put("device", { ...(await withDeviceSecrets(record, encryptDeviceSecret)), id: "joining" });
+}
+
+export async function getJoining(): Promise<DeviceRecord | undefined> {
+  const stored = await (await getDb()).get("device", "joining");
+  return stored && withDeviceSecrets(stored, decryptDeviceSecret);
+}
+
+export async function clearJoining(): Promise<void> {
+  await (await getDb()).delete("device", "joining");
+}
+
 /** Disconnect wipes every store, not just credentials, so a later
  * registration starts clean instead of resuming another account's state. */
-export async function clearAllLocalData(): Promise<void> {
+export const clearAllLocalData = (): Promise<void> => deviceLock(wipe);
+
+async function wipe(): Promise<void> {
   const db = await getDb();
   const stores = [
     "device",

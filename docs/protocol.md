@@ -1817,9 +1817,9 @@ client itself. Until it is enrolled it offers `setup`, `pair` and `recover`,
 and forgets the choice on cancelling or when the browser closes. An enrolled
 client offers `setup` (its settings, to confirm the kit or rotate), `pair`
 (requests waiting for approval), `restore` (its restore points) and `vault`.
-Self-hosted and unconfigured clients stay silent on every message. A client
-opens a screen only for an `open` sent while the page has transient user
-activation, and a new one replaces it.
+Self-hosted and unconfigured clients stay silent on every message, including
+one they would otherwise refuse. A client opens a screen only for an `open`
+sent while the page has transient user activation, and a new one replaces it.
 
 `vault` is served by enrolled hosted clients only. The portal
 never auto-unlocks on page load. `vault.unlock` MUST open an approval prompt in

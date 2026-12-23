@@ -36,9 +36,6 @@ export async function readCaptureSettings(): Promise<CaptureSettings> {
       tabs: settings.syncTabs === true,
       tabGroups: settings.syncTabGroups === true,
     };
-    // An answer that arrives after a disconnect or a switch to another account
-    // belongs to neither.
-    if ((await getDevice())?.deviceId !== device.deviceId) return NOTHING;
     await remember(device.deviceId, confirmed).catch((e) =>
       console.warn("Xenon Sync: could not store the capture settings", e),
     );
@@ -46,9 +43,10 @@ export async function readCaptureSettings(): Promise<CaptureSettings> {
   } catch {
     const known = (await getSyncState()).confirmedCapture;
     capture = known?.deviceId === device.deviceId ? { ...NOTHING, ...known.types } : NOTHING;
-    if ((await getDevice())?.deviceId !== device.deviceId) return NOTHING;
   }
-  return capture;
+  // An answer that arrives after a disconnect or a switch to another account
+  // belongs to neither.
+  return (await getDevice())?.deviceId === device.deviceId ? capture : NOTHING;
 }
 
 let remembered = "";
@@ -58,6 +56,6 @@ async function remember(deviceId: string, types: CaptureTypes): Promise<void> {
   const confirmedCapture = { deviceId, types };
   const key = JSON.stringify(confirmedCapture);
   if (key === remembered) return;
-  await updateSyncState({ confirmedCapture });
+  await updateSyncState({ confirmedCapture }, deviceId);
   remembered = key;
 }

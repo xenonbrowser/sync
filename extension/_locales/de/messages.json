@@ -953,6 +953,9 @@
   "statusErr_device_unverified": {
     "message": "Ein Gerät ohne Namen ist nicht als deines bestätigt. Entferne es zuerst. Falls es deines ist, kann es wieder beitreten."
   },
+  "statusErr_key_limit": {
+    "message": "Das Konto hat die Höchstzahl an Schlüsselwechseln erreicht. Exportiere deine Daten und fange dann neu an."
+  },
   "statusErr_rotation_conflict": {
     "message": "Ein anderes Gerät hat gleichzeitig die Schlüssel geändert. Nur dessen Wiederherstellungskit funktioniert."
   },

@@ -114,6 +114,8 @@ export type PortalMutation =
 
 export interface PortalBridgeRequest {
   type: "hello" | "open" | "authorized" | "vault.unlock" | "vault.read" | "vault.mutate" | "vault.lock";
+  /** Not sent right after a click on the page (content.ts). */
+  unprompted?: boolean;
   action?: string;
   nonce?: string;
   sessionId?: string;
@@ -548,7 +550,9 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
       }
       case "open": {
         const action = HANDOFF_SCREENS.find((screen) => screen === request.action);
-        if (!action || !actions.includes(action) || !request.nonce) return { type: "declined", action: request.action };
+        if (!action || !actions.includes(action) || !request.nonce || request.unprompted) {
+          return { type: "declined", action: request.action };
+        }
         return openHandoff(action, request.nonce, sender.tabId);
       }
       case "authorized": {
@@ -558,6 +562,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
       }
       case "vault.unlock": {
         const refusedAt = unlockRefusedAt.get(sender.tabId);
+        if (request.unprompted) return { type: "vault.denied", reason: "declined" };
         if (refusedAt !== undefined && now() - refusedAt < UNLOCK_RETRY_PAUSE_MS) {
           return { type: "vault.denied", reason: "declined" };
         }
