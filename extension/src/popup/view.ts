@@ -6,6 +6,11 @@ import { button, setStatus, STATUS_LINE_HTML } from "./controls";
 
 export const app = document.getElementById("app")!;
 
+// Firefox leaves a control that gets the keyboard focus cut off at the edge.
+document.addEventListener("focusin", ({ target }) => {
+  if (target instanceof Element && target.matches(":focus-visible")) target.scrollIntoView({ block: "nearest" });
+});
+
 /** The text for a failure: the translated message for a known server code or a
  * network failure (the same `statusErr_*` strings the sync status uses),
  * otherwise the error's own message. */
