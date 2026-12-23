@@ -1,5 +1,5 @@
 import { PACKAGE_NAME } from "@xenonbrowser/design";
-import symbolUrl from "@xenonbrowser/design/assets/symbol.svg";
+import symbolUrl from "@xenonbrowser/design/assets/sync-symbol.svg";
 import unboundedLicenseUrl from "@xenonbrowser/design/assets/fonts/Unbounded-LICENSE.txt?url";
 import designNoticeUrl from "@xenonbrowser/design/NOTICE.md?url";
 

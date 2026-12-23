@@ -85,6 +85,8 @@ describe("design package integration", () => {
         "styles/base.css",
         "styles/controls.css",
         "assets/symbol.svg",
+        "assets/sync-symbol.svg",
+        "assets/sync-icon.svg",
         "assets/stars.svg",
         "assets/warp.svg",
         "assets/surface-grid.svg",
