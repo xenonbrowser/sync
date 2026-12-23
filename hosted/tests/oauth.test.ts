@@ -356,6 +356,26 @@ test("oauth/begin enforces origin, rejects disabled providers without writing ro
   expect(started.state).toEqual(expect.any(String));
 });
 
+test("methods lists only the sign-in methods this deployment has configured", async () => {
+  const t = backend();
+  const methods = (from = origin) =>
+    t.fetch("/api/xenon/v1/accounts/methods", { method: "GET", headers: { Origin: from } });
+  expect(await ok(methods())).toEqual({ email: false, providers: [] });
+  expect((await methods("https://evil.example.test")).status).toBe(401);
+
+  // The documented setup defines every AUTH_* variable, empty for an unused provider.
+  vi.stubEnv("AUTH_APPLE_CLIENT_ID", "");
+  vi.stubEnv("AUTH_GOOGLE_CLIENT_ID", "google-client");
+  vi.stubEnv("AUTH_GOOGLE_CLIENT_SECRET", "");
+  vi.stubEnv("AUTH_GITHUB_CLIENT_ID", "gh-client");
+  vi.stubEnv("AUTH_GITHUB_CLIENT_SECRET", "gh-secret");
+  vi.stubEnv("XENON_RESEND_API_KEY", "re_synthetic");
+  vi.stubEnv("XENON_EMAIL_FROM", "Xenon <codes@example.test>");
+  expect(await ok(methods())).toEqual({ email: false, providers: ["github"] });
+  vi.stubEnv("XENON_EMAIL_KEYS", "1:" + "k".repeat(43));
+  expect(await ok(methods())).toEqual({ email: true, providers: ["github"] });
+});
+
 test("oauth/begin requests only the scope that carries each provider's account ID", async () => {
   for (const provider of ["APPLE", "GOOGLE", "GITHUB"])
     for (const part of ["CLIENT_ID", "CLIENT_SECRET", "TEAM_ID", "KEY_ID", "PRIVATE_KEY"])

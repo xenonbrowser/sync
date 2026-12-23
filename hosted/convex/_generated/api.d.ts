@@ -29,11 +29,6 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
-import type { ComponentApi as AuthComponentApi } from "@convex-dev/auth/_generated/component.js";
-import type { ComponentApi as AuthAppleComponentApi } from "@convex-dev/auth/components/apple/_generated/component.js";
-import type { ComponentApi as AuthGithubComponentApi } from "@convex-dev/auth/components/github/_generated/component.js";
-import type { ComponentApi as AuthGoogleComponentApi } from "@convex-dev/auth/components/google/_generated/component.js";
-import type { ComponentApi as AuthPasskeyComponentApi } from "@convex-dev/auth/components/passkey/_generated/component.js";
 
 declare const fullApi: ApiFromModules<{
   access: typeof access;
@@ -80,9 +75,9 @@ export declare const internal: FilterApi<
 >;
 
 export declare const components: {
-  auth: AuthComponentApi<"auth">;
-  authPasskey: AuthPasskeyComponentApi<"authPasskey">;
-  authApple: AuthAppleComponentApi<"authApple">;
-  authGoogle: AuthGoogleComponentApi<"authGoogle">;
-  authGithub: AuthGithubComponentApi<"authGithub">;
+  auth: import("@convex-dev/auth/_generated/component.js").ComponentApi<"auth">;
+  authPasskey: import("@convex-dev/auth/components/passkey/_generated/component.js").ComponentApi<"authPasskey">;
+  authApple: import("@convex-dev/auth/components/apple/_generated/component.js").ComponentApi<"authApple">;
+  authGoogle: import("@convex-dev/auth/components/google/_generated/component.js").ComponentApi<"authGoogle">;
+  authGithub: import("@convex-dev/auth/components/github/_generated/component.js").ComponentApi<"authGithub">;
 };

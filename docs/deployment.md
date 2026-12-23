@@ -160,9 +160,11 @@ Verify cleanup lag and the independent ledger checkpoint separately.
 
 The account portal is the dashboard's hosted build (`web/src/hosted/`). It
 manages passkeys, email, devices, restore point metadata, export and
-deletion. It has no vault and never creates, holds or asks for a key or a
-recovery kit; it hands that work to an installed client
-([protocol §18.2](protocol.md#hosted-portal-handoff)). Serve it from Vercel
+deletion. It never creates, holds or asks for a key or a recovery kit; it
+hands that work to an installed client
+([protocol §18.2](protocol.md#hosted-portal-handoff)). Its Vault page shows
+only what that client decrypts and sends after the user approves there.
+Serve it from Vercel
 at `https://account.xenonbrowser.com`:
 
 1. Create a Vercel project for the repository with `web` as its root

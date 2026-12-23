@@ -70,32 +70,42 @@ function errorCode(status: number, body: unknown): AccountErrorCode {
 
 export interface AccountClient {
   post<T = unknown>(path: AccountPath, body: Record<string, unknown>, token?: string): Promise<T>;
+  /** Which optional sign-in methods this deployment has configured. */
+  methods(): Promise<SignInMethods>;
 }
 
 export function createAccountClient(origin: string | null = accountsOrigin(import.meta.env.VITE_XENON_ACCOUNTS_URL)) {
+  async function send(path: string, init: RequestInit): Promise<unknown> {
+    if (!origin) throw new AccountError("unavailable", 0);
+    let response: Response;
+    try {
+      response = await fetch(origin + BASE + path, {
+        ...init,
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+      });
+    } catch {
+      throw new AccountError("offline", 0);
+    }
+    const reply: unknown = await response.json().catch(() => null);
+    if (!response.ok) throw new AccountError(errorCode(response.status, reply), response.status);
+    return reply;
+  }
   return {
-    async post<T = unknown>(path: AccountPath, body: Record<string, unknown>, token?: string): Promise<T> {
-      if (!origin) throw new AccountError("unavailable", 0);
-      let response: Response;
-      try {
-        response = await fetch(origin + BASE + path, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) },
-          body: JSON.stringify(body),
-          credentials: "omit",
-          cache: "no-store",
-          redirect: "error",
-          referrerPolicy: "no-referrer",
-        });
-      } catch {
-        throw new AccountError("offline", 0);
-      }
-      const reply: unknown = await response.json().catch(() => null);
-      if (!response.ok) throw new AccountError(errorCode(response.status, reply), response.status);
-      return reply as T;
-    },
+    post: async <T = unknown>(path: AccountPath, body: Record<string, unknown>, token?: string) =>
+      (await send(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) },
+        body: JSON.stringify(body),
+      })) as T,
+    methods: async () => methodsSchema.parse(await send("methods", { method: "GET" })),
   } satisfies AccountClient;
 }
+
+export const methodsSchema = z.object({ email: z.boolean(), providers: z.array(z.enum(OAUTH_PROVIDERS)) });
+export type SignInMethods = z.infer<typeof methodsSchema>;
 
 export const sessionSchema = z.object({
   accountId: z.string().regex(/^[A-Za-z0-9_-]{43}$/),

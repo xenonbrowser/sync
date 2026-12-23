@@ -1688,8 +1688,11 @@ Only the configured web origin is allowed. Native clients may omit the
 HTTP Origin header. Both must supply the exact expected origin in WebAuthn
 client data. Values use unpadded base64url and expiry uses Unix milliseconds.
 
+Every path takes `POST` except `methods`, a `GET` with no session.
+
 | Path | Request | Success (200) |
 | --- | --- | --- |
+| `methods` | None | `email` (whether email codes work) and `providers` (the configured social providers). It reads the deployment's configuration only, stores and counts nothing, and passkeys are always available. The portal offers only these methods. |
 | `begin` | Only `purpose`, either `register` or `login` | WebAuthn creation or request options via `@convex-dev/auth`'s passkey component. Registration uses a random 64-byte user handle. Login has no account hint. |
 | `passkeys/begin` | Only `accountId`, with a fresh strong session (passkey or social login from the last five minutes; a social login proves a new round trip with the linked provider, not that a credential was entered again, see [encryption §10.1](encryption.md#hosted-account-implementation)) | WebAuthn creation options for another passkey on this account. 409 `passkey_limit` at 10 passkeys. |
 | `passkeys/remove` | `accountId` and `passkeyId`, with a fresh strong session | Empty object. Ends every other session of the account and keeps the caller's. 409 `last` if removing it would leave zero strong sign-in methods (passkeys + social providers), and no session ends. Another account's passkey is refused with 401. |

@@ -19,6 +19,7 @@ import {
   type AuthMethod,
   type Inventory,
   type OAuthProvider,
+  type SignInMethods,
 } from "./api";
 import {
   awaitPopupCode,
@@ -446,6 +447,16 @@ export function useHostedSession(): HostedSessionState {
   const ctx = useContext(HostedSessionContext);
   if (!ctx) throw new Error("useHostedSession must be used within a HostedSessionProvider");
   return ctx;
+}
+
+const PASSKEY_ONLY: SignInMethods = { email: false, providers: [] };
+
+/** Optional sign-in methods to offer. Passkeys always work, so until the
+ * service answers only they are offered. */
+export function useSignInMethods(): SignInMethods {
+  const { client } = useHostedSession();
+  // Outside the "hosted" key, which every sign-out clears.
+  return useQuery({ queryKey: ["sign-in-methods"], queryFn: client.methods, staleTime: Infinity }).data ?? PASSKEY_ONLY;
 }
 
 /** The signed-in account's inventory, refreshed every 30 seconds while visible. */
