@@ -62,6 +62,9 @@ stored fingerprints. Rotate lookup keys as in
 new version first, then remove the oldest once its remaining users have
 signed in or can attach their address again.
 
+To replace the Resend key, create a second sending-only key, set
+`XENON_RESEND_API_KEY`, confirm that a code arrives, then delete the old key.
+
 #### Social sign-in
 
 Apple, Google and GitHub are each optional and mounted through
@@ -81,6 +84,22 @@ its provider components (unlike passkey ceremonies and email challenges, which
 are swept); `oauth/begin` requests remain bounded by `XENON_REQUESTS_PER_MINUTE`,
 and expired rows hold only SHA-256 hashes, redirect URLs, and encrypted ticket
 payloads.
+
+To replace a provider credential, keep the old one valid until a sign-in with
+the new one succeeds:
+
+1. Create the new credential next to the old one. Google allows two client
+   secrets per client, a GitHub OAuth app allows several, and Apple allows two
+   Sign in with Apple keys per primary App ID.
+2. Set `AUTH_GOOGLE_CLIENT_SECRET` or `AUTH_GITHUB_CLIENT_SECRET`. For Apple
+   set `AUTH_APPLE_KEY_ID` and `AUTH_APPLE_PRIVATE_KEY` together, on every
+   deployment that uses the key.
+3. Sign in through that provider on each changed deployment.
+4. Disable the Google secret, delete the GitHub secret or revoke the Apple key
+   you replaced.
+
+If a credential leaked, revoke the old one first. Sign-in with that provider
+fails until step 2 is done; other sign-in methods keep working.
 
 Each accepted operation consumes a receipt for the namespace lifetime.
 Monitor receipt headroom independently of payload bytes. A full budget
@@ -135,6 +154,31 @@ of reads and writes. Set application limits below provider capacity. Alert
 on aggregate refusals, contention and cleanup lag. Check infrastructure
 log retention and access separately from application storage. Keep request
 bodies, authorization headers and individual activity out of diagnostics.
+
+#### Custom Convex domains
+
+A deployment on a Convex plan with custom domains can answer on names of your
+own. Then use them wherever this guide writes
+`https://<deployment>.convex.site` (HTTP actions, for example
+`https://auth.xenonbrowser.com`) or `https://<deployment>.convex.cloud`
+(functions and subscriptions, for example `https://sync.xenonbrowser.com`).
+Give staging its own names.
+
+1. Add both domains in the deployment's settings. For each, create a DNS-only
+   CNAME to `convex.domains` and the TXT record Convex shows, named
+   `_convex_domains.<name>`. Wait until both are verified.
+2. Register `https://<http-actions-domain>/oauth/<provider>/callback` with each
+   enabled provider and keep the previous callback. A GitHub OAuth app holds one
+   callback URL, so change that one during step 3.
+3. Make the domains the deployment's defaults. They become `CONVEX_SITE_URL`,
+   which builds the OAuth callbacks, and `CONVEX_CLOUD_URL`, which issues and
+   verifies session tokens.
+4. Deploy `hosted/` again so the token verifier takes the new issuer. Changing
+   the functions domain ends every session, so do it before opening
+   registration.
+5. Rebuild the portal with the new `VITE_XENON_ACCOUNTS_URL`, and extension
+   packages with both new origins.
+6. Sign in with every enabled method, then remove the previous callbacks.
 
 #### Prelaunch resource checks
 
