@@ -121,8 +121,8 @@ portal from its own entry, `web/src/hosted/`, for Vercel. It shares the layout,
 design system and locales, but has no key or decryption code: it calls
 only the managed account API (protocol §18.2) with an in-memory session and
 hands key creation, pairing, recovery and restore to an installed client. Its
-Vault page shows and edits what an installed client decrypts and sends it after
-the user approves there ([portal handoff](protocol.md#hosted-portal-handoff)).
+Vault page shows and edits the synced data and this browser's own bookmarks and
+tabs that an installed client sends it after the user approves there ([portal handoff](protocol.md#hosted-portal-handoff)).
 
 ## Data model
 

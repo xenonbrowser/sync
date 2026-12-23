@@ -12,6 +12,7 @@ import {
   createAccountClient,
   inventorySchema,
   isStrongMethod,
+  OAUTH_PROVIDERS,
   oauthBeginSchema,
   sessionSchema,
   type AccountClient,
@@ -450,13 +451,16 @@ export function useHostedSession(): HostedSessionState {
 }
 
 const PASSKEY_ONLY: SignInMethods = { email: false, providers: [] };
+const EVERY_METHOD: SignInMethods = { email: true, providers: [...OAUTH_PROVIDERS] };
 
-/** Optional sign-in methods to offer. Passkeys always work, so until the
- * service answers only they are offered. */
+/** Optional sign-in methods to offer. Until the service answers, only passkeys,
+ * which always work. If it can't say, every method: the service still refuses
+ * one it has not configured, and hiding one could lock out its only user. */
 export function useSignInMethods(): SignInMethods {
   const { client } = useHostedSession();
   // Outside the "hosted" key, which every sign-out clears.
-  return useQuery({ queryKey: ["sign-in-methods"], queryFn: client.methods, staleTime: Infinity }).data ?? PASSKEY_ONLY;
+  const query = useQuery({ queryKey: ["sign-in-methods"], queryFn: client.methods, retry: false });
+  return query.data ?? (query.isError ? EVERY_METHOD : PASSKEY_ONLY);
 }
 
 /** The signed-in account's inventory, refreshed every 30 seconds while visible. */

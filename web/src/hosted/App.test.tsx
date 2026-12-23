@@ -207,6 +207,15 @@ describe("Xenon Account portal", () => {
     expect(screen.getByRole("button", { name: "Disconnect GitHub" })).toBeInTheDocument();
   });
 
+  it("offers every method when the service can't say which are configured", async () => {
+    routes.methods = () => ({ status: 503 });
+    renderPortal();
+
+    for (const name of ["Continue with Apple", "Continue with Google", "Continue with GitHub"])
+      expect(await screen.findByRole("button", { name })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in with an email code" })).toBeInTheDocument();
+  });
+
   it("warns that only the recovery kit is left when no device holds the keys", async () => {
     routes.inventory = () => ({ body: inventory({ devices: 0, enrolled: [] }) });
     renderPortal();
