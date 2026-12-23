@@ -3,7 +3,7 @@
 # cannot change what we ship. The tag is kept for readability (Docker ignores
 # it when a digest is present). Refresh with:
 #   docker buildx imagetools inspect <tag>
-FROM rust:1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
+FROM rust:1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS builder
 
 WORKDIR /build
 
