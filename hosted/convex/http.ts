@@ -13,7 +13,7 @@ import { httpAction, type ActionCtx } from "./_generated/server";
 import { configuredProviders } from "./auth";
 import { emailRoute, emailTransport } from "./email";
 import { requestNames, tallyFrom } from "./metrics";
-import { challengeMs, isOAuthProvider, relyingParty, routes, vaultPaths } from "./policy";
+import { challengeMs, clientPaths, isOAuthProvider, relyingParty, routes, vaultPaths } from "./policy";
 import { vaultRoute } from "./vault";
 
 const http = httpRouter();
@@ -284,6 +284,27 @@ async function passkeyRoute(
   return result === "removed" ? Response.json({}) : null;
 }
 
+async function handoffRoute(
+  ctx: ActionCtx,
+  path: string,
+  body: Record<string, unknown>,
+  sessionId: string | undefined,
+  rp: RelyingParty,
+) {
+  const { accountId, verifier, secret, ...rest } = body;
+  if (Object.keys(rest).length) return null;
+  if (path === "handoff/begin") {
+    if (!sessionId || typeof accountId !== "string" || !id.test(accountId) || secret !== undefined) return null;
+    if (typeof verifier !== "string" || !/^[0-9a-f]{64}$/.test(verifier)) return null;
+    const begun = await ctx.runMutation(internal.auth.beginHandoff, { sessionId, accountId, verifier, rpId: rp.id });
+    return begun === "authorized" ? Response.json({}) : null;
+  }
+  if (typeof secret !== "string" || !id.test(secret) || accountId !== undefined || verifier !== undefined) return null;
+  const result = await ctx.runMutation(internal.auth.finishHandoff, { verifier: await sha256Hex(secret), rpId: rp.id });
+  if (result === "capacity") return Response.json({ error: result }, { status: 409 });
+  return result === "denied" ? null : Response.json(result);
+}
+
 // Admission counts each window it fills itself. Every admitted request
 // counts once, by route, status class and handling time, never by caller.
 async function handle(ctx: ActionCtx, request: Request, path: string, rp: RelyingParty) {
@@ -304,6 +325,7 @@ async function route(ctx: ActionCtx, request: Request, path: string, rp: Relying
   const identity = await ctx.auth.getUserIdentity();
   const sessionId = identity?.subject;
   if (path.startsWith("email/")) return (await emailRoute(ctx, path, body, sessionId)) ?? denied();
+  if (path.startsWith("handoff/")) return (await handoffRoute(ctx, path, body, sessionId, rp)) ?? denied();
   if (path.startsWith("oauth/")) return (await oauthRoute(ctx, path, body, rp, sessionId)) ?? denied();
   if (vaultPaths.includes(path)) return (await vaultRoute(ctx, path, body, sessionId)) ?? denied();
   if (path.startsWith("passkeys/")) return (await passkeyRoute(ctx, path, body, sessionId, rp)) ?? denied();
@@ -319,6 +341,10 @@ async function route(ctx: ActionCtx, request: Request, path: string, rp: Relying
   return result ? Response.json(result) : denied();
 }
 
+// Extension IDs differ by browser and, in Firefox, by installation, so any
+// extension origin may ask. What answers is a credential, never the origin.
+const extensionOrigin = /^(?:chrome|moz|safari-web)-extension:\/\/[a-z0-9-]+$/i;
+
 function serve(
   path: string,
   method: "GET" | "POST" | "OPTIONS",
@@ -330,9 +356,12 @@ function serve(
     handler: httpAction(async (ctx, request) => {
       const rp = relyingParty();
       const incoming = request.headers.get("Origin");
-      if (!rp || (incoming !== null && incoming !== rp.origin)) return denied();
+      if (!rp) return denied();
+      const allowed = incoming ?? rp.origin;
+      if (allowed !== rp.origin && !(clientPaths.includes(path) && extensionOrigin.test(allowed))) return denied();
       const response = await respond(ctx, request, rp);
-      response.headers.set("Access-Control-Allow-Origin", rp.origin);
+      response.headers.set("Access-Control-Allow-Origin", allowed);
+      response.headers.set("Vary", "Origin");
       response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type");
       response.headers.set("Access-Control-Allow-Methods", "POST");
       response.headers.set("Cache-Control", "no-store");

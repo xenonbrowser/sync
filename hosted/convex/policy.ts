@@ -1,6 +1,6 @@
 import type { Infer } from "convex/values";
 import { isoBase64URL } from "@simplewebauthn/server/helpers";
-import type { envelope } from "./schema";
+import type { authMethod, envelope } from "./schema";
 import type { DatabaseReader } from "./_generated/server";
 
 export const oauthProviders = ["apple", "google", "github"] as const;
@@ -17,6 +17,17 @@ export const vaultPaths = [
   "delete/begin",
   "delete/finish",
 ];
+// The only paths an installed client's own page or worker may call from its
+// browser-extension origin. Everything else answers the portal alone.
+export const clientPaths = [
+  "handoff/finish",
+  "inventory",
+  "logout",
+  "vault/initialize",
+  "recovery/begin",
+  "recovery/finish",
+  "pairing/begin",
+];
 // Every account HTTP route, after the shared /api/xenon/v1/accounts/ prefix.
 export const routes = [
   "begin",
@@ -31,6 +42,8 @@ export const routes = [
   "oauth/begin",
   "oauth/finish",
   "oauth/remove",
+  "handoff/begin",
+  "handoff/finish",
   ...vaultPaths,
 ];
 
@@ -47,6 +60,9 @@ export const maxPasskeys = 10;
 export const random = () => isoBase64URL.fromBuffer(crypto.getRandomValues(new Uint8Array(32)));
 export const digest = async (text: string) =>
   isoBase64URL.fromBuffer(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
+
+// A passkey or social sign-in. An email code and a client handoff open weak sessions.
+export const isStrong = (method: Infer<typeof authMethod>) => method !== "email" && method !== "handoff";
 
 export function isOAuthProvider(value: unknown): value is OAuthProvider {
   return typeof value === "string" && (oauthProviders as readonly string[]).includes(value);

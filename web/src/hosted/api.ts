@@ -28,6 +28,7 @@ export type AccountPath =
   | "oauth/begin"
   | "oauth/finish"
   | "oauth/remove"
+  | "handoff/begin"
   | "devices/revoke"
   | "reset/begin"
   | "reset/finish"

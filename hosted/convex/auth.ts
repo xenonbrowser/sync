@@ -2,12 +2,13 @@ import { ConvexError, v, type GenericId, type Infer } from "convex/values";
 import { createFunctionHandle } from "convex/server";
 import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx } from "./_generated/server";
+import { internalMutation, type DatabaseReader, type MutationCtx } from "./_generated/server";
 import { signedIn } from "./access";
 import { count } from "./metrics";
 import {
   accessTokenTtlSeconds,
   challengeMs,
+  isStrong,
   maxPasskeys,
   oauthProviders,
   random,
@@ -162,6 +163,12 @@ export async function endSession(ctx: MutationCtx, sessionId: string) {
   if (proof) await ctx.db.delete(proof._id);
 }
 
+const ceremonyOf = (db: DatabaseReader, digest: string) =>
+  db
+    .query("passkeyCeremonies")
+    .withIndex("by_digest", (q) => q.eq("digest", digest))
+    .unique();
+
 const sessionReply = v.object({
   accountId: v.string(),
   token: v.string(),
@@ -169,6 +176,7 @@ const sessionReply = v.object({
   method: authMethod,
   scope: v.literal("manage"),
 });
+type AuthMethod = Infer<typeof authMethod>;
 type SessionReply = Infer<typeof sessionReply>;
 type TokenBundle = { accessToken: string; refreshTokenExpiresAt: number; userId: string };
 
@@ -176,7 +184,7 @@ async function recordSessionProof(
   ctx: MutationCtx,
   account: Doc<"accounts">,
   tokens: { accessToken: string; refreshTokenExpiresAt: number },
-  method: "passkey" | OAuthProvider | "email",
+  method: AuthMethod,
 ) {
   const provedAt = Math.floor(Date.now() / 1000) * 1000;
   const sessionId = decodeJwtSubject(tokens.accessToken);
@@ -201,18 +209,18 @@ async function recordSessionProof(
 async function openExistingSession(
   ctx: MutationCtx,
   account: Doc<"accounts">,
-  method: "passkey" | OAuthProvider | "email",
+  method: AuthMethod,
   componentPath: string,
 ) {
   const now = Date.now();
-  // Ascending expiry, so the first email row is the email session closest to expiry.
+  // Ascending expiry, so the first weak row is the weak session closest to expiry.
   const live = await ctx.db
     .query("sessionProofs")
     .withIndex("by_account", (q) => q.eq("accountId", account.accountId).gt("expiresAt", now))
     .take(sessionLimit);
   if (live.length >= sessionLimit) {
-    // A strong sign-in displaces an email session, so a mailbox alone cannot lock the owner out.
-    const displaced = method !== "email" && live.find((proof) => proof.method === "email");
+    // A strong sign-in displaces a weak session, so a mailbox alone cannot lock the owner out.
+    const displaced = isStrong(method) && live.find((proof) => !isStrong(proof.method));
     if (!displaced) return "capacity" as const;
     await endSession(ctx, displaced.sessionId);
   }
@@ -348,11 +356,8 @@ export const finishPasskeyCreate = internalMutation({
     ctx,
     { challengeDigest, rpId, expectedOrigin, response },
   ): Promise<"denied" | "capacity" | "passkey_limit" | "added" | SessionReply> => {
-    const ceremony = await ctx.db
-      .query("passkeyCeremonies")
-      .withIndex("by_digest", (q) => q.eq("digest", challengeDigest))
-      .unique();
-    if (!ceremony) return "denied" as const;
+    const ceremony = await ceremonyOf(ctx.db, challengeDigest);
+    if (!ceremony || ceremony.purpose === "handoff") return "denied" as const;
     await ctx.db.delete(ceremony._id);
     if (ceremony.expiresAt <= Date.now() || ceremony.rpId !== rpId || rpId !== relyingParty()?.id)
       return "denied" as const;
@@ -410,11 +415,8 @@ export const finishPasskeyLogin = internalMutation({
     ctx,
     { challengeDigest, rpId, expectedOrigin, response },
   ): Promise<"denied" | "capacity" | SessionReply> => {
-    const ceremony = await ctx.db
-      .query("passkeyCeremonies")
-      .withIndex("by_digest", (q) => q.eq("digest", challengeDigest))
-      .unique();
-    if (!ceremony) return "denied" as const;
+    const ceremony = await ceremonyOf(ctx.db, challengeDigest);
+    if (!ceremony || ceremony.purpose === "handoff") return "denied" as const;
     await ctx.db.delete(ceremony._id);
     if (
       ceremony.purpose !== "login" ||
@@ -638,6 +640,45 @@ export const openEmailSession = internalMutation({
       .unique();
     if (!account || account.deleting) return "denied" as const;
     return openExistingSession(ctx, account, "email", "email");
+  },
+});
+
+// --- An installed client's own session, authorized by the signed-in portal ---
+
+// The client keeps a random secret and shows the page only its hash. Any live
+// session but another client's can authorize that hash.
+export const beginHandoff = internalMutation({
+  args: { sessionId: v.string(), accountId: v.string(), verifier: v.string(), rpId: v.string() },
+  returns: v.union(v.literal("denied"), v.literal("authorized")),
+  handler: async (ctx, { sessionId, accountId, verifier, rpId }) => {
+    const account = await signedIn(ctx, sessionId, undefined, accountId);
+    const proof = await ctx.db
+      .query("sessionProofs")
+      .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
+      .unique();
+    if (!account || proof?.method === "handoff" || (await ceremonyOf(ctx.db, verifier))) return "denied" as const;
+    await ctx.db.insert("passkeyCeremonies", {
+      digest: verifier,
+      purpose: "handoff",
+      rpId,
+      accountId,
+      sessionId,
+      expiresAt: Date.now() + challengeMs,
+    });
+    return "authorized" as const;
+  },
+});
+
+export const finishHandoff = internalMutation({
+  args: { verifier: v.string(), rpId: v.string() },
+  returns: v.union(v.literal("denied"), v.literal("capacity"), sessionReply),
+  handler: async (ctx, { verifier, rpId }): Promise<"denied" | "capacity" | SessionReply> => {
+    const grant = await ceremonyOf(ctx.db, verifier);
+    if (grant?.purpose !== "handoff") return "denied" as const;
+    await ctx.db.delete(grant._id);
+    if (grant.expiresAt <= Date.now() || grant.rpId !== rpId || !grant.sessionId) return "denied" as const;
+    const account = await signedIn(ctx, grant.sessionId, undefined, grant.accountId);
+    return account ? openExistingSession(ctx, account, "handoff", "handoff") : ("denied" as const);
   },
 });
 

@@ -3,7 +3,7 @@ import { components } from "./_generated/api";
 import { internalMutation, type DatabaseReader, type DatabaseWriter, type QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { count } from "./metrics";
-import { freshMs, limit } from "./policy";
+import { freshMs, isStrong, limit } from "./policy";
 import { fence as fenceKind, grant, proof } from "./schema";
 
 export const maxDevices = 100;
@@ -70,7 +70,7 @@ export const storeGrant = internalMutation({
 
 // A management session proves account access only. It never reads content or grants a reader.
 // Verified live against @convex-dev/auth's session store + our sessionProofs freshness record.
-// "strong" excludes sessions opened by an email code; "fresh" also needs strong proof within freshMs.
+// "strong" excludes sessions opened by an email code or a client handoff; "fresh" also needs strong proof within freshMs.
 export async function signedIn(
   ctx: Pick<QueryCtx, "db" | "runQuery">,
   sessionId: string,
@@ -89,7 +89,7 @@ export async function signedIn(
     !sessionProof ||
     sessionProof.expiresAt <= now ||
     (expectedAccountId !== undefined && sessionProof.accountId !== expectedAccountId) ||
-    (need && sessionProof.method === "email") ||
+    (need && !isStrong(sessionProof.method)) ||
     (need === "fresh" && sessionProof.provedAt + freshMs <= now)
   )
     return null;

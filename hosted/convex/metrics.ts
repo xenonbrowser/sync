@@ -75,6 +75,7 @@ export const dictionary = new Map<string, Unit>([
   ["sessions.google", "sessions"],
   ["sessions.github", "sessions"],
   ["sessions.email", "sessions"],
+  ["sessions.handoff", "sessions"],
   ["oauth.linked", "accounts"],
   ["oauth.removed", "accounts"],
   ["email.linked", "accounts"],

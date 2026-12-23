@@ -81,6 +81,8 @@ interface HostedSessionState {
   linkProvider: (provider: OAuthProvider) => Promise<void>;
   /** Disconnects a linked social provider (refused if it is the sole strong method). */
   unlinkProvider: (provider: OAuthProvider) => Promise<void>;
+  /** Lets the installed client holding the secret behind `verifier` open its own session. */
+  authorizeClient: (verifier: string) => Promise<void>;
   /** Attaching or changing an email: send a code to the address, then prove it. */
   requestAttachCode: (email: string) => Promise<string>;
   attachEmail: (challenge: string, code: string) => Promise<void>;
@@ -359,6 +361,15 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     [sensitive],
   );
 
+  const authorizeClient = useCallback(
+    async (verifier: string) => {
+      const now = current.current;
+      if (!now) throw new AccountError("denied", 401);
+      await client.post("handoff/begin", { accountId: now.accountId, verifier }, now.token);
+    },
+    [client],
+  );
+
   const requestAttachCode = useCallback(
     async (email: string) => challengeSchema.parse(await sensitive("email/begin", { email })).challenge,
     [sensitive],
@@ -406,6 +417,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       addPasskey,
       linkProvider,
       unlinkProvider,
+      authorizeClient,
       requestAttachCode,
       attachEmail,
       erase,
@@ -429,6 +441,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       addPasskey,
       linkProvider,
       unlinkProvider,
+      authorizeClient,
       requestAttachCode,
       attachEmail,
       erase,

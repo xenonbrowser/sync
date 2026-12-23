@@ -27,6 +27,8 @@ export interface ReceiverOptions {
   actions: string[];
   /** How the client answers an `open` request. */
   answer: "opened" | "declined";
+  /** The hash of its secret, when the client needs a session of its own. */
+  verifier?: string;
   /** Optional extension-backed Vault bridge simulation. */
   vault?: {
     unlock?: "approved" | "declined" | "unconfigured";
@@ -37,7 +39,7 @@ export interface ReceiverOptions {
 
 /** Answers the portal's handoff and Vault bridge messages in this window.
  * Returns every message it received, for checking what the portal sent, and `stop`. */
-export function installHandoffReceiver({ actions, answer, vault }: ReceiverOptions) {
+export function installHandoffReceiver({ actions, answer, verifier, vault }: ReceiverOptions) {
   const received: Record<string, unknown>[] = [];
   let activeSessionId: string | null = null;
   let seq = 1;
@@ -67,6 +69,7 @@ export function installHandoffReceiver({ actions, answer, vault }: ReceiverOptio
     if (
       type !== "hello" &&
       type !== "open" &&
+      type !== "authorized" &&
       type !== "vault.unlock" &&
       type !== "vault.read" &&
       type !== "vault.mutate" &&
@@ -85,9 +88,10 @@ export function installHandoffReceiver({ actions, answer, vault }: ReceiverOptio
       return;
     }
     if (type === "open") {
-      reply({ type: answer, action: message.action });
+      reply({ type: answer, action: message.action, ...(answer === "opened" && verifier && { verifier }) });
       return;
     }
+    if (type === "authorized") return;
     if (type === "vault.unlock") {
       const outcome = vault?.unlock ?? "approved";
       if (outcome !== "approved") {
