@@ -35,7 +35,7 @@ function applyDocumentLanguage(code: string): void {
 }
 
 /** English ships in the main bundle (it is the fallback); every other
- * catalog is fetched when it is first used. */
+ * catalog is fetched when a build first uses it. */
 const loaders: Record<Exclude<LanguageCode, "en">, () => Promise<{ default: object }>> = {
   hu: () => import("./locales/hu.json"),
   de: () => import("./locales/de.json"),
@@ -45,6 +45,27 @@ const loaders: Record<Exclude<LanguageCode, "en">, () => Promise<{ default: obje
   ar: () => import("./locales/ar.json"),
 };
 
+/** The last catalog fetched, so the next page load has its texts before the
+ * first paint. The entry's hashed file name names the build it belongs to. */
+const CATALOG_KEY = "xenonsync.catalog";
+
+async function loadCatalog(code: Exclude<LanguageCode, "en">): Promise<object> {
+  const build = `${code} ${import.meta.url}`;
+  try {
+    const kept = JSON.parse(localStorage.getItem(CATALOG_KEY) ?? "null");
+    if (import.meta.env.PROD && kept?.build === build) return kept.texts;
+  } catch {
+    // Blocked or damaged storage: fetch it.
+  }
+  const texts = (await loaders[code]()).default;
+  try {
+    localStorage.setItem(CATALOG_KEY, JSON.stringify({ build, texts }));
+  } catch {
+    // Private mode, or blocked or full storage: the next load fetches it again.
+  }
+  return texts;
+}
+
 let latestRequest = 0;
 
 async function activate(code: LanguageCode): Promise<void> {
@@ -52,7 +73,7 @@ async function activate(code: LanguageCode): Promise<void> {
   await ready;
   if (code !== "en" && !i18n.hasResourceBundle(code, "translation")) {
     try {
-      i18n.addResourceBundle(code, "translation", (await loaders[code]()).default);
+      i18n.addResourceBundle(code, "translation", await loadCatalog(code));
     } catch {
       return; // Offline or blocked: stay on the current language.
     }

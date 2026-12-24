@@ -5,7 +5,7 @@ import { languageReady } from "./i18n";
 
 /** Draws the app before the browser's first paint, which waits for the start
  * script (vite.config.ts), so a reload goes straight from the old page to the new
- * one. A language other than English loads its texts first, and leaves one frame empty. */
+ * one. Only a language's first load in a build fetches its texts, and leaves one frame empty. */
 export async function mount(app: ReactNode): Promise<void> {
   await languageReady;
   flushSync(() => createRoot(document.getElementById("root")!).render(<StrictMode>{app}</StrictMode>));
