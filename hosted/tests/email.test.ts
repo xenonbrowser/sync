@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { beforeEach, expect, test, vi } from "vitest";
 import { internal } from "../convex/_generated/api";
 import * as accounts from "../convex/accounts";
+import { colors } from "../convex/message";
 import { digest } from "../convex/policy";
 import { backend, handlers, ok, post, rp, signup, stored, type Backend } from "./backend";
 
@@ -21,19 +24,12 @@ beforeEach(() => {
 // Fake Resend transport. It records the message before an optional failure,
 // which models delivery with an unknown outcome. No real mail is sent.
 function mailbox() {
-  const sent: Array<{ to: string; code: string }> = [];
+  const sent: Array<{ to: string; code: string; message: Record<string, unknown> }> = [];
   const box = { sent, failure: undefined as undefined | "throw" | "status" };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     expect(String(url)).toBe("https://api.resend.com/emails");
     const message = JSON.parse(String(init!.body));
-    expect(message).toEqual({
-      from: expect.any(String),
-      to: [expect.any(String)],
-      subject: expect.any(String),
-      text: expect.any(String),
-    });
-    expect(message.text).not.toMatch(/https?:/);
-    sent.push({ to: message.to[0], code: /\b(\d{6})\b/.exec(message.text)![1] });
+    sent.push({ to: message.to[0], code: /\b(\d{6})\b/.exec(message.text)![1], message });
     if (box.failure === "throw") throw Error("synthetic timeout for " + message.to[0]);
     return new Response(JSON.stringify({ error: message.to[0] }), { status: box.failure ? 500 : 200 });
   });
@@ -73,12 +69,45 @@ async function passkeyLogin(t: Backend, account: Awaited<ReturnType<typeof signu
 
 const rows = (t: Backend) => t.run(({ db }) => db.query("emails").collect());
 
+test("a code arrives as text and HTML with an attached logo and nothing to follow, load or track", async () => {
+  const t = backend();
+  const box = mailbox();
+  await ok(attach(t, box, await signup(t)));
+  const { code, message } = box.sent[0];
+  expect(message).toEqual({
+    from: "Xenon Account <account@example.test>",
+    to: [alice],
+    subject: "Your Xenon Account code",
+    text: expect.stringContaining(`code is ${code}.`),
+    html: expect.stringContaining(`>${code}</p>`),
+    attachments: [
+      {
+        filename: "logo.png",
+        content_type: "image/png",
+        content_id: "logo",
+        content: expect.stringMatching(/^iVBORw0KGgo/),
+      },
+    ],
+  });
+  expect(message.text).not.toMatch(/https?:/);
+  expect(message.html).not.toMatch(/\/\/|href|url\(|<script/i);
+  expect(String(message.html).match(/src="[^"]*"/g)).toEqual(['src="cid:logo"']);
+});
+
+test("the message's colors are the design package's", () => {
+  const css = readFileSync(createRequire(import.meta.url).resolve("@xenonbrowser/design/styles/tokens.css"), "utf8");
+  for (const [theme, tokens] of Object.entries({ "app-light": colors.light, "app-dark-auto": colors.dark })) {
+    const block = css.split(`theme-block:${theme}:start`)[1].split(`theme-block:${theme}:end`)[0];
+    for (const [name, value] of Object.entries(tokens)) expect(block).toContain(`--xn-color-${name}: ${value};`);
+  }
+});
+
 test("an address verified at signup signs in to the same account on another device", async () => {
   const t = backend();
   const box = mailbox();
   const owner = await signup(t);
   expect(await ok(attach(t, box, owner))).toEqual({});
-  expect(box.sent).toEqual([{ to: alice, code: expect.any(String) }]);
+  expect(box.sent).toMatchObject([{ to: alice }]);
   const other = await ok(emailLogin(t, box, "  Alice@Example.TEST "));
   expect(other).toEqual({
     accountId: owner.accountId,

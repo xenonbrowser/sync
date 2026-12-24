@@ -256,6 +256,9 @@ importers:
       '@types/node':
         specifier: ^26.0.0
         version: 26.6.12
+      '@xenonbrowser/design':
+        specifier: 'catalog:'
+        version: https://codeload.github.com/xenonbrowser/design/tar.gz/646717543b3ad50f181cdaaed39d8c983a8503bc
       convex-test:
         specifier: 0.0.76
         version: 0.0.76(convex@1.51.2(react@19.3.1))

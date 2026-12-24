@@ -34,7 +34,8 @@ from the single workspace `catalog:` pin in [`pnpm-workspace.yaml`](pnpm-workspa
   layers declared in order (`@layer theme, base, xenon.tokens, xenon.base, xenon.controls, components, utilities;`),
   and bind UI styling to semantic `--xn-*` tokens or their `@theme inline` Tailwind utilities (`bg-xn-*`, `text-xn-*`,
   `border-xn-*`). Never duplicate Xenon brand hex values, `Unbounded` `@font-face` rules, or `@xenonbrowser/design`
-  assets outside the package.
+  assets outside the package. The one exception is the code email, [`hosted/convex/message.ts`](hosted/convex/message.ts):
+  mail apps read no CSS variables, so it copies the tokens it uses and the logo, and its test compares the colors.
 - Reuse [`web/src/components/Layout.tsx`](web/src/components/Layout.tsx) (`variant="app"` and `variant="auth"`) so
   every signed-out and authenticated page inherits the atmospheric Xenon surface (`data-xn-surface="marketing"`,
   with `data-xn-burst="subpage"` reserved for the signed-out `auth` shell, dark indigo default with pale-ice

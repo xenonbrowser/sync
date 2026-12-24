@@ -3,6 +3,7 @@ import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import { internal } from "./_generated/api";
 import { internalMutation, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { findAccount, signedIn } from "./access";
+import { codeMessage } from "./message";
 import { count } from "./metrics";
 import { digest, random } from "./policy";
 import { lookup } from "./schema";
@@ -84,21 +85,13 @@ function code() {
   return String(n[0] % 1_000_000).padStart(6, "0");
 }
 
-// Plain text with no links, so the message carries no tracking pixel or rewritten URL.
 async function deliver(mail: NonNullable<ReturnType<typeof sender>>, to: string, secret: string, key: string) {
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
     headers: { Authorization: "Bearer " + mail.apiKey, "Content-Type": "application/json", "Idempotency-Key": key },
-    body: JSON.stringify({
-      from: mail.from,
-      to: [to],
-      subject: "Your Xenon Account code",
-      text:
-        `Your Xenon Account code is ${secret}. It expires in 10 minutes.\n\n` +
-        "If you did not ask for it, ignore this message. The code cannot read your synced data.",
-    }),
+    body: JSON.stringify({ from: mail.from, to: [to], ...codeMessage(secret) }),
   });
   await response.body?.cancel();
 }
