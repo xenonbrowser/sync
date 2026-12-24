@@ -249,7 +249,10 @@ export function EmailCodeForm({
               pattern="[0-9]{6}"
               autoComplete="one-time-code"
               value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(e) => {
+                const digits = e.target.value.replace(/\D/g, "");
+                if (code.length < 6 || digits.length <= 6) setCode(digits.slice(0, 6));
+              }}
             />
           </div>
         </>

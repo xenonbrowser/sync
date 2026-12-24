@@ -176,8 +176,11 @@ describe("Xenon Account portal", () => {
     await user.type(screen.getByLabelText("Email address"), "alex@example.test");
     await user.click(screen.getByRole("button", { name: "Send code" }));
     // Copied from the email together with the space around it.
-    await user.click(await screen.findByLabelText("Six-digit code"));
+    const field = await screen.findByLabelText("Six-digit code");
+    await user.click(field);
     await user.paste(" 123456 ");
+    // A full code refuses another digit instead of pushing its last one out.
+    await user.type(field, "9", { initialSelectionStart: 1, initialSelectionEnd: 1 });
     await user.click(screen.getByRole("button", { name: "Verify" }));
 
     await screen.findByRole("heading", { name: "Overview" });
