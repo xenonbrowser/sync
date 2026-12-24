@@ -1,6 +1,6 @@
 # Xenon Sync Privacy Policy
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 Xenon Sync runs in two ways, and this policy covers both:
 
@@ -201,6 +201,7 @@ edge, diagnostic or abuse-prevention records.
 | --- | --- | --- |
 | [Convex](https://www.convex.dev/legal/privacy) | Account service and encrypted files in Northern Virginia, US. Cloudflare handles incoming traffic. | [Daily backups](https://docs.convex.dev/database/backup-restore) expire after 7 days. Request and edge log retention remains _to be confirmed_. |
 | [Vercel](https://vercel.com/legal/privacy-notice) | Serves the portal's files over its global network. The portal sends account requests directly to Convex. | Request and IP log retention remains _to be confirmed_. |
+| [Cloudflare](https://www.cloudflare.com/privacypolicy/) | Serves the [status page](#the-status-page) over its global network. | Request and IP log retention remains _to be confirmed_. |
 | [Resend](https://resend.com/security/gdpr) | Processes recipients, messages and delivery logs in the US. TypeSafe checks a sample for spam and phishing without retaining it. | Messages and logs last 30 days. Resend reports 7-day backups. Hard bounces and complaints can leave an address on its [suppression list](https://resend.com/changelog/suppression-list-support) until removed. |
 | [PostHog](https://posthog.com/docs/privacy/data-storage) | Receives aggregate events in its US region. | The event retention setting is 12 months. Older events are removed during monthly cleanup. Existing event backups can persist for about two more weeks. |
 
@@ -209,12 +210,20 @@ mailbox or instantly erase a provider's logs. For questions about removal,
 [contact us](#contact). Providers publish their subprocessors separately.
 See [Convex](https://www.convex.dev/legal/subprocessors),
 [Vercel](https://vercel.com/legal/sub-processors),
+[Cloudflare](https://www.cloudflare.com/gdpr/subprocessors/),
 [Resend](https://resend.com/legal/subprocessors) and
 [PostHog](https://posthog.com/subprocessors).
 
+## The status page
+
+`status.xenonbrowser.com` runs on Cloudflare, apart from the account service.
+It holds the results of its own checks and the incidents we post, and nothing
+about you: no account data, no visitor records and no cookies. Your choice of
+theme stays in your browser.
+
 ## Analytics and tracking
 
-The extension, the dashboard, the account portal and a
+The extension, the dashboard, the account portal, the status page and a
 self-hosted server contain no analytics, telemetry, crash reporting or
 advertising code of any kind.
 
