@@ -195,7 +195,8 @@ export const storage = internalAction({
 // sender's reputation. It counts toward the account's sending quota.
 const recipient = "delivered@resend.dev";
 
-// Sends once an interval, and at the next run while email is down or codes are failing.
+// Sends once an interval, and at the next run while email is down or once codes start to fail. Codes that keep
+// failing bring no more checks forward: the messages would use up the quota the codes need.
 export const email = internalAction({
   args: {},
   returns: v.null(),
@@ -203,13 +204,14 @@ export const email = internalAction({
     const row = (await ctx.runQuery(internal.health.results, {})).find(({ component }) => component === "email");
     // The minute allows for a run that starts slightly early.
     const recent = row && Date.now() - row.measuredAt < intervals.email - minute;
-    if (recent && row.state !== "down" && (row.failures ?? 0) < 2) return null;
-    const key = random();
+    const failing = row?.state === "up" && (row.failures ?? 0) > 1;
+    if (recent && row.state !== "down" && !failing) return null;
     return check(ctx, "email", async (at) => {
       at("find its settings");
       const { mail } = emailTransport()!;
       at("send a message");
-      if ((await deliver(mail, recipient, "000000", key)) !== "sent") throw Error();
+      // A new key each time: Resend refuses a used key with a new message, and no two messages are the same (message.ts).
+      if ((await deliver(mail, recipient, "000000", random())) !== "sent") throw Error();
     });
   },
 });

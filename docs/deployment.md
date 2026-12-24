@@ -312,15 +312,16 @@ with the latest results and starts no check:
 { "sign-in": "up", "sync": "up", "storage": "up", "email": "up" }
 ```
 
-It needs no credential or `Origin`, and always answers `200` while the
-deployment runs.
+It needs no credential or `Origin`, and answers `200` whatever the states are.
+Any other answer means the deployment could not read its results, so treat all
+four parts as down.
 
 | Part | Runs every | Does |
 | --- | --- | --- |
 | `sign-in` | minute | Stores and uses up a passkey challenge, opens a session, and has the deployment accept its access token. The challenge and session are rolled back. |
 | `sync` | minute | Writes a synthetic change, reads it back in a later transaction and removes it. |
 | `storage` | 5 minutes | Stores a 1 KiB file, reads it back, compares it and deletes it. |
-| `email` | hour | Sends a code message to `delivered@resend.dev`, Resend's test address. Runs again within 5 minutes while email is down or account codes are failing. |
+| `email` | hour | Sends a code message to `delivered@resend.dev`, Resend's test address. Runs again within 5 minutes while email is down, and once when account codes start to fail. |
 
 - `up`: the last check passed.
 - `degraded`, only for `email`: the check passed, but Resend refused or did not
@@ -332,7 +333,10 @@ deployment runs.
 The deployment log names the step that failed and never the provider's text.
 The checks use no account, count in no [total](analytics.md) and spend no
 request or storage allowance. Each deployment's check messages do count toward
-the Resend account's quota: 24 a day, of 100 on Resend's free plan.
+the Resend account's quota, which they share with the account codes. That is 24
+a day while email works, of 100 on Resend's free plan. It is more when codes
+fail or email recovers, and most when Resend accepts messages but its answers
+are lost: then up to two count every 5 minutes.
 
 ### Automated deployments
 

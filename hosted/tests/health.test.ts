@@ -21,11 +21,20 @@ beforeEach(() => {
 // The two services the checks reach over the network: Convex's own API, which
 // verifies the bearer token of every call, and Resend.
 function network(t: Backend) {
-  const net = { mail: [] as string[], resend: 200 as number | "silent", convex: "ok" as "ok" | "wrong keys" };
+  const net = { mail: [] as string[], resend: 200 as number | "silent" | "lost", convex: "ok" as "ok" | "wrong keys" };
+  const keys = new Map<string | null, unknown>();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     if (String(url) === "https://api.resend.com/emails") {
       const to = JSON.parse(String(init!.body)).to[0];
       net.mail.push(to);
+      // Resend answers 409 to a key it has seen with another message.
+      const key = new Headers(init!.headers).get("Idempotency-Key");
+      if (keys.has(key) && keys.get(key) !== init!.body) return Response.json({}, { status: 409 });
+      keys.set(key, init!.body);
+      if (net.resend === "lost") {
+        net.resend = 200;
+        throw Error("synthetic lost answer");
+      }
       if (net.resend === "silent") throw Error("synthetic provider text about " + to);
       return Response.json({ message: "synthetic provider text about " + to }, { status: net.resend });
     }
@@ -141,6 +150,28 @@ test("a check message goes out once an hour, and at every run while email is dow
   expect(await runs(2)).toHaveLength(4);
   net.resend = 200;
   expect(await runs(12)).toHaveLength(1);
+});
+
+test("codes that keep failing bring one check forward, not one at every run", async () => {
+  const t = backend();
+  const net = network(t);
+  await run(t, ["email"]);
+  for (let i = 0; i < 12; i++, vi.advanceTimersByTime(5 * minute)) {
+    for (let code = 0; code < 2; code++) await t.mutation(internal.health.codeFailed, {});
+    await run(t, ["email"]);
+  }
+  expect(net.mail).toHaveLength(2);
+  expect((await health(t)).email).toBe("degraded");
+});
+
+test("a check message whose answer is lost once leaves email up", async () => {
+  const t = backend();
+  const net = network(t);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  net.resend = "lost";
+  await run(t, ["email"]);
+  expect(net.mail).toHaveLength(2);
+  expect((await health(t)).email).toBe("up");
 });
 
 test.each([

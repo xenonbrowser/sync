@@ -103,7 +103,8 @@ export async function deliver(
   // The reply is the same either way, so the log is the only sign of a message that was not accepted.
   if (!response) console.error("Resend did not answer for an account code");
   else if (!response.ok) console.error("Resend refused an account code with status " + response.status);
-  await response?.body?.cancel();
+  // Resend's answer is in the status. A body that breaks off must not turn into a denial, which only a known address gets.
+  await response?.body?.cancel().catch(() => {});
   if (response?.ok) return "sent";
   return response?.status === 400 || response?.status === 422 ? "invalid" : "failed";
 }
