@@ -77,7 +77,7 @@ test("a code arrives as text, HTML and a machine-readable header, with nothing t
   expect(message).toEqual({
     from: "Xenon Account <account@example.test>",
     to: [alice],
-    subject: "Your Xenon Account code",
+    subject: `${code} is your Xenon Account code`,
     headers: { "One-Time-Code": `code=${code}; origin=${rp}` },
     text: expect.stringContaining(`code is ${code}.`),
     html: expect.stringContaining(`>${code}</p>`),

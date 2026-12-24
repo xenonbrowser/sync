@@ -17,7 +17,8 @@ const font = "font-family:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Ar
 export function codeMessage(code: string, site: string) {
   const { light, dark } = colors;
   return {
-    subject: "Your Xenon Account code",
+    // Gmail groups messages with one subject and folds away the lines it has already shown.
+    subject: `${code} is your Xenon Account code`,
     headers: { "One-Time-Code": `code=${code}; origin=${site}` },
     text: `${intro} ${code}. ${expiry}
 
