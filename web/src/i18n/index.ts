@@ -45,15 +45,15 @@ const loaders: Record<Exclude<LanguageCode, "en">, () => Promise<{ default: obje
   ar: () => import("./locales/ar.json"),
 };
 
-/** The last catalog fetched, so the next page load has its texts before the
- * first paint. The entry's hashed file name names the build it belongs to. */
+/** The catalog in use, so the next page load has its texts before the first
+ * paint. The entry's hashed file name names the build it belongs to. */
 const CATALOG_KEY = "xenonsync.catalog";
 
 async function loadCatalog(code: Exclude<LanguageCode, "en">): Promise<object> {
   const build = `${code} ${import.meta.url}`;
   try {
     const kept = JSON.parse(localStorage.getItem(CATALOG_KEY) ?? "null");
-    if (import.meta.env.PROD && kept?.build === build) return kept.texts;
+    if (import.meta.env.PROD && kept?.build === build && kept.texts) return kept.texts;
   } catch {
     // Blocked or damaged storage: fetch it.
   }
@@ -71,7 +71,7 @@ let latestRequest = 0;
 async function activate(code: LanguageCode): Promise<void> {
   const mine = ++latestRequest;
   await ready;
-  if (code !== "en" && !i18n.hasResourceBundle(code, "translation")) {
+  if (code !== "en") {
     try {
       i18n.addResourceBundle(code, "translation", await loadCatalog(code));
     } catch {
