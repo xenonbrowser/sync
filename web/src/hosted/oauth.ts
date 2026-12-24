@@ -1,7 +1,6 @@
 // Browser helpers for @convex-dev/auth OAuth redirects and popups.
-// Only the ephemeral PKCE state of an in-flight top-level sign-in ever enters
-// sessionStorage, and it is removed as soon as the callback returns; session
-// tokens and account IDs never leave memory.
+// This module stores only the ephemeral PKCE state of an in-flight top-level
+// sign-in, in sessionStorage, and removes it as soon as the callback returns.
 import { routerBasename } from "@/design";
 import { LocalizedError } from "@/i18n/localized-error";
 import { OAUTH_PROVIDERS, type OAuthProvider } from "./api";

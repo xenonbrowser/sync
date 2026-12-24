@@ -10,6 +10,7 @@ import { hostedChoices, type HostedChoices } from "../hosted/collections";
 import { exportAccount } from "../hosted/export";
 import { PORTAL_ORIGIN, setHostedOptIn } from "../hosted/service";
 import {
+  callAsDevice,
   collectPairing,
   discardPairing,
   endSession,
@@ -36,7 +37,7 @@ import {
 } from "../hosted/vault";
 import { getDevice, type DeviceRecord } from "../storage/db";
 import { t } from "../i18n";
-import { button, iconButton, setStatus, STATUS_LINE_HTML, statusLine } from "./controls";
+import { button, ICONS, iconButton, setStatus, STATUS_LINE_HTML, statusLine } from "./controls";
 import { qrSvg } from "./qr";
 import {
   aboutHtml,
@@ -196,7 +197,7 @@ function renderJoin(action: JoinAction, session: Session, ctx: HostedContext, na
       ${action === "recover" ? kitFieldHtml() : ""}
       ${fieldHtml(
         th("setup_deviceName"),
-        `<input type="text" id="deviceName" data-xn-input maxlength="${MAX_DEVICE_NAME}" value="${escapeAttr(name)}" required />`,
+        `<input type="text" id="deviceName" autocomplete="off" data-xn-input maxlength="${MAX_DEVICE_NAME}" value="${escapeAttr(name)}" required />`,
       )}
       <button type="submit" data-xn-button="primary">${th(`hosted_${action}Submit`)}</button>
       ${action === "setup" ? "" : `<button type="button" id="join-other" data-xn-button="ghost">${th(action === "pair" ? "hosted_useKit" : "hosted_useDevice")}</button>`}
@@ -389,6 +390,42 @@ function renderKitCheck(ctx: HostedContext): void {
       await ctx.rerender();
     });
   });
+}
+
+interface AccountProfile {
+  name: string | null;
+  /** A JPEG. Convex sends bytes as base64 text. */
+  image: string | null;
+}
+const PROFILE_MS = 60_000;
+let profile: { deviceId: string; at: number; data: Promise<AccountProfile | undefined> } | undefined;
+
+/** The name and picture chosen for the account in the portal. They only help
+ * to recognize it, so a failure stays quiet. */
+export async function accountProfile({ deviceId }: DeviceRecord): Promise<AccountProfile | undefined> {
+  if (profile?.deviceId !== deviceId || Date.now() - profile.at > PROFILE_MS) {
+    const data = callAsDevice<AccountProfile>("query", "profile:forDevice").catch(() => undefined);
+    profile = { deviceId, at: Date.now(), data };
+  }
+  return profile.data;
+}
+
+export async function accountPicture(device: DeviceRecord): Promise<HTMLElement> {
+  const { name, image } = (await accountProfile(device)) ?? {};
+  const label = name ?? t("hosted_title");
+  if (!image) {
+    const node = document.createElement("span");
+    node.className = "account-picture";
+    node.role = "img";
+    node.ariaLabel = label;
+    node.innerHTML = ICONS.account;
+    return node;
+  }
+  const node = document.createElement("img");
+  node.className = "account-picture";
+  node.src = `data:image/jpeg;base64,${image}`;
+  node.alt = label;
+  return node;
 }
 
 // --- Connected -------------------------------------------------------------------

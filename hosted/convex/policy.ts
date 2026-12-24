@@ -34,6 +34,7 @@ export const routes = [
   "finish",
   "inventory",
   "logout",
+  "renew",
   "email/begin",
   "email/finish",
   "email/remove",
@@ -48,10 +49,15 @@ export const routes = [
 ];
 
 export const challengeMs = 120_000;
-export const sessionMs = 900_000;
-export const accessTokenTtlSeconds = 900;
-export const sessionMaxLifetimeSeconds = 901;
+// A strong session lasts an hour and can be renewed for up to renewableMs after its sign-in. A weak one ends sooner.
+export const sessionMs = (method: Infer<typeof authMethod>) => (isStrong(method) ? 3_600_000 : 900_000);
+export const renewableMs = 43_200_000;
+// Convex signs no token for longer than an hour. sessionProofs ends a weak session before its token does.
+export const accessTokenTtlSeconds = 3600;
+export const sessionMaxLifetimeSeconds = 3601;
 export const sessionLimit = 8;
+// Of those, how many may go back to one sign-in: one in use, the one it replaced and one whose reply got lost.
+export const renewedLimit = 3;
 // Sensitive changes need a strong session (passkey or OAuth) proved within the last five minutes.
 export const freshMs = 300_000;
 // Passkeys per account. Deletion removes them in one transaction.

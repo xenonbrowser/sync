@@ -9,6 +9,7 @@ import { useLogicalSide } from "@/lib/direction";
 import type { NavItemDef } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { toggleTheme, useTheme } from "@/theme";
+import { ContextMenuProvider } from "./ContextMenu";
 import LanguageSelect from "./LanguageSelect";
 import { useShell } from "./shell";
 import { Avatar, AvatarFallback } from "./ui/avatar";
@@ -102,19 +103,21 @@ function ThemeToggleButton({ align = "end" }: { align?: "start" | "center" | "en
   );
 }
 
-/** Shadcn NavUser account switcher in SidebarFooter: avatar icon + dropdown menu (never exposes email in sidebar). */
+/** Shadcn NavUser account menu: the account's picture and its settings (never exposes email). It sits in the sidebar's
+ * footer, or in the header where the sidebar is hidden, so the picture and name always show which account is signed in. */
 function NavUser() {
-  const { security, useSignOut, AccountMenuItems } = useShell();
+  const { settings, useSignOut, AccountMenuItems, Picture, Name } = useShell();
   const signOut = useSignOut();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const theme = useTheme();
-  const SecurityIcon = security.icon;
-  const { open, isMobile, setOpenMobile } = useSidebar();
+  const SettingsIcon = settings.icon;
+  const { open, isMobile } = useSidebar();
   const endSide = useLogicalSide("end");
-  const collapsed = !open && !isMobile;
+  const collapsed = !open || isMobile;
   const currentLang = isSupportedLanguage(i18n.resolvedLanguage) ? i18n.resolvedLanguage : "en";
   const currentLangName = LANGUAGES.find((l) => l.code === currentLang)?.name ?? currentLang;
+  const name = Name ? <Name /> : t("layout.account");
   const themeLabel = theme === "dark" ? t("layout.switchToLight") : t("layout.switchToDark");
 
   return (
@@ -127,41 +130,41 @@ function NavUser() {
                 <SidebarMenuButton
                   type="button"
                   size="lg"
-                  aria-label={t("layout.account")}
-                  className="data-[state=open]:bg-xn-accent-subtle data-[state=open]:text-xn-text"
+                  className={cn(
+                    "data-[state=open]:bg-xn-accent-subtle data-[state=open]:text-xn-text",
+                    isMobile && "size-11 justify-center p-0",
+                  )}
                 >
                   <Avatar>
+                    {Picture && <Picture />}
                     <AvatarFallback>
                       <UserRound aria-hidden="true" className="h-4 w-4" />
                     </AvatarFallback>
                   </Avatar>
+                  <span
+                    className={
+                      collapsed ? "sr-only" : "min-w-0 flex-1 truncate text-start text-sm font-medium text-xn-text"
+                    }
+                  >
+                    {name}
+                  </span>
                   {!collapsed && (
-                    <>
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-xn-text">
-                        {t("layout.account")}
-                      </span>
-                      <ChevronsUpDown aria-hidden="true" className="ms-auto h-4 w-4 shrink-0 text-xn-text-muted" />
-                    </>
+                    <ChevronsUpDown aria-hidden="true" className="ms-auto h-4 w-4 shrink-0 text-xn-text-muted" />
                   )}
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
             </TooltipTrigger>
             {collapsed && (
-              <TooltipContent side={endSide} sideOffset={8}>
-                {t("layout.account")}
+              <TooltipContent side={isMobile ? "bottom" : endSide} sideOffset={8}>
+                {name}
               </TooltipContent>
             )}
           </Tooltip>
-          <DropdownMenuContent side={isMobile ? "top" : endSide} align="end" sideOffset={8} className="min-w-56">
+          <DropdownMenuContent side={isMobile ? "bottom" : endSide} align="end" sideOffset={8} className="min-w-56">
             <DropdownMenuGroup>
-              <DropdownMenuItem
-                onSelect={() => {
-                  if (isMobile) setOpenMobile(false);
-                  void navigate({ to: security.to as never });
-                }}
-              >
-                <SecurityIcon aria-hidden="true" className="text-xn-accent" />
-                <span>{t(security.key)}</span>
+              <DropdownMenuItem onSelect={() => void navigate({ to: settings.to as never })}>
+                <SettingsIcon aria-hidden="true" className="text-xn-accent" />
+                <span>{t(settings.key)}</span>
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => toggleTheme()}>
                 {theme === "dark" ? (
@@ -206,7 +209,7 @@ function NavUser() {
   );
 }
 
-function NavGroupList({ label, items }: { label: string; items: NavItemDef<string>[] }) {
+function NavGroupList({ label, items }: { label?: string; items: NavItemDef<string>[] }) {
   const { t } = useTranslation();
   const { open, isMobile, setOpenMobile } = useSidebar();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -214,7 +217,7 @@ function NavGroupList({ label, items }: { label: string; items: NavItemDef<strin
 
   return (
     <SidebarGroup>
-      <SidebarGroupLabel>{label}</SidebarGroupLabel>
+      {label && <SidebarGroupLabel>{label}</SidebarGroupLabel>}
       <SidebarGroupContent>
         <SidebarMenu>
           {items.map((item) => {
@@ -262,17 +265,17 @@ export function LegalFooter({ container = false }: { container?: boolean }) {
       data-design-package={DESIGN_PACKAGE.name}
       data-design-notice={DESIGN_PACKAGE.designNoticeUrl}
       data-font-license={DESIGN_PACKAGE.unboundedLicenseUrl}
-      className="mt-auto border-t border-xn-border-subtle px-4 py-5 md:px-8"
+      className={cn("m-0 shrink-0 border-t border-xn-border-subtle py-1.5", !container && "px-4 md:px-6")}
     >
       <div
         data-xn-container={container ? "" : undefined}
-        className="flex flex-col gap-2 text-xs text-xn-text-muted sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between"
+        className="items-baseline justify-between gap-x-4 text-[0.6875rem] text-xn-text-muted sm:flex sm:flex-wrap sm:text-xs"
       >
-        <div className="flex flex-col gap-1">
-          <p className="m-0 text-xn-text-secondary">{t("layout.copyright")}</p>
-          <p className="m-0">{t("layout.gplStatement")}</p>
-        </div>
-        <nav aria-label={t("layout.legalNavigation")} className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {/* One run of text where the links don't fit beside it. */}
+        <p className="m-0 inline">
+          {t("layout.copyright")} {t("layout.gplStatement")}
+        </p>{" "}
+        <nav aria-label={t("layout.legalNavigation")} className="inline space-x-3 rtl:space-x-reverse">
           <a data-xn-link="muted" href={appAssetUrl("LICENSE")}>
             {t("layout.licenseLink")}
           </a>
@@ -315,13 +318,20 @@ function AppShell({ children }: { children?: ReactNode }) {
         <SidebarContent>
           <nav aria-label={t("layout.navigation")} className="flex flex-col gap-4">
             {groups.map((group) => (
-              <NavGroupList key={group.label} label={t(group.label)} items={group.items} />
+              <NavGroupList
+                key={group.label}
+                // One group needs no name.
+                label={groups.length > 1 ? t(group.label) : undefined}
+                items={group.items}
+              />
             ))}
           </nav>
         </SidebarContent>
-        <SidebarFooter>
-          <NavUser />
-        </SidebarFooter>
+        {!isMobile && (
+          <SidebarFooter>
+            <NavUser />
+          </SidebarFooter>
+        )}
         <SidebarRail label={t("layout.toggleSidebar")} />
       </Sidebar>
 
@@ -352,23 +362,35 @@ function AppShell({ children }: { children?: ReactNode }) {
           </div>
           <div className="flex items-center gap-1">
             {HeaderActions && <HeaderActions />}
-            <ThemeToggleButton align="end" />
+            {isMobile && <NavUser />}
           </div>
         </header>
 
         <div className="xn-content-pane flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]">
-          <main id="main-content" className="flex-1 px-4 py-5 md:px-8 md:py-7">
+          {/* A page marked data-fill gets the pane's height and scrolls its own parts. */}
+          <main
+            id="main-content"
+            className="flex flex-1 flex-col px-4 py-5 has-data-fill:min-h-0 has-data-fill:p-0 md:px-8 md:py-7 md:has-data-fill:p-0"
+          >
             {Notice && <Notice />}
-            <div>{children ?? <Outlet />}</div>
+            <div className="min-h-0 flex-1">{children ?? <Outlet />}</div>
           </main>
-          <LegalFooter />
         </div>
+        <LegalFooter />
       </SidebarInset>
     </>
   );
 }
 
-export default function Layout({ variant = "app", title, children }: LayoutProps) {
+export default function Layout(props: LayoutProps) {
+  return (
+    <ContextMenuProvider>
+      <Shell {...props} />
+    </ContextMenuProvider>
+  );
+}
+
+function Shell({ variant = "app", title, children }: LayoutProps) {
   const { t } = useTranslation();
   const { signIn } = useShell();
 
@@ -385,17 +407,19 @@ export default function Layout({ variant = "app", title, children }: LayoutProps
         >
           <BrandMark to={signIn} />
           <div data-xn-actions="" className="ms-auto">
-            <LanguageSelect placement="bottom" className="w-auto sm:w-40" />
+            <LanguageSelect placement="bottom" className="w-auto max-sm:[&>span>span:last-child]:sr-only" />
             <ThemeToggleButton align="end" />
           </div>
         </header>
-        <main id="main-content" data-xn-container="" className="flex flex-1 flex-col justify-center py-6 md:py-10">
+        <main id="main-content" data-xn-container="" className="flex-1 pt-[clamp(0.5rem,9dvh,7rem)] pb-10">
           <div className="xn-auth-stage mx-auto w-full max-w-md">
-            {title && <h1 className="xn-page-title mb-6 text-2xl sm:text-3xl">{title}</h1>}
+            {title && <h1 className="xn-page-title mb-6 text-center text-2xl sm:text-3xl">{title}</h1>}
             {children ?? <Outlet />}
           </div>
         </main>
-        <LegalFooter container />
+        <div className="sticky bottom-0 z-10 bg-xn-surface-glass backdrop-blur-md">
+          <LegalFooter container />
+        </div>
       </div>
     );
   }

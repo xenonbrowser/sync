@@ -1,9 +1,9 @@
 // Build-time configuration of the hosted account portal. Imported by
 // vite.config.ts as well as the app, so it has no other imports.
 
-/** The managed service's HTTP actions origin, or null when the value is not a
- * bare HTTPS origin. Plain HTTP is accepted for loopback development only. */
-export function accountsOrigin(raw: string | undefined): string | null {
+/** One of the managed service's two origins, HTTP actions or functions and
+ * subscriptions, or null when the value is not a bare HTTPS origin. Plain HTTP is accepted for loopback development only. */
+export function serviceOrigin(raw: string | undefined): string | null {
   if (!raw) return null;
   let url: URL;
   try {
@@ -21,6 +21,6 @@ export function accountsOrigin(raw: string | undefined): string | null {
 /** The narrowing policy the hosted build puts in index.html. The site's
  * response header carries the rest of the policy; a browser enforces both, so
  * scripts can reach only this origin and the accounts service. */
-export function hostedConnectPolicy(origin: string): string {
-  return `connect-src 'self' ${origin}`;
+export function hostedConnectPolicy(accounts: string, deployment: string): string {
+  return `connect-src 'self' ${accounts} ${deployment.replace(/^http/, "ws")}`;
 }

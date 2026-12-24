@@ -98,6 +98,12 @@ export async function signedIn(
   return account;
 }
 
+// The account of a portal session calling a public function with its own token.
+export async function caller(ctx: Pick<QueryCtx, "db" | "runQuery" | "auth">, accountId: string) {
+  const identity = await ctx.auth.getUserIdentity();
+  return identity && signedIn(ctx, identity.subject, undefined, accountId);
+}
+
 export function activeGrant(device: Doc<"devices"> | null, generation: number): device is Doc<"devices"> {
   return !!device && device.generation === generation && device.expiresAt > Date.now();
 }

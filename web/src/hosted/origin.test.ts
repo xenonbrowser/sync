@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { accountsOrigin } from "./origin";
+import { serviceOrigin } from "./origin";
 
-describe("accountsOrigin", () => {
+describe("serviceOrigin", () => {
   it.each([
     ["https://accounts.example.test", "https://accounts.example.test"],
     ["https://accounts.example.test/", "https://accounts.example.test"],
@@ -9,7 +9,7 @@ describe("accountsOrigin", () => {
     ["http://localhost:3211", "http://localhost:3211"],
     ["http://127.0.0.1:3211", "http://127.0.0.1:3211"],
   ])("accepts the bare origin %j", (raw, origin) => {
-    expect(accountsOrigin(raw)).toBe(origin);
+    expect(serviceOrigin(raw)).toBe(origin);
   });
 
   it.each([
@@ -23,6 +23,6 @@ describe("accountsOrigin", () => {
     "https://user:pass@accounts.example.test",
     "javascript:alert(1)",
   ])("refuses %j", (raw) => {
-    expect(accountsOrigin(raw)).toBeNull();
+    expect(serviceOrigin(raw)).toBeNull();
   });
 });

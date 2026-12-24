@@ -21,7 +21,7 @@ export function DropdownMenuContent({
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         className={cn(
-          "z-50 min-w-52 origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-xn-lg border border-xn-border bg-xn-surface-overlay/95 p-1.5 text-xn-text shadow-[var(--xn-shadow-inset-highlight),var(--xn-shadow-lg)] backdrop-blur-xl",
+          "z-50 min-w-52 origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-xn-lg border border-xn-border bg-popover/95 p-1.5 text-xn-text shadow-[var(--xn-shadow-inset-highlight),var(--xn-shadow-lg)] backdrop-blur-xl",
           "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none",
           className,
         )}
@@ -139,7 +139,7 @@ export function DropdownMenuSubContent({
         data-slot="dropdown-menu-sub-content"
         sideOffset={sideOffset}
         className={cn(
-          "z-50 max-h-72 min-w-44 origin-(--radix-dropdown-menu-content-transform-origin) overflow-y-auto rounded-xn-lg border border-xn-border bg-xn-surface-overlay/95 p-1.5 text-xn-text shadow-[var(--xn-shadow-inset-highlight),var(--xn-shadow-lg)] backdrop-blur-xl",
+          "z-50 max-h-72 min-w-44 origin-(--radix-dropdown-menu-content-transform-origin) overflow-y-auto rounded-xn-lg border border-xn-border bg-popover/95 p-1.5 text-xn-text shadow-[var(--xn-shadow-inset-highlight),var(--xn-shadow-lg)] backdrop-blur-xl",
           "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none",
           className,
         )}

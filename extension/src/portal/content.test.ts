@@ -15,14 +15,16 @@ async function loadContentScript(isActive: boolean) {
   );
   vi.stubGlobal("window", page);
   vi.stubGlobal("navigator", { userActivation: { isActive } });
-  vi.stubGlobal("chrome", { runtime: { sendMessage } });
+  let push: (message: unknown) => void = () => {};
+  const onMessage = { addListener: (listener: typeof push) => (push = listener) };
+  vi.stubGlobal("chrome", { runtime: { sendMessage, onMessage } });
   vi.resetModules();
   // content.ts is a classic script with no exports, so TypeScript cannot type its import.
   const contentScript = "./content";
   await import(contentScript);
   const post = (data: Record<string, unknown>) =>
     listeners.get("message")?.({ source: page, origin: ORIGIN, data: { channel: CHANNEL, v: 1, ...data } });
-  return { page, sendMessage, post };
+  return { page, sendMessage, post, push: (payload: object) => push({ type: "PORTAL_BRIDGE", payload }) };
 }
 
 describe("portal content script", () => {
@@ -36,10 +38,12 @@ describe("portal content script", () => {
 
     post({ nonce: "n-1", type: "vault.unlock" });
     post({ nonce: "n-3", type: "open", action: "setup" });
+    post({ nonce: "n-6", type: "vault.icons", ids: ["bm-1"] });
 
     expect(sendMessage.mock.calls.map(([message]) => message)).toEqual([
       { type: "PORTAL_BRIDGE", payload: { type: "vault.unlock", unprompted: true } },
       { type: "PORTAL_BRIDGE", payload: { type: "open", unprompted: true, action: "setup", nonce: "n-3" } },
+      { type: "PORTAL_BRIDGE", payload: { type: "vault.icons", unprompted: true, ids: ["bm-1"] } },
     ]);
     // Only the background knows whether the user wants this page to know.
     expect(page.postMessage).not.toHaveBeenCalled();
@@ -54,6 +58,24 @@ describe("portal content script", () => {
     expect(sendMessage.mock.calls[0][0]).toEqual({ type: "PORTAL_BRIDGE", payload: { type: "vault.unlock" } });
     expect(page.postMessage).toHaveBeenCalledWith(
       { channel: CHANNEL, v: 1, nonce: "n-2", type: "vault.unlocked", sessionId: "s-1" },
+      ORIGIN,
+    );
+  });
+
+  it("hands the page what the extension sends by itself, only for the session this page opened", async () => {
+    const { page, post, push } = await loadContentScript(true);
+    const changed = { type: "vault.changed", sessionId: "s-1", snapshot: {} };
+
+    push(changed);
+    expect(page.postMessage).not.toHaveBeenCalled();
+    post({ nonce: "n-1", type: "vault.unlock" });
+    page.postMessage.mockClear();
+    push({ ...changed, sessionId: "s-2" });
+    push(changed);
+
+    expect(page.postMessage).toHaveBeenCalledTimes(1);
+    expect(page.postMessage).toHaveBeenCalledWith(
+      { channel: CHANNEL, v: 1, nonce: expect.any(String), ...changed },
       ORIGIN,
     );
   });
@@ -74,7 +96,7 @@ describe("portal content script", () => {
 
     expect(sendMessage.mock.calls[0][0]).toEqual({
       type: "PORTAL_BRIDGE",
-      payload: { type: "authorized", action: "setup", nonce: "n-5" },
+      payload: { type: "authorized", unprompted: true, action: "setup", nonce: "n-5" },
     });
   });
 });

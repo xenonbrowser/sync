@@ -157,6 +157,7 @@ export async function showTextDialog(
 ): Promise<string | undefined> {
   const field = document.createElement("input");
   field.dataset.xnInput = "";
+  field.autocomplete = "off";
   field.required = true;
   field.maxLength = maxLength;
   field.pattern = ".*\\S.*";

@@ -167,7 +167,7 @@ linked cloud project or production data for validation.
 
 Unit tests sit beside the code as `*.test.ts` (and `*.test.tsx` UI tests in `web/`) and run with `pnpm test` (Vitest). Each client also runs `pnpm run
 typecheck` and `pnpm run build`, and `pnpm lint` and `pnpm fmt:check` at the repository root check both; see [Extension](../CONTRIBUTING.md#extension) and
-[Web dashboard](../CONTRIBUTING.md#web-dashboard). In `web/`, `pnpm run design:static` exports the pinned `@xenonbrowser/design` static bundle and `pnpm run design:check` runs the offline Playwright browser audit across production CSP headers, light/dark themes, RTL Arabic, 200% text, reduced motion, print isolation, `/sync/` subpath builds, and the phone/iPhone Duo viewport matrix. It also builds the hosted account portal and serves it under `web/vercel.json` against a synthetic account service and the synthetic installed client in `web/design-check/handoff-receiver.ts`, which the portal's UI tests (`web/src/hosted/App.test.tsx`) use too. In `extension/`, `pnpm run design:check` checks both built packages the same way with the synthetic `chrome` API and account service in `extension/scripts/design-fixtures.mjs`. The translation tests in both clients fail when a language's keys,
+[Web dashboard](../CONTRIBUTING.md#web-dashboard). In `web/`, `pnpm run design:static` exports the pinned `@xenonbrowser/design` static bundle and `pnpm run design:check` runs the offline Playwright browser audit across production CSP headers, light/dark themes, RTL Arabic, 200% text, reduced motion, print isolation, `/sync/` subpath builds, and the phone/iPhone Duo viewport matrix. It also builds the hosted account portal and serves it under `web/vercel.json` against a synthetic account service, its live connection in `web/design-check/live-service.mjs` and the synthetic installed client in `web/design-check/handoff-receiver.ts`, which the portal's UI tests (`web/src/hosted/App.test.tsx`) use too. In `extension/`, `pnpm run design:check` checks both built packages the same way with the synthetic `chrome` API and account service in `extension/scripts/design-fixtures.mjs`. The translation tests in both clients fail when a language's keys,
 placeholders or plural forms differ from English ([Translations](../CONTRIBUTING.md#translations)).
 
 The extension's Xenon Account tests in `extension/src/hosted/account-*.test.ts` run whole extension workers, each with a
@@ -180,8 +180,8 @@ can read everything that was sent.
 [PRIVACY.md](../PRIVACY.md)'s inventory of the managed service and its tables differ.
 
 `pnpm run test:e2e` in `extension/` drives the built extension in two throwaway browser profiles against a local Compose
-stack of its own. `pnpm run test:e2e:hosted` does the same for Xenon Accounts, with the built account portal and a local
-Convex backend. CI runs neither; the steps are in [Extension](../CONTRIBUTING.md#extension).
+stack of its own; CI doesn't run it. `pnpm run test:e2e:hosted` does the same for Xenon Accounts, with the built account
+portal and a local Convex backend it starts and removes itself. CI runs it as the `e2e` suite. The steps are in [Extension](../CONTRIBUTING.md#extension).
 
 ## Single-container image
 

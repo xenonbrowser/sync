@@ -5,7 +5,7 @@
 // here logs a request or reply.
 import { z } from "zod";
 import { LocalizedError } from "@/i18n/localized-error";
-import { accountsOrigin } from "./origin";
+import { serviceOrigin } from "./origin";
 
 const BASE = "/api/xenon/v1/accounts/";
 
@@ -18,8 +18,8 @@ export const isStrongMethod = (method: AuthMethod): boolean => method !== "email
 export type AccountPath =
   | "begin"
   | "finish"
-  | "inventory"
   | "logout"
+  | "renew"
   | "email/begin"
   | "email/finish"
   | "email/remove"
@@ -75,7 +75,7 @@ export interface AccountClient {
   methods(): Promise<SignInMethods>;
 }
 
-export function createAccountClient(origin: string | null = accountsOrigin(import.meta.env.VITE_XENON_ACCOUNTS_URL)) {
+export function createAccountClient(origin: string | null = serviceOrigin(import.meta.env.VITE_XENON_ACCOUNTS_URL)) {
   async function send(path: string, init: RequestInit): Promise<unknown> {
     if (!origin) throw new AccountError("unavailable", 0);
     let response: Response;
@@ -112,20 +112,32 @@ export const sessionSchema = z.object({
   accountId: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   token: z.string().min(1),
   expiresAt: z.number(),
+  /** From when the service renews this session; absent when it will not. */
+  renewAt: z.number().optional(),
   method: z.enum(["passkey", "apple", "google", "github", "email"]).optional(),
   scope: z.literal("manage"),
 });
 
-/** The service's account inventory: what the portal shows and exports. */
+/** The service's account inventory: what the portal shows and exports. It arrives over the live connection (live.ts). */
 export const inventorySchema = z.object({
   accountId: z.string(),
   devices: z.number(),
   enrolled: z.array(z.string()),
+  /** What each enrolled device is doing, in the same order. */
+  activity: z.array(
+    z.object({
+      online: z.boolean(),
+      sync: z.enum(["off", "behind", "current"]),
+      sentAt: z.number().nullable(),
+      seenAt: z.number().nullable(),
+    }),
+  ),
   vault: z.enum(["empty", "ready", "rotate", "erasing"]),
   kit: z.enum(["none", "unconfirmed", "confirmed"]),
   deviceLimit: z.number(),
   remainingBytes: z.number(),
   restorePoints: z.number(),
+  lastPoint: z.object({ createdAt: z.number(), bookmarkCount: z.number() }).nullable(),
   remainingPointBytes: z.number(),
   email: z.boolean(),
   passkeys: z.array(z.object({ id: z.string(), createdAt: z.number() })),

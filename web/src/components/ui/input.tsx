@@ -3,14 +3,29 @@ import { useTranslation } from "react-i18next";
 import { Eye, EyeOff, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
+/**
+ * For a field that is no login. Password managers fill one that merely looks
+ * like it, such as "Name", and heed their own attributes over `autocomplete="off"`.
+ */
+export const NOT_A_LOGIN = {
+  autoComplete: "off",
+  "data-1p-ignore": "true",
+  "data-bwignore": "true",
+  "data-lpignore": "true",
+  "data-protonpass-ignore": "true",
+  "data-form-type": "other",
+} as const;
+
 export interface InputProps extends React.ComponentProps<"input"> {
   variant?: "default" | "code";
 }
 
-function Input({ className, variant = "default", type = "text", ...props }: InputProps) {
+/** Password managers leave it alone unless `autoComplete` names what it is for. */
+function Input({ className, variant = "default", type = "text", autoComplete = "off", ...props }: InputProps) {
   return (
     <input
       type={type}
+      {...(autoComplete === "off" ? NOT_A_LOGIN : { autoComplete })}
       className={cn(
         "flex w-full min-w-0 rounded-xn-md border border-xn-border bg-xn-surface-glass px-3.5 py-2 text-sm text-xn-text backdrop-blur-md",
         "min-h-11 shadow-[var(--xn-shadow-inset-highlight),var(--xn-shadow-xs)]",
@@ -40,8 +55,13 @@ function SearchInput({ className, value, onClear, clearLabel, ...props }: Search
   const hasValue = typeof value === "string" ? value.length > 0 : Boolean(value);
   return (
     <div className={cn("relative flex min-w-0 items-center", className)}>
-      <Search aria-hidden="true" className="pointer-events-none absolute start-3.5 h-4 w-4 text-xn-text-muted" />
-      <Input type="search" value={value} className={cn("ps-10", hasValue && onClear && "pe-10")} {...props} />
+      <Search aria-hidden="true" className="pointer-events-none absolute start-3.5 z-10 h-4 w-4 text-xn-text-muted" />
+      <Input
+        type="search"
+        value={value}
+        className={cn("ps-10 [&::-webkit-search-cancel-button]:hidden", hasValue && onClear && "pe-10")}
+        {...props}
+      />
       {hasValue && onClear && (
         <button
           type="button"
@@ -56,8 +76,17 @@ function SearchInput({ className, value, onClear, clearLabel, ...props }: Search
   );
 }
 
+export interface PasswordInputProps extends Omit<InputProps, "type" | "autoComplete"> {
+  autoComplete: "current-password" | "new-password";
+}
+
+/** Tells a password manager which login a form with only a password belongs to. */
+function LoginOfForm({ email }: { email: string | undefined }) {
+  return <input type="text" autoComplete="username" value={email ?? ""} readOnly hidden />;
+}
+
 /** Password input with accessible show/hide eye toggle button. */
-function PasswordInput({ className, ...props }: Omit<InputProps, "type">) {
+function PasswordInput({ className, ...props }: PasswordInputProps) {
   const { t } = useTranslation();
   const [shown, setShown] = React.useState(false);
 
@@ -77,4 +106,4 @@ function PasswordInput({ className, ...props }: Omit<InputProps, "type">) {
   );
 }
 
-export { Input, PasswordInput, SearchInput };
+export { Input, LoginOfForm, PasswordInput, SearchInput };

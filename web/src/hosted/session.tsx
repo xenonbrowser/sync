@@ -1,16 +1,18 @@
-// The portal's management session. It lives in memory only: no token,
-// account ID or email address is written to storage, the URL or a log, and a
-// reload or closed tab signs out. Only the service decides what the account
-// holds; the inventory query is the single source for every page.
+// The portal's management session. It lives in memory and in this tab's
+// sessionStorage, so a refresh stays signed in; closing the tab, signing out
+// or `expiresAt` ends it. No token, account ID or email address is written to
+// localStorage, a cookie, the URL or a log. Only the service decides what the
+// account holds; what it reports over the live connection is the single source
+// for every page.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
+import { z } from "zod";
 import { LocalizedError } from "@/i18n/localized-error";
 import {
   AccountError,
   challengeSchema,
   confirmationSchema,
   createAccountClient,
-  inventorySchema,
   isStrongMethod,
   OAUTH_PROVIDERS,
   oauthBeginSchema,
@@ -34,6 +36,8 @@ import {
   takeCallbackParams,
   takePendingSignIn,
 } from "./oauth";
+import { openLiveAccount, type AccountProfile, type LiveAccount } from "./live";
+import { serviceOrigin } from "./origin";
 import { createPasskey, getPasskey } from "./passkey";
 
 // The service treats a strong session (passkey or social login) as fresh for
@@ -41,13 +45,39 @@ import { createPasskey, getPasskey } from "./passkey";
 // the boundary.
 const FRESH_MS = 270_000;
 
-export interface Session {
-  accountId: string;
-  token: string;
-  expiresAt: number;
-  method: AuthMethod;
-  issuedAt: number;
+const storedSchema = sessionSchema.required({ method: true }).omit({ scope: true }).extend({ issuedAt: z.number() });
+export type Session = z.infer<typeof storedSchema>;
+
+const SESSION_KEY = "xenon.session";
+
+function storeSession(session: Session | null): void {
+  try {
+    if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Storage is unavailable: the session lasts until the next refresh.
+  }
 }
+
+function storedSession(): Session | null {
+  try {
+    return storedSchema.parse(JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? "null"));
+  } catch {
+    return null;
+  }
+}
+
+/** What the service last reported about the signed-in account. It outlives a
+ * renewed session, so nothing blinks when the connection is made anew. */
+export interface AccountState {
+  inventory: Inventory | null;
+  /** When the service was last known to agree with `inventory`. */
+  at: number;
+  /** Why `inventory` is missing or may be out of date. */
+  error: AccountError | null;
+  profile: AccountProfile;
+}
+const NOTHING_YET: AccountState = { inventory: null, at: 0, error: null, profile: { name: null, image: null } };
 
 /** Why the last session ended, for the sign-in page. */
 export type Ended = "signedOut" | "expired" | "deleted";
@@ -60,11 +90,9 @@ interface HostedSessionState {
   oauthBusy: boolean;
   /** Error from an OAuth redirect return, cleared on the next action. */
   oauthError: unknown;
-  clearOAuthError: () => void;
-  /** Creates an account with a new passkey and signs in. With `withEmail`,
-   * the portal asks for the address next. */
-  register: (withEmail: boolean) => Promise<void>;
-  /** Set after an email sign-up until an address is attached or the step is skipped. */
+  /** Creates an account with a new passkey and signs in. */
+  register: () => Promise<void>;
+  /** Set after a passkey sign-up until an address is attached or the step is skipped. */
   emailPending: boolean;
   skipEmail: () => void;
   signInWithPasskey: () => Promise<void>;
@@ -89,15 +117,15 @@ interface HostedSessionState {
   /** A two-step erasure: reset keeps the account, delete removes it. */
   erase: (kind: "reset" | "delete") => Promise<void>;
   signOut: () => Promise<void>;
+  account: AccountState;
+  /** Changes the account's name or picture in every browser; null removes it. */
+  setProfile: (change: Partial<AccountProfile>) => Promise<void>;
 }
 
 const HostedSessionContext = createContext<HostedSessionState | null>(null);
 
-export const inventoryKey = (accountId: string | undefined) => ["hosted", "inventory", accountId] as const;
-
 export function HostedSessionProvider({ children }: { children: ReactNode }) {
   const [client] = useState(createAccountClient);
-  const queryClient = useQueryClient();
   const [initialOAuth] = useState(() => {
     const callback = takeCallbackParams();
     if (!callback) return { error: null as unknown, redeem: null, popup: null };
@@ -115,28 +143,32 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       popup: null,
     };
   });
-  const [session, setSession] = useState<Session | null>(null);
+  // A provider's popup starts with a copy of this tab's storage: it only
+  // delivers its ticket, and a returning redirect opens its own session.
+  const [session, setSession] = useState(() => (initialOAuth.popup || initialOAuth.redeem ? null : storedSession()));
   const [ended, setEnded] = useState<Ended | null>(null);
   const [emailPending, setEmailPending] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(() => initialOAuth.redeem !== null);
   const [oauthError, setOauthError] = useState<unknown>(() => initialOAuth.error);
-  const current = useRef<Session | null>(null);
+  const [account, setLive] = useState(NOTHING_YET);
+  const current = useRef(session);
+  const shown = useRef<Inventory | null>(null);
+  const connection = useRef<LiveAccount | null>(null);
+  useEffect(() => {
+    shown.current = account.inventory;
+  }, [account.inventory]);
   const callbackHandled = useRef(false);
 
-  const clearOAuthError = useCallback(() => setOauthError(null), []);
-
-  const replace = useCallback(
-    (next: Session | null, why: Ended | null = null) => {
-      current.current = next;
-      setSession(next);
-      setEnded(why);
-      if (!next) {
-        setEmailPending(false);
-        queryClient.removeQueries({ queryKey: ["hosted"] });
-      }
-    },
-    [queryClient],
-  );
+  const replace = useCallback((next: Session | null, why: Ended | null = null) => {
+    current.current = next;
+    storeSession(next);
+    setSession(next);
+    setEnded(why);
+    if (!next) {
+      setEmailPending(false);
+      setLive(NOTHING_YET);
+    }
+  }, []);
 
   const open = useCallback(
     (reply: unknown, fallbackMethod: AuthMethod) => {
@@ -146,6 +178,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
         accountId: parsed.accountId,
         token: parsed.token,
         expiresAt: parsed.expiresAt,
+        renewAt: parsed.renewAt,
         method: parsed.method ?? fallbackMethod,
         issuedAt: Date.now(),
       };
@@ -164,6 +197,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     if (callbackHandled.current) return;
     callbackHandled.current = true;
     if (initialOAuth.popup) {
+      storeSession(null);
       deliverPopupCallback(initialOAuth.popup.flow!, initialOAuth.popup.code, initialOAuth.popup.error);
       return;
     }
@@ -188,6 +222,55 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => replace(null, "expired"), Math.max(0, session.expiresAt - Date.now()));
     return () => clearTimeout(timer);
   }, [session, replace]);
+
+  const renew = useCallback(async () => {
+    const now = current.current;
+    if (!now?.renewAt || Date.now() < now.renewAt) return;
+    const reply = sessionSchema.parse(await client.post("renew", { accountId: now.accountId }, now.token));
+    if (current.current !== now) return;
+    const { token, expiresAt, renewAt } = reply;
+    replace({ ...now, token, expiresAt, renewAt });
+  }, [client, replace]);
+
+  // Someone using the portal stays signed in: past `renewAt` a visible page
+  // replaces its session. It keeps `issuedAt`, because renewing proves nothing
+  // new. A failed attempt is repeated at the next check.
+  useEffect(() => {
+    if (!session?.renewAt) return;
+    const check = () => {
+      if (document.visibilityState === "visible") void renew().catch(() => undefined);
+    };
+    check();
+    const timer = setInterval(check, 30_000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [session, renew]);
+
+  // One connection per session token: a replaced session's last answers belong to nobody.
+  const { accountId, token } = session ?? {};
+  useEffect(() => {
+    if (!accountId || !token) return;
+    const live = openLiveAccount(
+      serviceOrigin(import.meta.env.VITE_XENON_DEPLOYMENT_URL),
+      { accountId, token },
+      {
+        inventory: (inventory) => setLive((last) => ({ ...last, inventory, at: Date.now() })),
+        profile: (profile) => setLive((last) => ({ ...last, profile })),
+        denied: () => replace(null, "expired"),
+        trouble: (error) => setLive((last) => ({ ...last, error, at: last.error ? last.at : Date.now() })),
+      },
+    );
+    connection.current = live;
+    return () => live.close();
+  }, [accountId, token, replace]);
+
+  const setProfile = useCallback(async (change: Partial<AccountProfile>) => {
+    if (!connection.current) throw new AccountError("denied", 401);
+    await connection.current.setProfile(change);
+  }, []);
 
   const passkeySession = useCallback(async () => {
     const options = await client.post<Record<string, unknown>>("begin", { purpose: "login" });
@@ -224,26 +307,20 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
-  const register = useCallback(
-    async (withEmail: boolean) => {
-      setOauthError(null);
-      const options = await client.post<Record<string, unknown>>("begin", { purpose: "register" });
-      open(await client.post("finish", await createPasskey(options)), "passkey");
-      setEmailPending(withEmail);
-    },
-    [client, open],
-  );
+  const register = useCallback(async () => {
+    const options = await client.post<Record<string, unknown>>("begin", { purpose: "register" });
+    open(await client.post("finish", await createPasskey(options)), "passkey");
+    setEmailPending(true);
+  }, [client, open]);
 
   const skipEmail = useCallback(() => setEmailPending(false), []);
 
   const signInWithPasskey = useCallback(async () => {
-    setOauthError(null);
     open(await passkeySession(), "passkey");
   }, [open, passkeySession]);
 
   const signInWithProvider = useCallback(
     async (provider: OAuthProvider) => {
-      setOauthError(null);
       const started = oauthBeginSchema.parse(
         await client.post("oauth/begin", { provider, redirectTo: signInRedirectTo() }),
       );
@@ -255,7 +332,6 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
 
   const requestEmailCode = useCallback(
     async (email: string) => {
-      setOauthError(null);
       return challengeSchema.parse(await client.post("email/begin", { email })).challenge;
     },
     [client],
@@ -263,7 +339,6 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
 
   const signInWithEmailCode = useCallback(
     async (challenge: string, code: string) => {
-      setOauthError(null);
       open(await client.post("email/finish", { challenge, code }), "email");
     },
     [client, open],
@@ -276,9 +351,9 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
 
     // Standalone social accounts (no passkeys yet) re-authenticate through
     // their linked provider in a popup so the in-memory session stays intact.
-    const cached = queryClient.getQueryData<Inventory>(inventoryKey(now.accountId));
-    if (cached && cached.passkeys.length === 0 && cached.providers.length > 0) {
-      const provider = cached.providers[0];
+    const known = shown.current;
+    if (known && known.passkeys.length === 0 && known.providers.length > 0) {
+      const provider = known.providers[0];
       const { code, state } = await runOAuthPopup(provider, true);
       const reply = await client.post(
         "oauth/finish",
@@ -295,23 +370,14 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       throw new LocalizedError("hosted.errors.otherAccount");
     }
     return open(reply, "passkey");
-  }, [client, open, passkeySession, queryClient, runOAuthPopup]);
-
-  const refresh = useCallback(
-    (accountId: string) => queryClient.invalidateQueries({ queryKey: inventoryKey(accountId) }),
-    [queryClient],
-  );
+  }, [client, open, passkeySession, runOAuthPopup]);
 
   const sensitive = useCallback(
     async <T,>(path: AccountPath, body: Record<string, unknown> = {}) => {
       const proof = await fresh();
-      try {
-        return await client.post<T>(path, { accountId: proof.accountId, ...body }, proof.token);
-      } finally {
-        void refresh(proof.accountId);
-      }
+      return client.post<T>(path, { accountId: proof.accountId, ...body }, proof.token);
     },
-    [client, fresh, refresh],
+    [client, fresh],
   );
 
   const addPasskey = useCallback(async () => {
@@ -322,8 +388,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       proof.token,
     );
     await client.post("finish", await createPasskey(options));
-    void refresh(proof.accountId);
-  }, [client, fresh, refresh]);
+  }, [client, fresh]);
 
   const linkProvider = useCallback(
     async (provider: OAuthProvider) => {
@@ -341,7 +406,6 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
           { provider, code, state, mode: "link", accountId: proof.accountId },
           proof.token,
         );
-        void refresh(proof.accountId);
       } catch (err) {
         try {
           popup?.close();
@@ -351,7 +415,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [client, fresh, refresh, runOAuthPopup],
+    [client, fresh, runOAuthPopup],
   );
 
   const unlinkProvider = useCallback(
@@ -405,7 +469,6 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       ended,
       oauthBusy,
       oauthError,
-      clearOAuthError,
       register,
       emailPending,
       skipEmail,
@@ -422,6 +485,8 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       attachEmail,
       erase,
       signOut,
+      account,
+      setProfile,
     }),
     [
       client,
@@ -429,7 +494,6 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       ended,
       oauthBusy,
       oauthError,
-      clearOAuthError,
       register,
       emailPending,
       skipEmail,
@@ -446,15 +510,12 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       attachEmail,
       erase,
       signOut,
+      account,
+      setProfile,
     ],
   );
 
-  return (
-    <HostedSessionContext.Provider value={value}>
-      <InventoryWatcher client={client} session={session} onDenied={() => replace(null, "expired")} />
-      {children}
-    </HostedSessionContext.Provider>
-  );
+  return <HostedSessionContext.Provider value={value}>{children}</HostedSessionContext.Provider>;
 }
 
 export function useHostedSession(): HostedSessionState {
@@ -463,51 +524,14 @@ export function useHostedSession(): HostedSessionState {
   return ctx;
 }
 
-const PASSKEY_ONLY: SignInMethods = { email: false, providers: [] };
 const EVERY_METHOD: SignInMethods = { email: true, providers: [...OAUTH_PROVIDERS] };
 
-/** Optional sign-in methods to offer. Until the service answers, only passkeys,
- * which always work. If it can't say, every method: the service still refuses
- * one it has not configured, and hiding one could lock out its only user. */
+/** Optional sign-in methods to offer. Every method until the service answers, so
+ * the sign-in page does not grow under the pointer, and also if it can't say:
+ * the service still refuses one it has not configured, and hiding one could
+ * lock out its only user. */
 export function useSignInMethods(): SignInMethods {
   const { client } = useHostedSession();
-  // Outside the "hosted" key, which every sign-out clears.
   const query = useQuery({ queryKey: ["sign-in-methods"], queryFn: client.methods, retry: false });
-  return query.data ?? (query.isError ? EVERY_METHOD : PASSKEY_ONLY);
-}
-
-/** The signed-in account's inventory, refreshed every 30 seconds while visible. */
-export function useInventory() {
-  const { client, session } = useHostedSession();
-  return useInventoryQuery(client, session);
-}
-
-function InventoryWatcher({
-  client,
-  session,
-  onDenied,
-}: {
-  client: AccountClient;
-  session: Session | null;
-  onDenied: () => void;
-}) {
-  const query = useInventoryQuery(client, session);
-  const denied = query.error instanceof AccountError && query.error.code === "denied";
-  useEffect(() => {
-    if (denied) onDenied();
-  }, [denied, onDenied]);
-  return null;
-}
-
-function useInventoryQuery(client: AccountClient, session: Session | null) {
-  return useQuery({
-    queryKey: inventoryKey(session?.accountId),
-    enabled: !!session,
-    queryFn: async () =>
-      inventorySchema.parse(await client.post("inventory", { accountId: session!.accountId }, session!.token)),
-    refetchInterval: 30_000,
-    refetchIntervalInBackground: false,
-    // The 30-second poll is the retry; a failed refresh shows as stale at once.
-    retry: false,
-  });
+  return query.data ?? EVERY_METHOD;
 }

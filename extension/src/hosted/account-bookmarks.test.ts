@@ -197,6 +197,72 @@ describe.each(["chromium", "firefox"] as const)("a %s browser", (kind) => {
     expect(laptop.fake.bookmarks.titles(laptop.fake.bar)).toEqual(order);
   });
 
+  it("brings over several bookmarks moved to another folder at once, in order", async () => {
+    const { account, laptop, desktop } = await synced();
+    await desktop.user(async ({ bookmarks, bar }) => {
+      const trips = bookmarks.add(bar, "Trips");
+      for (const name of ["A", "B", "C", "D"]) bookmarks.add(trips, name, `https://${name}.example/`);
+      for (const name of ["E", "F", "G"]) bookmarks.add(folder(desktop, "News"), name, `https://${name}.example/`);
+    });
+    await account.converge(desktop, laptop);
+
+    await desktop.user(async ({ bookmarks }) => {
+      const trips = folder(desktop, "Trips");
+      const [first] = bookmarks.childIds(trips);
+      for (const id of bookmarks.childIds(folder(desktop, "News")).slice(-3)) {
+        await bookmarks.api.move(id, { parentId: trips, index: bookmarks.childIds(trips).indexOf(first) });
+      }
+    });
+    await account.converge(desktop, laptop);
+
+    const order = ["E", "F", "G", "A", "B", "C", "D"];
+    for (const browser of [desktop, laptop]) {
+      expect(browser.fake.bookmarks.titles(folder(browser, "Trips"))).toEqual(order);
+    }
+  });
+
+  it("keeps the order of a long move that takes the browser a while", async () => {
+    const { account, laptop, desktop } = await synced();
+    const names = Array.from({ length: 120 }, (_, i) => `n${i}`);
+    await desktop.user(async ({ bookmarks, bar }) => {
+      const long = bookmarks.add(bar, "Long");
+      for (const name of names) bookmarks.add(long, name, `https://${name}.example/`);
+    });
+    await account.converge(desktop, laptop);
+
+    // The last half to the top, one by one. Each batch starts being staged while the moves after it still happen.
+    await desktop.use(async ({ queue }) => {
+      const { bookmarks } = desktop.fake;
+      const long = folder(desktop, "Long");
+      const [first, ...rest] = bookmarks.childIds(long);
+      for (const [i, id] of rest.slice(59).entries()) {
+        await bookmarks.api.move(id, { parentId: long, index: bookmarks.childIds(long).indexOf(first) });
+        if (i % 20 === 19) queue.flushAllMicroBatchQueues();
+      }
+    });
+    await account.converge(desktop, laptop);
+
+    const order = [...names.slice(60), ...names.slice(0, 60)];
+    for (const browser of [desktop, laptop]) {
+      expect(browser.fake.bookmarks.titles(folder(browser, "Long"))).toEqual(order);
+    }
+  });
+
+  it("catches up on bookmarks added and deleted while it was away", async () => {
+    const { account, laptop, desktop } = await synced();
+    desktop.online(false);
+    const gone = laptop.user(({ bookmarks, bar }) => bookmarks.add(bar, "Gone", "https://gone.example/"));
+    laptop.user(({ bookmarks, bar }) => bookmarks.add(bar, "Kept", "https://kept.example/"));
+    await account.converge(laptop);
+    await laptop.user(({ bookmarks }) => bookmarks.api.remove(gone));
+    await account.converge(laptop);
+
+    desktop.online(true);
+    await account.converge(desktop);
+
+    expect(desktop.fake.bookmarks.titles(desktop.fake.bar)).toEqual(["News", "Kept"]);
+  });
+
   it("keeps a refused write, shows why, and sends it once there is room", async () => {
     const { account, laptop, desktop } = await synced();
     vi.stubEnv("XENON_ACCOUNT_BYTES", "1");

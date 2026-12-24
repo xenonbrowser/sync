@@ -8,6 +8,7 @@ import { SearchInput } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 export interface FilterFacet {
   id: string;
@@ -25,11 +26,8 @@ export interface FilterConfig {
   onClearAll?: () => void;
 }
 
-/** Single-icon filter trigger that opens a search & facet popup, paired with removable active filter chips. */
-export function FilterPopover({ config }: { config: FilterConfig }) {
+function useActiveChips(config: FilterConfig) {
   const { t } = useTranslation();
-  const baseId = React.useId();
-
   const activeChips: Array<{ id: string; label: string; onRemove: () => void }> = [];
   if (config.search?.trim() && config.onSearchChange) {
     const clearSearch = config.onSearchChange;
@@ -49,6 +47,23 @@ export function FilterPopover({ config }: { config: FilterConfig }) {
       });
     }
   }
+  return activeChips;
+}
+
+/** Single-icon filter trigger that opens a search & facet popup, paired with removable active filter chips. */
+export function FilterPopover({
+  config,
+  tone = "subtle",
+  chips = true,
+}: {
+  config: FilterConfig;
+  tone?: "subtle" | "ghost";
+  /** False where `FilterChips` shows them in another place. */
+  chips?: boolean;
+}) {
+  const { t } = useTranslation();
+  const baseId = React.useId();
+  const activeChips = useActiveChips(config);
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -56,7 +71,7 @@ export function FilterPopover({ config }: { config: FilterConfig }) {
         <Tooltip>
           <TooltipTrigger asChild>
             <PopoverTrigger asChild>
-              <Button variant="icon-subtle" size="icon" aria-label={t("layout.filter")} className="relative">
+              <Button variant={`icon-${tone}`} size="icon" aria-label={t("layout.filter")} className="relative">
                 <SlidersHorizontal aria-hidden="true" />
                 {activeChips.length > 0 && (
                   <span
@@ -111,9 +126,21 @@ export function FilterPopover({ config }: { config: FilterConfig }) {
         </PopoverContent>
       </Popover>
 
+      {chips && <FilterChips config={config} />}
+    </div>
+  );
+}
+
+/** The active filters, each with a button that removes it. */
+export function FilterChips({ config, className }: { config: FilterConfig; className?: string }) {
+  const { t } = useTranslation();
+  const activeChips = useActiveChips(config);
+  if (activeChips.length === 0) return null;
+  return (
+    <div className={cn("flex min-w-0 flex-wrap items-center gap-2", className)}>
       {activeChips.map((chip) => (
-        <Badge key={chip.id} tone="info" className="gap-1.5 pe-1">
-          <span>{chip.label}</span>
+        <Badge key={chip.id} tone="info" className="max-w-full gap-1.5 pe-1">
+          <span className="truncate">{chip.label}</span>
           <button
             type="button"
             aria-label={t("layout.removeFilter", { filter: chip.label })}

@@ -13,6 +13,7 @@ dist/
 web/dist
 web/dist-design-static
 web/dist-design-check/
+.vitest/
 extension/dist/
 extension/dist-firefox/
 extension/dist-design-check/

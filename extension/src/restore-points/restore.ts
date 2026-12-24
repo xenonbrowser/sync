@@ -55,18 +55,20 @@ interface LoadedPoint {
   point: PointPlaintext;
 }
 
-// A preview and the restore that follows it use the same point; one entry
-// keeps the second from downloading it again.
-let loadedCache: LoadedPoint | undefined;
+// A preview and the restore that follows it use the same point, and the
+// portal's timeline compares each point with its neighbour: the last two are
+// kept, so neither downloads one twice.
+let loaded: LoadedPoint[] = [];
 
 export function clearLoadedRestorePoint(): void {
-  loadedCache = undefined;
+  loaded = [];
 }
 
 /** Downloads and decodes a point, failing closed: nothing is applied from a
  * point that can't be authenticated and validated. */
 export async function loadRestorePoint(pointId: string): Promise<LoadedPoint> {
-  if (loadedCache?.meta.id === pointId) return loadedCache;
+  const known = loaded.find(({ meta }) => meta.id === pointId);
+  if (known) return known;
   const device = await getDevice();
   if (!device) throw new RestoreError("not_connected", "This browser is not connected.");
   let downloaded;
@@ -83,8 +85,9 @@ export async function loadRestorePoint(pointId: string): Promise<LoadedPoint> {
     const resolveSdek = createSdekResolver((await getDevice()) ?? device);
     const point = await decodePoint(downloaded.envelope, downloaded.codec, pointId, resolveSdek);
     const { envelope: _envelope, ...meta } = downloaded;
-    loadedCache = { meta, point };
-    return loadedCache;
+    const latest = { meta, point };
+    loaded = [...loaded.slice(-1), latest];
+    return latest;
   } catch (err) {
     if (err instanceof UnsupportedEnvelopeVersionError || err instanceof UnsupportedRestorePointVersionError) {
       throw new RestoreError("update_needed", err.message);

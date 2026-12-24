@@ -65,6 +65,8 @@ import {
   thWithLink,
 } from "./view";
 import {
+  accountPicture,
+  accountProfile,
   bindHostedChoice,
   hostedChoiceHtml,
   hostedNotices,
@@ -79,7 +81,7 @@ import {
 import { hostedChoices } from "../hosted/collections";
 import { hostedOptIn, hostedService, isHosted, setHostedOptIn } from "../hosted/service";
 import { answerPairing } from "../hosted/vault";
-import type { HandoffScreen } from "../portal/bridge";
+import type { HandoffScreen, RestorePreset } from "../portal/bridge";
 import { openPopupWindow } from "../util/popup-window";
 import { button, iconButton, setStatus, STATUS_LINE_HTML, statusLine } from "./controls";
 import { renderRestorePointsView } from "./restore-points";
@@ -97,13 +99,19 @@ const headerActions = document.getElementById("header-actions")!;
 // The popup is the extension's only UI; "settings" is reached from "status"
 // through the header gear.
 type ConnectedView = "status" | "settings" | "restorePoints";
+/** What the portal asked the restore screen to start with. */
+let restorePreset: RestorePreset | undefined;
 let connectedView: ConnectedView = "status";
 
 // Set in a window this page was opened in: by the account portal for one step
 // (portal/bridge.ts), or by the settings button of a Xenon Account.
 const params = new URLSearchParams(window.location.search);
 let handoff = params.has("handoff")
-  ? { action: params.get("handoff") as HandoffScreen, requestId: params.get("request") ?? "" }
+  ? {
+      action: params.get("handoff") as HandoffScreen,
+      requestId: params.get("request") ?? "",
+      preset: { point: params.get("point") ?? undefined, folder: params.get("folder") ?? undefined },
+    }
   : undefined;
 if (params.has("account")) connectedView = "settings";
 const isOwnWindow = params.has("handoff") || params.has("account");
@@ -415,15 +423,18 @@ const hostedContext: HostedContext = {
  * the window shows the usual views. */
 async function renderPortalStep(device: DeviceRecord | undefined): Promise<boolean> {
   if (!handoff) return false;
-  const { action, requestId } = handoff;
+  const { action, requestId, preset } = handoff;
   handoff = undefined;
+  restorePreset = action === "restore" ? preset : undefined;
   window.history.replaceState(null, "", window.location.pathname);
   if (!device && action !== "restore") {
     headerActions.replaceChildren();
     await renderHandoff(action, requestId, hostedContext);
     return true;
   }
-  connectedView = action === "setup" ? "settings" : action === "restore" ? "restorePoints" : "status";
+  // Only the settings let a browser that was removed from the account leave it.
+  connectedView =
+    action === "setup" || device?.accessLost ? "settings" : action === "restore" ? "restorePoints" : "status";
   await chrome.runtime.sendMessage({ type: "HANDOFF_SCREEN", requestId }).catch(() => {});
   return false;
 }
@@ -453,7 +464,10 @@ async function render(): Promise<void> {
     } else await renderSettings(device);
   } else if (connectedView === "restorePoints") {
     renderHeaderButtons(backButton());
+    const preset = restorePreset;
+    restorePreset = undefined;
     await renderRestorePointsView(app, {
+      preset,
       rerender: render,
       confirm: showConfirmDialog,
       ...(isHosted(device) && !hostedChoices(device).bookmarks && { unavailable: t("hosted_noRestore") }),
@@ -482,19 +496,19 @@ async function renderSetup(): Promise<void> {
     <form id="setup-form" class="stack">
       ${fieldHtml(
         th("setup_serverUrl"),
-        `<input type="text" id="serverUrl" data-xn-input placeholder="https://sync.example.com" value="${escapeAttr(draft.serverUrl ?? "")}" required />`,
+        `<input type="text" id="serverUrl" autocomplete="off" data-xn-input placeholder="https://sync.example.com" value="${escapeAttr(draft.serverUrl ?? "")}" required />`,
       )}
       ${fieldHtml(
         th("setup_email"),
-        `<input type="email" id="email" data-xn-input value="${escapeAttr(draft.email ?? "")}" required />`,
+        `<input type="email" id="email" autocomplete="username" data-xn-input value="${escapeAttr(draft.email ?? "")}" required />`,
       )}
       ${fieldHtml(
         th("setup_password"),
-        `<input type="password" id="password" data-xn-input value="${escapeAttr(password)}" required />`,
+        `<input type="password" id="password" autocomplete="current-password" data-xn-input value="${escapeAttr(password)}" required />`,
       )}
       ${fieldHtml(
         th("setup_deviceName"),
-        `<input type="text" id="deviceName" data-xn-input value="${escapeAttr(draft.deviceName ?? defaultDeviceName())}" required />`,
+        `<input type="text" id="deviceName" autocomplete="off" data-xn-input value="${escapeAttr(draft.deviceName ?? defaultDeviceName())}" required />`,
       )}
       <button type="submit" data-xn-button="primary">${th("setup_connect")}</button>
       <button type="button" id="device-login" data-xn-button="ghost">${th("setup_deviceLoginInstead")}</button>
@@ -920,23 +934,28 @@ const backButton = (): HeaderButton => ({
 });
 
 function renderHeaderButtons(...buttons: HeaderButton[]): void {
-  headerActions.replaceChildren(
-    ...buttons.map(({ id, title, icon, targetView }) => {
-      const node = iconButton(icon, title, { tone: "ghost", below: true });
-      node.id = id;
-      node.addEventListener("click", async () => {
-        // Choosing a kit file or saving one would close the toolbar popup.
-        if (targetView === "settings" && !isOwnWindow && isHosted(await getDevice())) {
-          await openPopupWindow({ account: "1" });
-          window.close();
-          return;
-        }
-        connectedView = targetView;
-        await render();
-      });
-      return node;
-    }),
-  );
+  const nodes = buttons.map(({ id, title, icon, targetView }) => {
+    const node = iconButton(icon, title, { tone: "ghost", below: true });
+    node.id = id;
+    node.addEventListener("click", async () => {
+      // Choosing a kit file or saving one would close the toolbar popup.
+      if (targetView === "settings" && !isOwnWindow && isHosted(await getDevice())) {
+        await openPopupWindow({ account: "1" });
+        window.close();
+        return;
+      }
+      connectedView = targetView;
+      await render();
+    });
+    return node;
+  });
+  headerActions.replaceChildren(...nodes);
+  void (async () => {
+    const device = await getDevice();
+    const picture = device && isHosted(device) ? await accountPicture(device) : undefined;
+    // Another view may have taken the header over meanwhile.
+    if (picture && nodes[0]?.isConnected) headerActions.prepend(picture);
+  })();
 }
 
 async function renderStatusView(device: DeviceRecord): Promise<void> {
@@ -1083,6 +1102,9 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
   footer.className = "item-meta";
   footer.textContent = isHosted(device) ? t("hosted_title") : t("statusview_signedInAs", { email: device.email });
   view.append(footer);
+  if (!isHosted(device)) return;
+  const { name } = (await accountProfile(device)) ?? {};
+  if (name) footer.textContent = `${t("hosted_title")} · ${name}`;
 }
 
 /** What is open on a Xenon Account's other devices, one device after the

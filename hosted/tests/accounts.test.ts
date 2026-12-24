@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  as,
   backend,
   encode,
   expectBalanced,
@@ -39,6 +40,7 @@ test("registers a discoverable passkey and signs in again", async () => {
     accountId: expect.any(String),
     token: expect.any(String),
     expiresAt: expect.any(Number),
+    renewAt: expect.any(Number),
     method: "passkey",
     scope: "manage",
   });
@@ -244,11 +246,13 @@ test("a session is scoped to one account and logout cuts off further use", async
     accountId,
     devices: 0,
     enrolled: [],
+    activity: [],
     vault: "empty",
     kit: "none",
     deviceLimit: 8,
     remainingBytes: 10485760,
     restorePoints: 0,
+    lastPoint: null,
     remainingPointBytes: 10485760,
     email: false,
     passkeys: [{ id: expect.any(String), createdAt: expect.any(Number) }],
@@ -256,6 +260,19 @@ test("a session is scoped to one account and logout cuts off further use", async
   });
   await ok(post(t, "logout", { accountId }, token));
   expect((await post(t, "inventory", { accountId }, token)).status).toBe(401);
+});
+
+test("the live inventory answers what the route does, for the session's own account until it ends", async () => {
+  const t = backend();
+  const { accountId, token } = await signup(t);
+  const other = await signup(t);
+  const live = (caller: Backend, account = accountId) => caller.query(api.accounts.inventory, { accountId: account });
+  const session = await as(t, token);
+  expect(await live(session)).toEqual(await ok(post(t, "inventory", { accountId }, token)));
+  expect(await live(session, other.accountId)).toBeNull();
+  expect(await live(t)).toBeNull();
+  await ok(post(t, "logout", { accountId }, token));
+  expect(await live(session)).toBeNull();
 });
 
 test("expired sessions fail before cleanup and the sweep purges temporary state", async () => {
@@ -274,6 +291,87 @@ test("expired sessions fail before cleanup and the sweep purges temporary state"
     for (const table of ["sessionProofs", "passkeyCeremonies", "windows"] as const)
       expect(await db.query(table).first()).toBeNull();
   });
+});
+
+const minutes = (n: number) => n * 60_000;
+
+test("a renewed session outlives the old one but is no fresh proof", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const t = backend();
+  const { accountId, token } = await signup(t);
+  await ok(post(t, "passkeys/begin", { accountId }, token));
+  vi.setSystemTime(Date.now() + minutes(50));
+  const renewed = await ok(post(t, "renew", { accountId }, token));
+  expect((await post(t, "passkeys/begin", { accountId }, renewed.token)).status).toBe(401);
+  // A reply that got lost can be asked for again.
+  await ok(post(t, "renew", { accountId }, token));
+  vi.setSystemTime(Date.now() + minutes(2));
+  expect((await post(t, "inventory", { accountId }, token)).status).toBe(401);
+  vi.setSystemTime(Date.now() + minutes(50));
+  await ok(post(t, "inventory", { accountId }, renewed.token));
+});
+
+test("renewing stops twelve hours after the sign-in", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 0, 1) });
+  const t = backend();
+  const { accountId, token } = await signup(t);
+  let session: Record<string, any> = { token, renewAt: Date.UTC(2026, 0, 1, 0, 30) };
+  while (session.renewAt) {
+    vi.setSystemTime(session.renewAt);
+    session = await ok(post(t, "renew", { accountId }, session.token));
+  }
+  expect(session.expiresAt).toBe(Date.UTC(2026, 0, 1, 12));
+  // Asking again gains nothing.
+  expect((await ok(post(t, "renew", { accountId }, session.token))).expiresAt).toBe(session.expiresAt);
+  vi.setSystemTime(session.expiresAt);
+  expect((await post(t, "renew", { accountId }, session.token)).status).toBe(401);
+});
+
+test("an email session lasts fifteen minutes and cannot be renewed", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 0, 1) });
+  const t = backend();
+  const { accountId } = await signup(t);
+  const session = await t.mutation(internal.auth.openEmailSession, { accountId });
+  if (typeof session === "string") throw new Error(session);
+  expect(session).not.toHaveProperty("renewAt");
+  expect((await post(t, "renew", { accountId }, session.token)).status).toBe(401);
+  await ok(post(t, "inventory", { accountId }, session.token));
+  vi.setSystemTime(Date.UTC(2026, 0, 1, 0, 15));
+  expect((await post(t, "inventory", { accountId }, session.token)).status).toBe(401);
+});
+
+test("signing out ends every session renewed from the same sign-in and no other", async () => {
+  const t = backend();
+  const { accountId, token, respond, userHandle } = await signup(t);
+  const { challenge } = await ok(post(t, "begin", { purpose: "login" }));
+  const other = await ok(post(t, "finish", respond(challenge, userHandle)));
+  const first = await ok(post(t, "renew", { accountId }, token));
+  const second = await ok(post(t, "renew", { accountId }, first.token));
+  await ok(post(t, "logout", { accountId }, first.token));
+  for (const ended of [token, first.token, second.token])
+    expect((await post(t, "inventory", { accountId }, ended)).status).toBe(401);
+  await ok(post(t, "inventory", { accountId }, other.token));
+});
+
+test("renewing adds at most one session over the limit", async () => {
+  const t = backend();
+  const { accountId, token, respond, userHandle } = await signup(t);
+  for (let i = 1; i < 8; i++) {
+    const { challenge } = await ok(post(t, "begin", { purpose: "login" }));
+    await ok(post(t, "finish", respond(challenge, userHandle)));
+  }
+  await ok(post(t, "renew", { accountId }, token));
+  expect((await post(t, "renew", { accountId }, token)).status).toBe(409);
+});
+
+test("one sign-in renewed again and again leaves room for others", async () => {
+  const t = backend();
+  const { accountId, token, respond, userHandle } = await signup(t);
+  const statuses = [];
+  for (let i = 0; i < 10; i++) statuses.push((await post(t, "renew", { accountId }, token)).status);
+  expect(statuses).toEqual([200, 200, ...Array(8).fill(409)]);
+  const { challenge } = await ok(post(t, "begin", { purpose: "login" }));
+  await ok(post(t, "finish", respond(challenge, userHandle)));
 });
 
 test("the shared admission window limits requests despite changed network headers and expires", async () => {

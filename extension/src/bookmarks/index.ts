@@ -202,6 +202,16 @@ export async function positionOf(objectId: string, overlay?: Map<string, unknown
   return (state?.value as { position?: string } | undefined)?.position;
 }
 
+type HasId = Pick<ReadonlySet<string>, "has">;
+
+/** Where one node stands in its burst. The folder is read once the whole burst
+ * has happened, so the event's index may be out of date, and the siblings still
+ * to be staged hold positions from where they were before. */
+interface BurstPlace {
+  id: string;
+  unsettled: HasId;
+}
+
 export async function computePosition(
   parentChromiumId: string,
   index: number,
@@ -209,20 +219,28 @@ export async function computePosition(
   siblingCache?: Map<string, chrome.bookmarks.BookmarkTreeNode[]>,
   mappingCache?: Map<string, string>,
   newMappings?: NewMappingCollector,
+  place?: BurstPlace,
 ): Promise<string> {
   let siblings = siblingCache?.get(parentChromiumId);
   if (!siblings) {
     siblings = await chrome.bookmarks.getChildren(parentChromiumId);
     siblingCache?.set(parentChromiumId, siblings);
   }
-  // A stand-in root has no position, so the neighbours are the nearest
-  // siblings that aren't one.
+  if (place && siblings[index]?.id !== place.id) {
+    const now = siblings.findIndex(({ id }) => id === place.id);
+    if (now !== -1) index = now;
+  }
+  // A stand-in root has no position and an unsettled sibling an old one, so the
+  // neighbours are the nearest siblings that are neither.
   const { standInIds } = await roots();
-  const isStandIn = (i: number) => standInIds.has(siblings[i]?.id ?? "");
+  const skipped = (i: number) => {
+    const id = siblings[i]?.id ?? "";
+    return standInIds.has(id) || !!place?.unsettled.has(id);
+  };
   let before = index - 1;
-  while (before >= 0 && isStandIn(before)) before--;
+  while (before >= 0 && skipped(before)) before--;
   let after = index + 1;
-  while (after < siblings.length && isStandIn(after)) after++;
+  while (after < siblings.length && skipped(after)) after++;
   const beforeId = siblings[before]?.id;
   const afterId = siblings[after]?.id;
   const [beforeObjectId, afterObjectId] = await Promise.all([
@@ -233,7 +251,9 @@ export async function computePosition(
     beforeObjectId ? positionOf(beforeObjectId, overlay) : Promise.resolve(undefined),
     afterObjectId ? positionOf(afterObjectId, overlay) : Promise.resolve(undefined),
   ]);
-  return keyBetween(lo ?? null, hi ?? null);
+  // Two browsers may have given both neighbours the same position. The node
+  // then goes after them: out of place beats not synced at all.
+  return keyBetween(lo ?? null, lo !== undefined && hi !== undefined && lo >= hi ? null : (hi ?? null));
 }
 
 function opKey(lamportTimestamp: number, deviceId: string, operationId: string, operationType: OperationType) {
@@ -436,6 +456,8 @@ interface StagedBookmarkOp {
   fields: Array<{ field: string; value: unknown }>;
 }
 
+const NONE_UNSETTLED: HasId = new Set();
+
 async function stageCreated(
   id: string,
   node: chrome.bookmarks.BookmarkTreeNode,
@@ -444,6 +466,7 @@ async function stageCreated(
   mappingCache?: Map<string, string>,
   newMappings?: NewMappingCollector,
   rc?: RuleRuntime,
+  unsettled: HasId = NONE_UNSETTLED,
 ): Promise<StagedBookmarkOp> {
   let objectId = mappingCache?.get(id);
   if (!objectId) {
@@ -454,7 +477,10 @@ async function stageCreated(
     ? await syncedParentObjectId(node.parentId, rc, mappingCache, newMappings, overlay)
     : null;
   const position = node.parentId
-    ? await computePosition(node.parentId, node.index ?? 0, overlay, siblingCache, mappingCache, newMappings)
+    ? await computePosition(node.parentId, node.index ?? 0, overlay, siblingCache, mappingCache, newMappings, {
+        id,
+        unsettled,
+      })
     : keyBetween(null, null);
 
   const payload: BookmarkPayload = {
@@ -571,6 +597,7 @@ async function stageMoved(
   nodeCache?: ReadonlyMap<string, chrome.bookmarks.BookmarkTreeNode>,
   newMappings?: NewMappingCollector,
   rc?: RuleRuntime,
+  unsettled: HasId = NONE_UNSETTLED,
 ): Promise<StagedBookmarkOp | null> {
   const objectId = await cachedObjectId(id, mappingCache);
   if (!objectId) return null;
@@ -585,6 +612,7 @@ async function stageMoved(
     siblingCache,
     mappingCache,
     newMappings,
+    { id, unsettled },
   );
   const payload = { parent: parentObjectId, position };
 
@@ -817,7 +845,14 @@ export async function flushBookmarkEvents(events: QueuedBookmarkEvent[]): Promis
   const lr = await localRules();
   const rc: RuleRuntime | undefined = lr.active ? { lr, chainOf: createChainReader(nodeCache) } : undefined;
 
+  // Nodes with a create or a move still to be staged, here or in the next flush:
+  // a long move goes on while its first part is staged.
+  const placing = new Map<string, number>();
+  for (const event of events) countPlacement(placing, event, 1);
+  const unsettled: HasId = { has: (id) => placing.has(id) || queuedPlacements.has(id) };
+
   for (const event of events) {
+    countPlacement(placing, event, -1);
     try {
       let op: StagedBookmarkOp | null;
       const decision = rc ? await decideForRules(event, rc) : "normal";
@@ -838,7 +873,16 @@ export async function flushBookmarkEvents(events: QueuedBookmarkEvent[]): Promis
       }
       switch (event.kind) {
         case "created":
-          op = await stageCreated(event.id, event.node, overlay, siblingCache, mappingCache, newMappings, rc);
+          op = await stageCreated(
+            event.id,
+            event.node,
+            overlay,
+            siblingCache,
+            mappingCache,
+            newMappings,
+            rc,
+            unsettled,
+          );
           break;
         case "removed":
           op = await stageRemoved(event.id, event.removeInfo, mappingCache, deletedLocalIds);
@@ -856,6 +900,7 @@ export async function flushBookmarkEvents(events: QueuedBookmarkEvent[]): Promis
             nodeCache,
             newMappings,
             rc,
+            unsettled,
           );
           break;
       }
@@ -909,7 +954,25 @@ export async function flushBookmarkEvents(events: QueuedBookmarkEvent[]): Promis
   if (massDelete) void runMassDelete(massDelete);
 }
 
-const enqueueBookmarkEvent = createMicroBatchQueue<QueuedBookmarkEvent>(flushBookmarkEvents);
+/** Nodes with a create or a move in the queue, and how many. */
+const queuedPlacements = new Map<string, number>();
+
+function countPlacement(counts: Map<string, number>, { kind, id }: QueuedBookmarkEvent, by: 1 | -1): void {
+  if (kind !== "created" && kind !== "moved") return;
+  const count = (counts.get(id) ?? 0) + by;
+  if (count > 0) counts.set(id, count);
+  else counts.delete(id);
+}
+
+const queueBookmarkEvent = createMicroBatchQueue<QueuedBookmarkEvent>((events) => {
+  for (const event of events) countPlacement(queuedPlacements, event, -1);
+  return flushBookmarkEvents(events);
+});
+
+function enqueueBookmarkEvent(event: QueuedBookmarkEvent): void {
+  countPlacement(queuedPlacements, event, 1);
+  queueBookmarkEvent(event);
+}
 
 // --- Backfill -------------------------------------------------------------
 
@@ -1613,12 +1676,14 @@ function isInPlace(
   moverId: string,
   afterId: string | undefined,
   beforeId: string | undefined,
+  unsettled: HasId,
 ): boolean {
   const at = liveOrder.indexOf(moverId);
   if (at === -1) return false;
   const neighbour = (step: 1 | -1): string | undefined => {
     let i = at + step;
-    while (i in liveOrder && !positionByObjectId.has(objectIdByChromiumId.get(liveOrder[i]) ?? "")) i += step;
+    const counts = (id: string) => !unsettled.has(id) && positionByObjectId.has(objectIdByChromiumId.get(id) ?? "");
+    while (i in liveOrder && !counts(liveOrder[i])) i += step;
     return liveOrder[i];
   };
   return neighbour(-1) === afterId && neighbour(1) === beforeId;
@@ -1678,9 +1743,14 @@ async function applyMovesBatch(moves: RemoteMove[]): Promise<void> {
     return order;
   };
 
+  // Nodes this batch has yet to move. `sorted` has their new positions already,
+  // but they still sit where they were, so nothing is placed next to them.
+  const unsettled = new Set(moves.map(({ objectId }) => chromiumIds.get(objectId)));
+
   for (const move of moves) {
     const chromiumId = chromiumIds.get(move.objectId);
     if (!chromiumId) continue;
+    unsettled.delete(chromiumId);
     const parentChromiumId = chromiumIds.get(move.parent);
     if (!parentChromiumId) {
       await deferUntilParentMaterializes(move.objectId, move.objectType, move.parent);
@@ -1693,8 +1763,12 @@ async function applyMovesBatch(moves: RemoteMove[]): Promise<void> {
     const cur = order.sorted.findIndex((s) => s.chromiumId === chromiumId);
     if (cur !== -1) order.sorted.splice(cur, 1);
     const index = sortedInsertIndex(order.sorted, move.position);
-    const before = order.sorted[index]?.chromiumId;
-    if (isInPlace(order, chromiumId, order.sorted[index - 1]?.chromiumId, before)) {
+    const settledFrom = (at: number, step: 1 | -1): string | undefined => {
+      while (order.sorted[at] && unsettled.has(order.sorted[at].chromiumId)) at += step;
+      return order.sorted[at]?.chromiumId;
+    };
+    const before = settledFrom(index, 1);
+    if (isInPlace(order, chromiumId, settledFrom(index - 1, -1), before, unsettled)) {
       order.sorted.splice(index, 0, { chromiumId, position: move.position });
       continue;
     }

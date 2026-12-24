@@ -13,7 +13,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, IconActionButton } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyMedia } from "@/components/ui/empty";
-import { Input, PasswordInput } from "@/components/ui/input";
+import { Input, LoginOfForm, PasswordInput } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingSkeleton } from "@/components/ui/skeleton";
 import { errorText } from "@/i18n/errors";
@@ -29,6 +29,7 @@ import {
 
 function ChangePasswordForm() {
   const { t } = useTranslation();
+  const { user } = useAuth();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [status, setStatus] = useState<string | null>(null);
@@ -52,6 +53,7 @@ function ChangePasswordForm() {
 
   return (
     <form onSubmit={onSubmit} data-xn-form="" className="max-w-sm">
+      <LoginOfForm email={user?.email} />
       <div data-xn-field="">
         <Label htmlFor="security-current-password">{t("security.currentPassword")}</Label>
         <PasswordInput
@@ -136,6 +138,7 @@ function RecoveryCodeForm({ onShowing }: { onShowing: (showing: boolean) => void
 
   return (
     <form onSubmit={onSubmit} data-xn-form="" className="max-w-sm">
+      <LoginOfForm email={user?.email} />
       <div data-xn-field="">
         <Label htmlFor="security-recovery-password">{t("security.yourPassword")}</Label>
         <PasswordInput
@@ -163,7 +166,7 @@ function RecoveryCodeForm({ onShowing }: { onShowing: (showing: boolean) => void
 const DELETE_CONFIRMATION_WORD = "DELETE";
 
 function DeleteAccountForm() {
-  const { deleteAccount } = useAuth();
+  const { user, deleteAccount } = useAuth();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [password, setPassword] = useState("");
@@ -189,6 +192,7 @@ function DeleteAccountForm() {
 
   return (
     <form onSubmit={onSubmit} data-xn-form="" className="max-w-sm">
+      <LoginOfForm email={user?.email} />
       <div data-xn-field="">
         <Label htmlFor="security-delete-password">{t("security.yourPassword")}</Label>
         <PasswordInput
@@ -206,7 +210,6 @@ function DeleteAccountForm() {
         <Input
           id="security-delete-confirm"
           required
-          autoComplete="off"
           value={confirmation}
           onChange={(e) => setConfirmation(e.target.value)}
         />

@@ -117,10 +117,11 @@ call="$(basename "$PWD"): ${name} $*"
 echo "$call\${CONVEX_DEPLOY_KEY:+ [key $CONVEX_DEPLOY_KEY]}\${CONVEX_LEDGER_DEPLOY_KEY:+ [ledger key]}" >> "$LOG"
 [[ -z "\${FAIL:-}" || "$call" != $FAIL ]] || exit 1
 ${then}`;
-// Convex runs `--cmd` in a shell before it pushes, and pushes nothing when the command fails.
+// Convex runs `--cmd` in a shell before it pushes, with its address in the variable the caller names, and pushes nothing when the command fails.
 const convex = tool(
   "convex",
   `while (( $# )); do
+  if [[ "$1" == --cmd-url-env-var-name ]]; then export "$2=https://service.convex.test"; fi
   if [[ "$1" == --cmd ]]; then sh -c "$2" || exit 1; fi
   shift
 done
@@ -133,7 +134,7 @@ const both = { ...service, CONVEX_LEDGER_DEPLOY_KEY: "prod:ledger|b" };
 
 function build(t, env) {
   const dir = sandbox(t, {
-    "bin/pnpm": tool("pnpm"),
+    "bin/pnpm": tool("pnpm", 'echo "portal connects to ${VITE_XENON_DEPLOYMENT_URL:-}" >> "$LOG"\n'),
     "hosted/node_modules/.bin/convex": convex,
     "hosted/node_modules/.bin/tsc": tool("tsc"),
     "hosted/ledger/convex.json": "{}",
@@ -153,8 +154,9 @@ test("Vercel builds the portal, then deploys the ledger, then the account servic
   assert.deepEqual(log, [
     "hosted: tsc --noEmit",
     "hosted: tsc --noEmit -p ledger/convex/tsconfig.json",
-    `hosted: convex ${options} --cmd bash deploy-vercel.sh before-service [key prod:service|a] [ledger key]`,
+    `hosted: convex ${options} --cmd-url-env-var-name VITE_XENON_DEPLOYMENT_URL --cmd bash deploy-vercel.sh before-service [key prod:service|a] [ledger key]`,
     "hosted: pnpm --dir web run build:hosted",
+    "portal connects to https://service.convex.test",
     `ledger: convex ${options} [key prod:ledger|b]`,
     "ledger: pushed",
     "hosted: pushed",

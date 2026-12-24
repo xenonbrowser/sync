@@ -25,7 +25,7 @@ const DANGER_STYLE = [
 const buttonVariants = cva(
   [
     "group/button inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap font-medium select-none",
-    "transition-[background-color,border-color,color,box-shadow,transform] duration-150",
+    "transition-[background-color,border-color,color,box-shadow,transform] duration-150 active:scale-[0.98]",
     "focus-visible:outline-2 focus-visible:outline-transparent focus-visible:shadow-[var(--xn-focus-ring)]",
     "disabled:pointer-events-none disabled:opacity-50 cursor-pointer",
     "motion-reduce:transition-none motion-reduce:transform-none",
@@ -54,9 +54,10 @@ const buttonVariants = cva(
           "hover:border-xn-border-strong hover:bg-xn-surface-raised hover:text-xn-text",
         ].join(" "),
         "icon-danger": [
-          "rounded-xn-md border border-xn-danger-border bg-xn-danger-bg text-xn-danger",
-          "hover:border-xn-danger hover:brightness-110",
+          "rounded-xn-md border border-transparent bg-transparent text-xn-text-muted",
+          "hover:border-xn-danger-border hover:bg-xn-danger-bg hover:text-xn-danger",
         ].join(" "),
+        "icon-primary": PRIMARY_STYLE.replace("rounded-xn-pill", "rounded-xn-md"),
       },
       size: {
         default: "min-h-10 px-5 py-2 text-sm [@media(pointer:coarse)]:min-h-11",
@@ -93,7 +94,7 @@ function Button({ className, variant, size, asChild = false, type = "button", ..
 
 export interface IconActionButtonProps extends Omit<ButtonProps, "variant" | "size" | "children" | "asChild"> {
   label: string;
-  tone?: "ghost" | "subtle" | "danger";
+  tone?: "ghost" | "subtle" | "danger" | "primary";
   size?: "icon" | "icon-sm";
   tooltipSide?: "top" | "bottom" | "left" | "right";
   tooltipAlign?: "start" | "center" | "end";
@@ -112,11 +113,10 @@ function IconActionButton({
   children,
   ...props
 }: IconActionButtonProps) {
-  const variant = tone === "danger" ? "icon-danger" : tone === "ghost" ? "icon-ghost" : "icon-subtle";
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant={variant} size={size} aria-label={label} {...props}>
+        <Button variant={`icon-${tone}`} size={size} aria-label={label} {...props}>
           {children}
         </Button>
       </TooltipTrigger>

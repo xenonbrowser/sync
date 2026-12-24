@@ -751,7 +751,7 @@ export async function flushTabEvents(events: QueuedTabEvent[]): Promise<void> {
   const hasMeaningfulOp = coalesced.some(
     (op) => op.operationType !== "activate" && !(op.operationType === "update" && op.titleOnly),
   );
-  if (hasMeaningfulOp) scheduleLocalSync();
+  if (hasMeaningfulOp) scheduleLocalSync("tabs");
 }
 
 const queueTabEvent = createMicroBatchQueue<QueuedTabEvent>(flushTabEvents);
@@ -1043,14 +1043,18 @@ async function materializeTab(objectId: string, p: TabPayload): Promise<void> {
     if (!Number.isSafeInteger(tabId) || tabId < 0) {
       throw new Error(`Invalid mapped Chromium tab ID: ${existingChromiumId}`);
     }
+    const readTab = () => chrome.tabs.get(tabId).catch(() => undefined);
+    const now = await readTab();
+    // Only what differs: setting the address a tab already has loads its page
+    // again, and what was typed there is lost.
+    const change: chrome.tabs.UpdateProperties = {
+      ...((now?.pendingUrl || now?.url) !== p.url && { url: p.url }),
+      ...(now?.pinned !== p.pinned && { pinned: p.pinned }),
+    };
     try {
-      await guard.run(() => chrome.tabs.update(tabId, { url: p.url, pinned: p.pinned }));
+      if (Object.keys(change).length > 0) await guard.run(() => chrome.tabs.update(tabId, change));
     } catch (err) {
-      const stillOpen = await chrome.tabs.get(tabId).then(
-        () => true,
-        () => false,
-      );
-      if (stillOpen) throw err;
+      if (await readTab()) throw err;
       // Closed here in the meantime: its close is captured on its own, so it
       // stays closed. A failure here would stop the whole sync (found end to
       // end). The mapping is kept: that close may still be queued, and

@@ -103,6 +103,12 @@ async function verifyAccessToken(t: Backend, token: string): Promise<string | nu
   return okSig ? payload.sub : null;
 }
 
+/** The backend as called with `token`. An invalid or expired one leaves the caller unauthenticated. */
+export async function as(t: Backend, token: string): Promise<Backend> {
+  const subject = await verifyAccessToken(t, token).catch(() => null);
+  return subject ? (t.withIdentity({ subject }) as Backend) : t;
+}
+
 export async function post(
   t: Backend,
   path: string,
@@ -110,15 +116,7 @@ export async function post(
   token?: string,
   headers: Record<string, string> = {},
 ) {
-  let target = t;
-  if (token) {
-    try {
-      const sub = await verifyAccessToken(t, token);
-      if (sub) target = t.withIdentity({ subject: sub }) as Backend;
-    } catch {
-      // Invalid or expired JWT: leave caller unauthenticated so the endpoint returns 401.
-    }
-  }
+  const target = token ? await as(t, token) : t;
   return target.fetch("/api/xenon/v1/accounts/" + path, {
     method: "POST",
     headers: {

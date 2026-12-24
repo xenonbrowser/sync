@@ -73,6 +73,11 @@ function accountRows(db: DatabaseReader, accountId: string) {
         .query("listeners")
         .withIndex("by_device", (q) => q.eq("accountId", accountId))
         .take(maxDevices),
+    profiles: () =>
+      db
+        .query("profiles")
+        .withIndex("by_account", (q) => q.eq("accountId", accountId))
+        .take(1),
     pairings: () =>
       db
         .query("pairings")
@@ -240,7 +245,7 @@ export async function startOver(ctx: MutationCtx, account: Doc<"accounts">, dele
   const { db, scheduler } = ctx;
   const { accountId } = account;
   const rows = accountRows(db, accountId);
-  for (const table of [rows.devices, rows.listeners]) await remove(db, table());
+  for (const table of [rows.devices, rows.listeners, rows.profiles]) await remove(db, table());
   await voidPairings(db, rows);
   if (deleting) {
     await eraseAccountAuth(ctx, account);
@@ -253,7 +258,6 @@ export async function startOver(ctx: MutationCtx, account: Doc<"accounts">, dele
     generation,
     kit: undefined,
     keyring: undefined,
-    profile: undefined,
     ...(deleting && { providers: undefined }),
     rotate: undefined,
     reset: undefined,
@@ -477,7 +481,6 @@ export const state = query({
     v.object({
       kit: v.union(v.null(), v.object({ kitId: v.string(), confirmed: v.boolean() })),
       rotate: v.boolean(),
-      profile: v.optional(labelled),
       devices: v.array(
         v.object({
           deviceId: v.string(),
@@ -491,12 +494,11 @@ export const state = query({
   handler: async ({ db }, args) => {
     const auth = await authenticate(db, args);
     if (!auth) return null;
-    const { kit: current, rotate, profile } = auth.account;
+    const { kit: current, rotate } = auth.account;
     const devices = await accountRows(db, args.accountId).devices();
     return {
       kit: current ? { kitId: current.kitId, confirmed: current.confirmed } : null,
       rotate: !!rotate,
-      ...(profile && { profile }),
       devices: devices.map((row) => ({
         deviceId: row.deviceId,
         active: activeGrant(row, args.generation),
@@ -603,19 +605,18 @@ export const rekey = query({
   },
 });
 
-// Set the sealed account profile (nickname and appearance), or a device's label.
+// Set a device's sealed label.
 export const describe = mutation({
-  args: { ...proof, target: v.optional(v.string()), sealed: v.string(), revision: v.number() },
+  args: { ...proof, target: v.string(), sealed: v.string(), revision: v.number() },
   returns: v.union(v.literal("accepted"), v.literal("conflict"), v.literal("denied"), v.literal("rotation_required")),
   handler: async ({ db }, { target, sealed: text, revision, ...args }) => {
     const auth = await authenticate(db, args);
     if (!auth || !sealed(text)) return "denied" as const;
     if (auth.account.rotate) return "rotation_required" as const;
-    const row = target === undefined ? null : await findDevice(db, { accountId: args.accountId, deviceId: target });
-    if (target !== undefined && !row) return "denied" as const;
-    if (revision !== ((row ? row.label : auth.account.profile)?.revision ?? 0) + 1) return "conflict" as const;
-    if (row) await db.patch(row._id, { label: { sealed: text, revision } });
-    else await db.patch(auth.account._id, { profile: { sealed: text, revision } });
+    const row = await findDevice(db, { accountId: args.accountId, deviceId: target });
+    if (!row) return "denied" as const;
+    if (revision !== (row.label?.revision ?? 0) + 1) return "conflict" as const;
+    await db.patch(row._id, { label: { sealed: text, revision } });
     return "accepted" as const;
   },
 });

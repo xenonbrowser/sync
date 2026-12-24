@@ -148,37 +148,26 @@ async function launch(label, exe) {
   return dev;
 }
 
-/** Runs `fn` on the device's extension worker entry in
- * chrome://serviceworker-internals. */
-async function withWorkerInternals(dev, fn) {
+/** Stops the device's extension service worker, as Chrome does when it is
+ * idle, and runs `fn` with a wait for its restart. The
+ * chrome://serviceworker-internals tab stays open until `fn` is done: closing
+ * a tab is an event that wakes the worker. Undefined if it did not stop. */
+async function whileWorkerStopped(dev, fn) {
   const page = await dev.ctx.newPage();
   try {
     await page.goto("chrome://serviceworker-internals/");
-    return await fn(page.locator(".serviceworker-registration", { hasText: dev.id }));
+    const registration = page.locator(".serviceworker-registration", { hasText: dev.id });
+    const reaches = (status) =>
+      waitFor(async () => (await registration.innerText()).includes(`Running Status: ${status}`), {
+        timeout: 15_000,
+        interval: 500,
+      });
+    await registration.getByRole("button", { name: "Stop" }).first().click();
+    return (await reaches("STOPPED")) ? await fn(() => reaches("RUNNING")) : undefined;
   } finally {
     await page.close();
   }
 }
-
-/** Stops the device's extension service worker, as Chrome does when it is
- * idle. True once it reports STOPPED. */
-const stopWorker = (dev) =>
-  withWorkerInternals(dev, async (registration) => {
-    await registration.getByRole("button", { name: "Stop" }).first().click();
-    return waitFor(async () => /Running Status: STOPPED/.test(await registration.innerText()), {
-      timeout: 15_000,
-      interval: 500,
-    });
-  });
-
-/** True once the device's extension service worker reports RUNNING. */
-const workerRestarted = (dev) =>
-  withWorkerInternals(dev, (registration) =>
-    waitFor(async () => /Running Status: RUNNING/.test(await registration.innerText()), {
-      timeout: 15_000,
-      interval: 500,
-    }),
-  );
 
 async function openPage(dev, url, kind) {
   if (dev.kind === "firefox") return dev.newPage(url, kind);
@@ -531,17 +520,21 @@ try {
 
     // A device that isn't connected is reported, and nothing is kept for it.
     if (b.kind === "chromium") {
-      const stopped = await stopWorker(b);
-      const wentOffline =
-        stopped &&
-        (await waitFor(async () => (await isOnline("E2E device B")) === false, { timeout: 30_000, interval: 1_000 }));
-      check("send tab: a device whose worker stopped is listed offline", wentOffline === true);
-      const offline = await sendTab(ca.popup, bId, SEND_URL);
-      check(
-        "send tab: sending to an offline device says so",
-        offline?.ok === false && offline.reason === "offline",
-        JSON.stringify(offline),
-      );
+      const stopped = await whileWorkerStopped(b, async () => {
+        const wentOffline = await waitFor(async () => (await isOnline("E2E device B")) === false, {
+          timeout: 30_000,
+          interval: 1_000,
+        });
+        check("send tab: a device whose worker stopped is listed offline", wentOffline === true);
+        const offline = await sendTab(ca.popup, bId, SEND_URL);
+        check(
+          "send tab: sending to an offline device says so",
+          offline?.ok === false && offline.reason === "offline",
+          JSON.stringify(offline),
+        );
+        return true;
+      });
+      check("send tab: B's service worker stops", stopped === true);
       // Waking B reconnects it, and the missed tab is not delivered later.
       await syncNow(cb.popup).catch(() => {});
       const back = await waitFor(async () => (await isOnline("E2E device B")) === true, {
@@ -988,12 +981,14 @@ try {
   // event itself wakes the worker, which must still capture it. The popup is
   // already rendered and only messages the worker on clicks, so nothing else
   // wakes it.
-  const workerStopped = await stopWorker(a);
-  check("worker: A's service worker stops", workerStopped === true);
-  await ca.popup.evaluate(
-    (url) => chrome.bookmarks.create({ parentId: "1", title: "Made while asleep", url }),
-    ASLEEP_BOOKMARK_URL,
-  );
+  const wokenByBookmark = await whileWorkerStopped(a, async (restarted) => {
+    await ca.popup.evaluate(
+      (url) => chrome.bookmarks.create({ parentId: "1", title: "Made while asleep", url }),
+      ASLEEP_BOOKMARK_URL,
+    );
+    return restarted();
+  });
+  check("worker: a new bookmark restarts A's stopped worker", wokenByBookmark === true);
   const asleepBookmark = await syncUntil(
     [cb.popup],
     async () => {
@@ -1003,11 +998,13 @@ try {
     90_000,
   );
   check("sync: a bookmark created while A's worker was stopped reaches B", asleepBookmark === true);
-  check("worker: A's service worker stops again", (await stopWorker(a)) === true);
-  await (await openPage(a, ASLEEP_HISTORY_URL, "page")).close();
+  const wokenByVisit = await whileWorkerStopped(a, async (restarted) => {
+    await (await openPage(a, ASLEEP_HISTORY_URL, "page")).close();
+    return restarted();
+  });
   // Visits wait for the next sync instead of starting one (history/index.ts),
   // so A is synced from here once the visit itself has restarted its worker.
-  check("worker: a page visit restarts A's stopped worker", (await workerRestarted(a)) === true);
+  check("worker: a page visit restarts A's stopped worker", wokenByVisit === true);
   const asleepVisit = await syncUntil(
     [ca.popup, cb.popup],
     async () => {
@@ -1465,7 +1462,13 @@ try {
         () => true,
         () => false,
       );
-    check("reset: the dashboard sees two approvals", approvedOk);
+    check(
+      "reset: the dashboard sees two approvals",
+      approvedOk,
+      approvedOk
+        ? ""
+        : `B shows: ${await cb.popup.locator("body").innerText()} / page shows: ${await reset.locator("main").innerText()}`,
+    );
     const pagePhrase = approvedOk ? (await reset.locator("code").first().textContent())?.trim() : undefined;
     check(
       "reset: the dashboard's key check phrase equals B's",
@@ -1842,7 +1845,7 @@ try {
     const sec = await dashboardPage("/security");
     const danger = sec.locator("section, div", { has: sec.getByText("Danger zone") }).last();
     await danger.getByLabel("Your password").fill(CURRENT_PASSWORD);
-    await danger.locator('input[type="text"]').fill("DELETE");
+    await danger.getByLabel("Type DELETE to confirm").fill("DELETE");
     await danger.getByRole("button", { name: "Delete my account" }).click();
     await sec.waitForURL(`${BASE}/login`, { timeout: 30_000 }).catch(() => {});
     check("dashboard: delete the account", new URL(sec.url()).pathname === "/login", sec.url());

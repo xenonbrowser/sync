@@ -1,15 +1,35 @@
 import { useTranslation } from "react-i18next";
-import { Archive, Building2, Clock, Download, Fingerprint, KeyRound, Laptop, Link2, Lock, Mail } from "lucide-react";
+import {
+  Archive,
+  Building2,
+  Clock,
+  Download,
+  Fingerprint,
+  Image,
+  KeyRound,
+  Laptop,
+  Link2,
+  Lock,
+  Mail,
+  UserRound,
+} from "lucide-react";
 import { formatNumber } from "@/i18n/format";
 import { IconActionButton } from "@/components/ui/button";
 import { formatBytes } from "@/util/format-bytes";
 import type { Inventory } from "../api";
-import { EraseRow, InventoryView, Row, Rows, Section } from "../ui";
+import type { AccountProfile } from "../live";
+import { pictureUrl } from "../picture";
+import { useHostedSession } from "../session";
+import { InventoryView, Row, Rows, Section } from "../ui";
 
 /** Saves the inventory the service just reported. Encrypted records and files
  * export from an installed app, which can decrypt them. */
-function download(inventory: Inventory) {
-  const body = JSON.stringify({ exportedAt: new Date().toISOString(), inventory }, null, 2);
+function download(inventory: Inventory, { name, image }: AccountProfile) {
+  const body = JSON.stringify(
+    { exportedAt: new Date().toISOString(), inventory, name, picture: image && pictureUrl(image) },
+    null,
+    2,
+  );
   const url = URL.createObjectURL(new Blob([body], { type: "application/json" }));
   const link = document.createElement("a");
   link.href = url;
@@ -20,9 +40,10 @@ function download(inventory: Inventory) {
 
 const PROVIDERS = ["convex", "resend", "vercel", "posthog"] as const;
 
-/** Account inventory and sub-processors, plus account deletion. */
+/** Account inventory and sub-processors. */
 export default function Privacy() {
   const { t } = useTranslation();
+  const { profile } = useHostedSession().account;
   return (
     <InventoryView title={t("hosted.privacy.title")}>
       {(inventory) => (
@@ -33,7 +54,7 @@ export default function Privacy() {
               <IconActionButton
                 label={t("hosted.privacy.export")}
                 tooltipAlign="end"
-                onClick={() => download(inventory)}
+                onClick={() => download(inventory, profile)}
               >
                 <Download aria-hidden="true" />
               </IconActionButton>
@@ -68,8 +89,19 @@ export default function Privacy() {
                 title={t("hosted.overview.email")}
                 status={t(inventory.email ? "hosted.privacy.emailKept" : "hosted.email.none")}
               />
+              <Row icon={UserRound} title={t("hosted.account.name")} status={profile.name ?? t("hosted.email.none")} />
+              <Row
+                icon={Image}
+                title={t("hosted.picture.title")}
+                status={t(profile.image ? "hosted.picture.set" : "hosted.email.none")}
+              />
               <Row icon={Clock} title={t("hosted.privacy.sessions")} status={t("hosted.privacy.sessionsValue")} />
-              <Row icon={Laptop} title={t("hosted.overview.devices")} status={formatNumber(inventory.devices)} />
+              <Row
+                icon={Laptop}
+                title={t("hosted.overview.devices")}
+                meta={t("hosted.privacy.devicesMeta")}
+                status={formatNumber(inventory.devices)}
+              />
               <Row
                 icon={Lock}
                 title={t("hosted.privacy.content")}
@@ -92,11 +124,6 @@ export default function Privacy() {
                   meta={t(`hosted.privacy.provider.${name}Meta`)}
                 />
               ))}
-            </Rows>
-          </Section>
-          <Section title={t("hosted.erase.deleteHeading")} danger>
-            <Rows label={t("hosted.erase.deleteHeading")}>
-              <EraseRow kind="delete" />
             </Rows>
           </Section>
         </>

@@ -1,16 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Regression test for the P2-6b idle-tick optimization: every runSyncCycle
-// feeds lastLocalSyncFire, so a local burst right after an alarm/WS/manual
-// cycle respects the min-interval instead of firing a duplicate cycle
-// ~250ms later.
-//
-// (A companion P1-5 proposal — skipping the authoritative
-// countPendingOperations() when uploadPending proves a clean drain — was
-// measured at 1 IDB read saved per idle tick but REVERTED: it broke the
-// existing "never skips while the upload queue is non-empty" invariant,
-// since count() observes rows upload's filtered fetch cannot. See the
-// before/after report.)
+// feeds lastSyncAt, so a local burst right after an alarm/WS/manual
+// cycle respects the min-interval instead of firing a duplicate cycle.
 
 vi.stubGlobal("chrome", {
   storage: {
@@ -77,7 +69,7 @@ describe("idle tick skip optimizations", () => {
     engine.resetLocalSyncStateForTesting();
   });
 
-  it("P2-6b: a local nudge right after an alarm cycle is throttled, not prompt", async () => {
+  it("keeps a local change its distance from an alarm cycle that just ran", async () => {
     vi.useFakeTimers();
     try {
       await engine.runSyncCycle();

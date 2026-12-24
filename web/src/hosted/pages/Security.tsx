@@ -4,13 +4,14 @@ import { Clock, KeyRound, Link2, Mail, MailX, Plus, ShieldAlert, Trash2, Unlink 
 import { toast } from "sonner";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { IconActionButton } from "@/components/ui/button";
 import { errorText } from "@/i18n/errors";
 import { formatDate, formatDateTime, formatNumber } from "@/i18n/format";
 import { OAUTH_PROVIDERS, type Inventory, type OAuthProvider } from "../api";
 import { ProviderIcon } from "../ProviderIcon";
 import { useHostedSession, useSignInMethods } from "../session";
-import { EmailCodeForm, EraseRow, HandoffButton, InventoryView, Row, Rows, Section } from "../ui";
+import { EmailCodeForm, HandoffButton, InventoryView, Row, Rows, Section } from "../ui";
 
 type Pending =
   | { kind: "passkey"; id: string; alias: string }
@@ -191,8 +192,7 @@ function Email({ inventory, onRemove }: { inventory: Inventory; onRemove: (targe
                   label={t(inventory.email ? "hosted.security.changeEmail" : "hosted.security.addEmail")}
                   size="icon-sm"
                   tooltipAlign="end"
-                  aria-expanded={editing}
-                  onClick={() => setEditing((open) => !open)}
+                  onClick={() => setEditing(true)}
                 >
                   <Mail aria-hidden="true" />
                 </IconActionButton>
@@ -212,18 +212,25 @@ function Email({ inventory, onRemove }: { inventory: Inventory; onRemove: (targe
           }
         />
       </Rows>
-      {editing && (
-        <EmailCodeForm
-          idPrefix="security-email"
-          requestLabel={t("hosted.email.send")}
-          request={requestAttachCode}
-          verify={async (challenge, code) => {
-            await attachEmail(challenge, code);
-            setEditing(false);
-            toast.success(t("hosted.security.emailSaved"));
-          }}
-        />
-      )}
+      <Dialog open={editing} onOpenChange={setEditing}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t(inventory.email ? "hosted.security.changeEmail" : "hosted.security.addEmail")}</DialogTitle>
+          </DialogHeader>
+          <EmailCodeForm
+            className="w-full"
+            idPrefix="security-email"
+            focusOnOpen
+            requestLabel={t("hosted.email.send")}
+            request={requestAttachCode}
+            verify={async (challenge, code) => {
+              await attachEmail(challenge, code);
+              setEditing(false);
+              toast.success(t("hosted.security.emailSaved"));
+            }}
+          />
+        </DialogContent>
+      </Dialog>
     </Section>
   );
 }
@@ -297,11 +304,6 @@ export default function Security() {
                     title={t("hosted.recovery.kit")}
                     actions={<HandoffButton action="recover" label={t("hosted.handoff.recover")} />}
                   />
-                </Rows>
-              </Section>
-              <Section title={t("hosted.erase.heading")} danger>
-                <Rows label={t("hosted.erase.heading")}>
-                  <EraseRow kind="reset" />
                 </Rows>
               </Section>
             </>

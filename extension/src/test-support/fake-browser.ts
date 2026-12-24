@@ -111,7 +111,12 @@ export function createFakeBrowser(kind: BrowserKind = "chromium") {
       onClicked: events.unused,
       onClosed: events.unused,
     },
-    permissions: { contains: async () => true, onAdded: events.unused, onRemoved: events.unused },
+    permissions: {
+      contains: async () => true,
+      remove: async () => true,
+      onAdded: events.unused,
+      onRemoved: events.unused,
+    },
     windows: {
       WINDOW_ID_NONE: -1,
       getAll: async () => [...windows.values()],

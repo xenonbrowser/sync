@@ -333,6 +333,11 @@ async function route(ctx: ActionCtx, request: Request, path: string, rp: Relying
   if (path === "begin")
     return body.purpose === "register" || body.purpose === "login" ? beginPasskey(ctx, body.purpose, rp) : denied();
   if (!sessionId || typeof body.accountId !== "string" || !id.test(body.accountId)) return denied();
+  if (path === "renew") {
+    const renewed = await ctx.runMutation(internal.auth.renew, { sessionId, accountId: body.accountId });
+    if (renewed === "capacity") return Response.json({ error: renewed }, { status: 409 });
+    return renewed === "denied" ? denied() : Response.json(renewed);
+  }
   const result = await ctx.runMutation(internal.accounts.manage, {
     sessionId,
     accountId: body.accountId,

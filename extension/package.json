@@ -12,7 +12,7 @@
     "test": "vitest run",
     "design:check": "export VITE_XENON_ACCOUNTS_URL=https://accounts.example.test VITE_XENON_DEPLOYMENT_URL=https://deployment.example.test; vite build && TARGET=firefox vite build && node scripts/design-check.mjs",
     "test:e2e": "node e2e/sync.e2e.mjs",
-    "test:e2e:hosted": "export VITE_XENON_ACCOUNTS_URL=https://accounts.example.test VITE_XENON_DEPLOYMENT_URL=https://deployment.example.test; vite build && pnpm --dir ../web run build:hosted && node e2e/hosted.e2e.mjs"
+    "test:e2e:hosted": "export VITE_XENON_ACCOUNTS_URL=https://accounts.example.test VITE_XENON_DEPLOYMENT_URL=https://deployment.example.test; vite build && pnpm --dir ../web run build:hosted && node e2e/hosted-backend.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "^2.4.0",

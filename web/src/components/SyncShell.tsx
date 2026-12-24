@@ -86,7 +86,7 @@ export const syncShell: ShellConfig = {
     { label: "layout.groupSync", items: syncNavItems },
     { label: "layout.groupRecovery", items: recoveryNavItems },
   ],
-  security: { to: "/security", key: "nav.security", icon: ShieldCheck },
+  settings: { to: "/security", key: "nav.security", icon: ShieldCheck },
   useSignOut,
   AccountMenuItems: LockVaultItem,
   HeaderActions: SyncHeaderActions,

@@ -166,6 +166,10 @@ async function launch() {
       `--load-extension=${DIST}`,
       "--no-first-run",
       "--no-default-browser-check",
+      // Chrome drops the extension's process to background priority while none of its
+      // pages is in front, whatever --disable-renderer-backgrounding says. On a busy
+      // computer its windows then take many seconds to open.
+      "--disable-features=PMProcessPriorityPolicy",
       `--host-resolver-rules=${HOSTS.map((host) => `MAP ${host} ${address}`).join(",")},MAP * ~NOTFOUND`,
       `--ignore-certificate-errors-spki-list=${spki}`,
     ],
@@ -210,10 +214,6 @@ async function authenticator(dev, credentials = []) {
 async function signIn(dev, passkeys) {
   dev.portal = await opens(dev, () => dev.popup.locator("#use-hosted").click());
   await authenticator(dev, passkeys);
-  await usePasskey(dev);
-}
-
-async function usePasskey(dev) {
   await dev.portal.getByRole("button", { name: "Sign in with a passkey" }).click();
   await dev.portal.getByRole("link", { name: "Devices" }).first().waitFor();
 }
@@ -294,6 +294,24 @@ const has = (dev, url, count) =>
     [url, count],
   );
 
+/** Resolves once the folder called `title` holds exactly `titles` in this order; false when that never happens. */
+const holds = (dev, title, titles) =>
+  dev.popup.evaluate(
+    ([name, wanted]) =>
+      new Promise((resolve) => {
+        const look = async () => {
+          const [found] = (await chrome.bookmarks.search({ title: name })).filter(({ url }) => !url);
+          const inside = found ? await chrome.bookmarks.getChildren(found.id) : [];
+          if (JSON.stringify(inside.map((item) => item.title)) === JSON.stringify(wanted)) resolve(true);
+        };
+        const { onCreated, onRemoved, onMoved } = chrome.bookmarks;
+        for (const event of [onCreated, onRemoved, onMoved]) event.addListener(look);
+        AbortSignal.timeout(30_000).addEventListener("abort", () => resolve(false));
+        void look();
+      }),
+    [title, titles],
+  );
+
 async function restorePoints(dev) {
   await reopen(dev);
   await dev.popup.locator("#open-restore-points").click();
@@ -332,12 +350,12 @@ async function run() {
   const early = fromExtension();
   check("no request from the extension before opting in", early.length === 0, early.join(", "));
 
-  // --- Sign up without an email address, and set up ---
+  // --- Sign up with a passkey only, and set up ---
   a.portal = await opens(a, () => a.popup.locator("#use-hosted").click());
   await authenticator(a);
   await a.portal.getByRole("button", { name: "Create an account", exact: true }).click();
-  await act(a, "Create an account without email");
-  await a.portal.getByText("Not set up").waitFor();
+  await act(a, "Create with a passkey");
+  await a.portal.getByRole("heading", { name: "Set up your first device" }).waitFor();
   a.window = await handoff(a, "Set up in Xenon");
   await a.window.locator("#deviceName").fill("Kitchen laptop");
   await a.window.getByRole("button", { name: "Set up" }).click();
@@ -345,9 +363,20 @@ async function run() {
   const kits = [join(WORK, "kit-1.txt"), join(WORK, "kit-2.txt")];
   const kit = await saveKit(a.window, kits[0]);
   check("sign up with a passkey only, set up, and check the saved kit", true);
-  await a.portal.getByRole("button", { name: "Refresh" }).first().click();
-  await a.portal.getByText("Confirmed", { exact: true }).waitFor();
-  check("the portal shows the keys and the checked kit", true);
+  await a.portal.getByRole("heading", { name: "Syncing is off" }).waitFor();
+  check("the open portal shows the checked kit by itself", true);
+  await a.portal.getByRole("button", { name: "Account", exact: true }).click();
+  await a.portal.getByRole("menuitem", { name: "Account", exact: true }).click();
+  await a.portal.getByRole("textbox", { name: "Name" }).fill("Weekend projects");
+  await a.portal.getByRole("button", { name: "Save the name" }).click();
+  await a.portal.getByRole("button", { name: "Account Weekend projects" }).waitFor();
+  await a.portal.getByRole("button", { name: "Change the picture" }).click();
+  await a.portal.getByRole("button", { name: "Rocket", exact: true }).click();
+  await a.portal.getByRole("button", { name: "Remove the picture" }).waitFor();
+  await reopen(a);
+  await a.popup.locator("img.account-picture").waitFor();
+  await a.popup.getByText("Weekend projects").waitFor();
+  check("a name and picture chosen at the portal show in the extension", true);
 
   // --- A second profile: denied, cancelled, then approved ---
   const passkeys = await a.passkeys();
@@ -456,19 +485,76 @@ async function run() {
   await visit(b, "Vault");
   let approval = await handoff(b, "Unlock with Xenon");
   await approval.locator("#approve:enabled").click();
-  await b.portal.getByRole("button", { name: "Lock", exact: false }).first().waitFor();
+  await b.portal.getByRole("button", { name: "Lock vault" }).waitFor();
   check("the Vault opens only after approval in the extension", true);
   await b.portal.getByText("Rowing club").first().waitFor();
   const fromPortal = "https://portal.example.test/";
   await act(b, "Add bookmark");
-  await b.portal.locator("#hosted-bm-title").fill("Harbour master");
-  await b.portal.locator("#hosted-bm-url").fill(fromPortal);
+  await b.portal.locator("#hosted-item-title").fill("Harbour master");
+  await b.portal.locator("#hosted-item-url").fill(fromPortal);
   await act(b, "Save");
   await b.portal.getByText("Harbour master").first().waitFor();
   check(
     "a bookmark added at the portal reaches both browsers",
     (await has(b, fromPortal, 1)) && (await has(a, fromPortal, 1)),
   );
+  const slipway = "https://slipway.example.test/";
+  await b.portal.getByRole("button", { name: /^All bookmarks/ }).click();
+  await addBookmark(a, { title: "Slipway", url: slipway });
+  check("a bookmark added in one browser reaches the other", await has(b, slipway, 1));
+  await b.portal.getByText("Slipway").first().waitFor();
+  check("a bookmark added in the other browser appears in the open Vault", true);
+  const left = async (urls) => {
+    const found = [a, b].flatMap((dev, i) =>
+      urls.map(async (url) => ((await has(dev, url, 0)) ? [] : [`${"AB"[i]} still has ${url}`])),
+    );
+    return (await Promise.all(found)).flat().join(", ");
+  };
+  const pick = async (first, ...more) => {
+    await b.portal.getByRole("button", { name: /^All bookmarks/ }).click();
+    // A click on a row ends the selection before it.
+    await b.portal.getByRole("row", { name: first }).click();
+    for (const title of more) await b.portal.getByRole("checkbox", { name: `Select ${title}` }).click();
+  };
+  await pick("Harbour master", "Slipway");
+  await act(b, "Move to…");
+  await b.portal.getByRole("combobox", { name: "Folder" }).click();
+  await b.portal.getByRole("option", { name: /Tide tables$/ }).click();
+  await act(b, "Move");
+  await b.portal.getByText("Moved to Tide tables.").waitFor();
+  check(
+    "bookmarks moved together at the portal keep their order in both browsers",
+    (await holds(b, folder.title, ["Lighthouse", "Harbour master", "Slipway"])) &&
+      (await holds(a, folder.title, ["Lighthouse", "Harbour master", "Slipway"])),
+  );
+
+  // --- One folder of a restore point, from the timeline ---
+  await restorePoints(a);
+  await a.popup.getByRole("button", { name: "Create restore point" }).click();
+  await a.popup.locator("ul.restore-points li", { hasText: "Manual" }).nth(1).getByRole("button").first().waitFor();
+  await pick("Lighthouse", "Harbour master", "Ferry times");
+  await act(b, "Delete");
+  await act(b, "Remove");
+  const kept = await left([onlyA, fromPortal, shared]);
+  check("bookmarks deleted together at the portal go from both browsers", kept === "", kept);
+  await visit(b, "Backups");
+  await b.portal.getByText("3 deleted").waitFor();
+  await b.portal.getByText("Ferry times").waitFor();
+  const restore = await handoff(b, "Restore Tide tables in Xenon");
+  await restore.locator("button:enabled", { hasText: /^Restore$/ }).click();
+  await restore.locator("#modal-confirm").click();
+  await restore.getByText("Done.", { exact: true }).waitFor();
+  check(
+    "one folder comes back in both browsers and the rest stays as it is",
+    (await holds(b, folder.title, ["Lighthouse", "Harbour master", "Slipway"])) &&
+      (await holds(a, folder.title, ["Lighthouse", "Harbour master", "Slipway"])) &&
+      (await left([shared])) === "",
+  );
+  await visit(b, "Overview");
+  await b.portal.getByRole("heading", { name: "Everything is in sync" }).waitFor();
+  const orbit = b.portal.getByRole("list", { name: "Devices", exact: true });
+  await orbit.getByText("Online").nth(1).waitFor();
+  check("Overview shows both browsers online, named and in sync", await orbit.getByText("Hallway tablet").isVisible());
   await visit(b, "Devices");
   await act(b, "Rename Hallway tablet");
   await b.portal.locator("#hosted-device-name").fill("Study tablet");
@@ -477,14 +563,13 @@ async function run() {
   await settings(a);
   check("a rename at the portal reaches the other browser", (await accountText(a)).includes("Study tablet"));
   await b.portal.reload();
-  await usePasskey(b);
   await visit(b, "Devices");
   await b.portal.getByText("Device 1").waitFor();
   check("leaving the page locks the Vault", (await b.portal.getByText("Study tablet").count()) === 0);
   await visit(b, "Vault");
   approval = await handoff(b, "Unlock with Xenon");
   await approval.locator("#deny").click();
-  await b.portal.getByText("Vault unlock was cancelled.").waitFor();
+  await b.portal.getByText("Cancelled in Xenon.").waitFor();
   check("a refused unlock leaves the Vault locked", true);
 
   // --- Export ---
@@ -536,7 +621,7 @@ async function run() {
   const codes = [kit, kit2, kit3].map((text) => /^Code: (.+)$/m.exec(text)[1]);
   const secrets = [
     "Kitchen laptop,Hallway tablet,Study tablet,Attic desktop".split(","),
-    "Tide tables,Lighthouse,Ferry times,Rowing club,Harbour master,Harbour news".split(","),
+    "Tide tables,Lighthouse,Ferry times,Rowing club,Harbour master,Harbour news,Slipway".split(","),
     [shared, onlyA, onlyB, fromPortal, news.url()].map((url) => new URL(url).host),
     codes,
     codes.map((code) => code.replace(/[ -]/g, "")),

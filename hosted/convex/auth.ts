@@ -13,6 +13,8 @@ import {
   oauthProviders,
   random,
   relyingParty,
+  renewableMs,
+  renewedLimit,
   sessionLimit,
   sessionMaxLifetimeSeconds,
   sessionMs,
@@ -153,14 +155,32 @@ export const createAuthAccount = internalMutation({
   },
 });
 
-// Ends one session: its @convex-dev/auth session and its proof row.
-export async function endSession(ctx: MutationCtx, sessionId: string) {
-  await ctx.runMutation(components.auth.public.revokeSessions, { sessionIds: [sessionId] });
-  const proof = await ctx.db
+const proofOf = (db: DatabaseReader, sessionId: string) =>
+  db
     .query("sessionProofs")
     .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
     .unique();
-  if (proof) await ctx.db.delete(proof._id);
+
+// The account's live sessions, the one closest to expiry first.
+const liveProofs = (db: DatabaseReader, accountId: string) =>
+  db.query("sessionProofs").withIndex("by_account", (q) => q.eq("accountId", accountId).gt("expiresAt", Date.now()));
+
+// Ends one session: its @convex-dev/auth session and its proof row.
+async function endSession(ctx: MutationCtx, proof: Doc<"sessionProofs">) {
+  await ctx.runMutation(components.auth.public.revokeSessions, { sessionIds: [proof.sessionId] });
+  await ctx.db.delete(proof._id);
+}
+
+// The live sessions that go back to the same sign-in as this one, itself included.
+async function sameSignIn(db: DatabaseReader, own: Doc<"sessionProofs">) {
+  const root = (proof: Doc<"sessionProofs">) => proof.root ?? proof.sessionId;
+  return (await liveProofs(db, own.accountId).collect()).filter((proof) => root(proof) === root(own));
+}
+
+// Signs out: ends the session with every one renewed from the same sign-in.
+export async function signOut(ctx: MutationCtx, sessionId: string) {
+  const own = await proofOf(ctx.db, sessionId);
+  if (own) for (const proof of await sameSignIn(ctx.db, own)) await endSession(ctx, proof);
 }
 
 const ceremonyOf = (db: DatabaseReader, digest: string) =>
@@ -173,6 +193,8 @@ const sessionReply = v.object({
   accountId: v.string(),
   token: v.string(),
   expiresAt: v.number(),
+  // When a strong session can be renewed. Absent once it cannot.
+  renewAt: v.optional(v.number()),
   method: authMethod,
   scope: v.literal("manage"),
 });
@@ -185,22 +207,27 @@ async function recordSessionProof(
   account: Doc<"accounts">,
   tokens: { accessToken: string; refreshTokenExpiresAt: number },
   method: AuthMethod,
+  renewed?: Doc<"sessionProofs">,
 ) {
-  const provedAt = Math.floor(Date.now() / 1000) * 1000;
-  const sessionId = decodeJwtSubject(tokens.accessToken);
-  const expiresAt = Math.min(tokens.refreshTokenExpiresAt, provedAt + sessionMs);
+  const issuedAt = Math.floor(Date.now() / 1000) * 1000;
+  // A renewal proves nothing new: it keeps the time of the sign-in.
+  const provedAt = renewed?.provedAt ?? issuedAt;
+  const last = provedAt + renewableMs;
+  const expiresAt = Math.min(tokens.refreshTokenExpiresAt, issuedAt + sessionMs(method), last);
   await ctx.db.insert("sessionProofs", {
     accountId: account.accountId,
-    sessionId,
+    sessionId: decodeJwtSubject(tokens.accessToken),
     method,
     provedAt,
+    ...(renewed && { root: renewed.root ?? renewed.sessionId }),
     expiresAt,
   });
-  await count(ctx.db, `sessions.${method}`);
+  if (!renewed) await count(ctx.db, `sessions.${method}`);
   return {
     accountId: account.accountId,
     token: tokens.accessToken,
     expiresAt,
+    ...(isStrong(method) && expiresAt < last && { renewAt: issuedAt + sessionMs(method) / 2 }),
     method,
     scope: "manage" as const,
   };
@@ -212,17 +239,12 @@ async function openExistingSession(
   method: AuthMethod,
   componentPath: string,
 ) {
-  const now = Date.now();
-  // Ascending expiry, so the first weak row is the weak session closest to expiry.
-  const live = await ctx.db
-    .query("sessionProofs")
-    .withIndex("by_account", (q) => q.eq("accountId", account.accountId).gt("expiresAt", now))
-    .take(sessionLimit);
+  const live = await liveProofs(ctx.db, account.accountId).take(sessionLimit);
   if (live.length >= sessionLimit) {
     // A strong sign-in displaces a weak session, so a mailbox alone cannot lock the owner out.
     const displaced = isStrong(method) && live.find((proof) => !isStrong(proof.method));
     if (!displaced) return "capacity" as const;
-    await endSession(ctx, displaced.sessionId);
+    await endSession(ctx, displaced);
   }
   const tokens = await ctx.runMutation(components.auth.public._internal_dangerous_signIn, {
     claims: { method, profile: {} },
@@ -232,6 +254,30 @@ async function openExistingSession(
   });
   return recordSessionProof(ctx, account, tokens, method);
 }
+
+// Replaces a strong session before it expires, up to renewableMs after its sign-in. The old one stays for as long as a
+// ceremony or handoff it began, so a lost reply can be retried and a request already on its way still counts.
+export const renew = internalMutation({
+  args: { sessionId: v.string(), accountId: v.string() },
+  returns: v.union(v.literal("denied"), v.literal("capacity"), sessionReply),
+  handler: async (ctx, { sessionId, accountId }): Promise<"denied" | "capacity" | SessionReply> => {
+    const account = await signedIn(ctx, sessionId, "strong", accountId);
+    const proof = await proofOf(ctx.db, sessionId);
+    if (!account || !proof || proof.method === "email" || proof.method === "handoff") return "denied";
+    // One over the limit while the old session runs out.
+    if ((await liveProofs(ctx.db, accountId).take(sessionLimit + 1)).length > sessionLimit) return "capacity";
+    // One sign-in must not take the places of the others.
+    if ((await sameSignIn(ctx.db, proof)).length >= renewedLimit) return "capacity";
+    const tokens = await ctx.runMutation(components.auth.public._internal_dangerous_signIn, {
+      claims: { method: proof.method, profile: {} },
+      componentPath: proof.method === "passkey" ? "authPasskey" : providerConfig[proof.method].componentPath,
+      userId: account._id,
+      ...authTtl,
+    });
+    await ctx.db.patch(proof._id, { expiresAt: Math.min(proof.expiresAt, Date.now() + challengeMs) });
+    return recordSessionProof(ctx, account, tokens, proof.method, proof);
+  },
+});
 
 // --- Passkey flows backed by @convex-dev/auth's passkey & core components ---
 
@@ -652,10 +698,7 @@ export const beginHandoff = internalMutation({
   returns: v.union(v.literal("denied"), v.literal("authorized")),
   handler: async (ctx, { sessionId, accountId, verifier, rpId }) => {
     const account = await signedIn(ctx, sessionId, undefined, accountId);
-    const proof = await ctx.db
-      .query("sessionProofs")
-      .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
-      .unique();
+    const proof = await proofOf(ctx.db, sessionId);
     if (!account || proof?.method === "handoff" || (await ceremonyOf(ctx.db, verifier))) return "denied" as const;
     await ctx.db.insert("passkeyCeremonies", {
       digest: verifier,

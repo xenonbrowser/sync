@@ -206,24 +206,24 @@ Chromium profiles against a local Convex backend: opting in, a passkey-only
 sign-up, setup and the kit check, a second browser that is denied, cancelled
 and approved, merging bookmarks both browsers had, sharing and sending tabs, a
 restore point made in one browser and restored in the other, the portal's Vault
-with a new bookmark and a rename, export, removal with a key change,
+with a new bookmark, several moved and deleted together, one folder restored
+from the timeline and a rename, export, removal with a key change,
 disconnecting, and recovery with the kit. It checks that the extension sends
 nothing before opting in or after disconnecting, and that no request holds a
 kit, a device name, a bookmark or a tab. It resolves every other host to
 nothing. Sign-in with Apple, Google, GitHub and email needs a provider and is
-covered by [Hosted tests](docs/testing.md#hosted-accounts-hosted). CI doesn't
-run it.
+covered by [Hosted tests](docs/testing.md#hosted-accounts-hosted).
 
 ```bash
-# from hosted/, in a fresh local checkout with no deployment configured
-export CONVEX_AGENT_MODE=anonymous
-pnpm exec convex dev --once   # stops at the unset AUTH_* variables; set them as in docs/testing.md
-pnpm exec convex env set XENON_RP_ID account.xenonbrowser.com
-pnpm exec convex env set XENON_REGISTRATION true
-pnpm exec convex dev          # leave it running
-# in another shell, from extension/
+# from extension/
 XENON_SYNC_E2E_BROWSER=/usr/bin/chromium pnpm run test:e2e:hosted
 ```
+
+It starts the backend in `hosted/` and removes it at the end, downloading the
+version pinned in `extension/e2e/hosted-backend.mjs` the first time. It stops
+if `hosted/` already has a deployment configured. CI runs it whenever the
+extension, the web code or the account service changes. Run it with nothing
+else busy: on an overloaded computer its waits can time out.
 
 ### Web dashboard
 
@@ -232,7 +232,8 @@ cd web
 pnpm run typecheck
 pnpm test
 pnpm run build
-VITE_XENON_ACCOUNTS_URL=https://accounts.example.test pnpm run build:hosted  # the Xenon Account portal
+# the Xenon Account portal
+VITE_XENON_ACCOUNTS_URL=https://accounts.example.test VITE_XENON_DEPLOYMENT_URL=https://deployment.example.test pnpm run build:hosted
 pnpm run design:static  # export pinned @xenonbrowser/design static assets
 pnpm exec playwright-core install --with-deps chromium  # one-time browser install before offline audit
 pnpm run design:check   # offline browser audit (CSP, light/dark, RTL, 200% text, subpath, phone/Duo viewports)
@@ -279,10 +280,10 @@ their own.
 Every pull request, every push to `main` and every manual run runs
 [`ci.yml`](.github/workflows/ci.yml), following
 [CI.md](https://github.com/MaudeCode/.github/blob/main/CI.md) in MaudeCode/.github.
-[`.github/ci-suites.json`](.github/ci-suites.json) routes changed paths to six
+[`.github/ci-suites.json`](.github/ci-suites.json) routes changed paths to seven
 suites. The Rust `server` and Convex `hosted` jobs are independent. Changes
-to `hosted/`, `extension/` or `web/` select their own suite and `js` for
-lint and formatting. The `cargo audit` and `pnpm audit` jobs belong to no
+to `hosted/`, `extension/` or `web/` select their own suite, `js` for
+lint and formatting, and `e2e`, which runs the three together in Chromium. The `cargo audit` and `pnpm audit` jobs belong to no
 suite: every run runs both, whatever changed. The shared protocol fixture also
 selects `hosted` and `server`. The `conformance` suite compares the outcomes
 both of those jobs publish across all
@@ -294,10 +295,10 @@ scripts and the portal's Vercel build, whose [contract tests](docs/testing.md#de
 and a manual run, run them all. Each pull request uses its full diff from
 the merge base. A documentation-only push to a PR that already changes
 `server/Cargo.toml` still selects the server suite. Dependabot follows the
-same rules. The root package manifest and Node version select all six suites
+same rules. The root package manifest and Node version select all seven suites
 because the server test rules also use the pinned Node toolchain. The pnpm
-lockfile and workspace configuration select `extension`, `web`, `hosted` and
-`js` but not `server` or `conformance`, so a design update does not run the
+lockfile and workspace configuration select `extension`, `web`, `hosted`, `e2e`
+and `js` but not `server` or `conformance`, so a design update does not run the
 Rust tests. `third-party-licenses.ts` selects the two clients and `js`.
 `server/Cargo.lock` selects only `server`.
 

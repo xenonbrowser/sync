@@ -690,7 +690,7 @@
     "message": "为此标签页解锁保管库？"
   },
   "approve_unlockBody": {
-    "message": "在你锁定之前，此页面可以查看和编辑已同步的书签、标签页和设备名称。你的密钥始终保留在 Xenon Sync 中。"
+    "message": "在你锁定之前，此页面可以查看和编辑已同步的书签、标签页和设备名称，并查看你的书签备份。你的密钥始终保留在 Xenon Sync 中。"
   },
   "approve_unlock": {
     "message": "解锁"
@@ -706,6 +706,24 @@
   },
   "approve_delete": {
     "message": "删除文件夹"
+  },
+  "approve_deleteItemsTitle": {
+    "message": "删除 {items} 个项目？"
+  },
+  "approve_deleteItemsBody": {
+    "message": "它们将从此处和你已连接的设备上删除，文件夹中的全部内容也会一并删除。"
+  },
+  "approve_deleteItems": {
+    "message": "删除"
+  },
+  "approve_linksTitle": {
+    "message": "检查你的链接？"
+  },
+  "approve_linksBody": {
+    "message": "此浏览器会询问每个网站该页面是否仍然存在（书签数：{items}）。与任何访问一样，网站会看到你的 IP 地址。Xenon 不会得知任何信息。浏览器可能会请求访问所有网站的权限，检查结束后会归还。"
+  },
+  "approve_links": {
+    "message": "检查链接"
   },
   "hosted_title": {
     "message": "Xenon Account"

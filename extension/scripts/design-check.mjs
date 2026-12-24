@@ -132,6 +132,11 @@ async function inspectPage() {
   for (const node of document.querySelectorAll("button, a, input, select, textarea, summary")) {
     const name = node.ariaLabel || node.labels?.[0]?.innerText || node.innerText;
     if (node.checkVisibility() && !name?.trim()) issues.push(`Unnamed control ${node.outerHTML.slice(0, 120)}`);
+    if (
+      node.matches("input:not([type=checkbox], [type=radio], [type=file]), textarea") &&
+      !node.getAttribute("autocomplete")
+    )
+      issues.push(`Autofill is not told what this is for: ${node.outerHTML.slice(0, 120)}`);
   }
   if (
     document.querySelector("[data-xn-font]") &&

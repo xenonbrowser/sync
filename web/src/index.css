@@ -3,7 +3,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@xenonbrowser/design/styles/index.css";
-@import "sonner/dist/styles.css";
+@import "sonner/dist/styles.css" layer(base);
 
 @custom-variant dark (&:is([data-xn-theme="dark"] *, :root:not([data-xn-theme="light"]) *));
 
@@ -53,7 +53,7 @@
   --color-foreground: var(--xn-color-text);
   --color-card: var(--xn-color-surface-glass);
   --color-card-foreground: var(--xn-color-text);
-  --color-popover: var(--xn-color-surface-overlay);
+  --color-popover: var(--xn-color-surface-raised);
   --color-popover-foreground: var(--xn-color-text);
   --color-primary: var(--xn-color-accent);
   --color-primary-foreground: var(--xn-color-accent-text);
@@ -123,16 +123,16 @@
     overflow: hidden !important;
     overscroll-behavior: contain;
   }
+}
+
+@layer components {
   /* Bind Sonner toast theme variables in external CSS so production CSP (`style-src 'self'`) never drops toast styling. */
   [data-sonner-toaster] {
-    --normal-bg: var(--xn-color-surface-overlay);
+    --normal-bg: var(--xn-color-surface-raised);
     --normal-text: var(--xn-color-text);
     --normal-border: var(--xn-color-border);
     --border-radius: var(--xn-radius-lg);
   }
-}
-
-@layer components {
   /* Brand badge wraps the packaged @xenonbrowser/design symbol with Xenon's surface tokens and ambient glow. */
   .xn-brand-badge {
     display: inline-flex;

@@ -16,6 +16,7 @@ const tabsCreate = vi.fn(async (props: chrome.tabs.CreateProperties) => {
   tabs: {
     query: async () => [],
     create: tabsCreate,
+    get: vi.fn(async (id: number) => ({ id })),
     update: vi.fn(async () => ({})),
     onCreated: { addListener: vi.fn() },
     onUpdated: { addListener: vi.fn() },

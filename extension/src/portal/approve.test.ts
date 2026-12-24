@@ -23,9 +23,10 @@ async function loadApprovePage(kind: string) {
     addEventListener: (type: string, listener: (event: unknown) => void) => windowListeners.set(type, listener),
     close: vi.fn(),
   });
-  vi.stubGlobal("chrome", { runtime: { sendMessage } });
+  const request = vi.fn(async () => true);
+  vi.stubGlobal("chrome", { runtime: { sendMessage }, permissions: { request } });
   vi.resetModules();
-  vi.doMock("../i18n", () => ({ initI18n: async () => {}, t: (key: string) => key }));
+  vi.doMock("../i18n", () => ({ initI18n: async () => {}, t: (key: string) => key, formatNumber: String }));
   await import("./approve");
   windowListeners.get("load")?.({});
   return {
@@ -34,6 +35,7 @@ async function loadApprovePage(kind: string) {
     deny: elements.get("deny") as FakeElement,
     keydown: (key: string) => windowListeners.get("keydown")?.({ key }),
     sendMessage,
+    request,
   };
 }
 
@@ -52,6 +54,8 @@ describe("portal approval window", () => {
   it.each([
     ["vault.unlock", "approve_unlockTitle"],
     ["folder.delete", "approve_deleteTitle"],
+    ["items.delete", "approve_deleteItemsTitle"],
+    ["links.check", "approve_linksTitle"],
   ])("says what %s approves and keeps Approve disabled for 500 ms after load", async (kind, title) => {
     const { approve, title: shown } = await loadApprovePage(kind);
     await vi.advanceTimersByTimeAsync(0);
@@ -62,6 +66,18 @@ describe("portal approval window", () => {
     expect(approve.disabled).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     expect(approve.disabled).toBe(false);
+  });
+
+  it.each([true, false])("approves a link check only with the browser's own permission (%s)", async (granted) => {
+    const { approve, request, sendMessage } = await loadApprovePage("links.check");
+    request.mockResolvedValue(granted);
+
+    approve.listeners.get("click")?.();
+    // Asked in the click itself, or the browser refuses.
+    expect(request).toHaveBeenCalledWith({ origins: ["*://*/*"] });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(sendMessage).toHaveBeenCalledWith({ ...declined, approved: granted }, expect.any(Function));
   });
 
   it("answers Cancel at once", async () => {

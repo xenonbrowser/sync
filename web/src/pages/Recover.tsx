@@ -123,7 +123,7 @@ export default function Recover() {
                 id="recover-email"
                 type="email"
                 required
-                autoComplete="email"
+                autoComplete="username"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />
@@ -134,7 +134,6 @@ export default function Recover() {
                 id="recover-code"
                 variant="code"
                 required
-                autoComplete="off"
                 spellCheck={false}
                 placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
                 value={code}

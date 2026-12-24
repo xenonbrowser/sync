@@ -178,8 +178,9 @@ Give staging its own names.
 4. Deploy `hosted/` again so the token verifier takes the new issuer. Changing
    the functions domain ends every session, so do it before opening
    registration.
-5. Rebuild the portal with the new `VITE_XENON_ACCOUNTS_URL`, and extension
-   packages with both new origins.
+5. Change `VITE_XENON_ACCOUNTS_URL` in Vercel and deploy the portal again; it
+   takes the new functions domain from Convex. Rebuild the extension packages
+   with the new `VITE_XENON_ACCOUNTS_URL` and `VITE_XENON_DEPLOYMENT_URL`.
 6. Sign in with every enabled method, then remove the previous callbacks.
 
 #### Prelaunch resource checks
@@ -252,9 +253,15 @@ To set up the project:
    | --- | --- |
    | `CONVEX_DEPLOY_KEY` | Deploy key of the environment's account deployment. |
    | `CONVEX_LEDGER_DEPLOY_KEY` | Optional. Deployment-scoped key of its [deletion ledger](#independent-deletion-ledger). Unset skips the ledger. A project key or one of the account deployment is refused. |
-   | `VITE_XENON_ACCOUNTS_URL` | The account deployment's HTTP actions origin, for example `https://<deployment>.convex.site`, with no path. The build fails without a valid HTTPS origin and pins it in the page's `connect-src` policy, which narrows the header's `https:`. |
+   | `VITE_XENON_ACCOUNTS_URL` | The account deployment's HTTP actions origin, for example `https://<deployment>.convex.site`, with no path. |
 
    Save both keys as Sensitive variables.
+
+   The portal keeps a WebSocket to the account deployment for live updates.
+   Convex gives the build that address as `VITE_XENON_DEPLOYMENT_URL`, so it is
+   not a variable to set. The build fails without two valid HTTPS origins and
+   pins them in the page's `connect-src` policy, which narrows the header's
+   `https:` and `wss:`.
 5. Set each account deployment's `XENON_RP_ID` to its portal's host.
 6. Leave Vercel Web Analytics, Speed Insights and toolbar injection off.
    The portal sends nothing to a third party.

@@ -38,7 +38,8 @@
     "history",
     "tabs",
     "alarms",
-    "contextMenus"
+    "contextMenus",
+    "favicon"
   ],
   "optional_permissions": [
     "tabGroups",

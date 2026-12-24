@@ -577,9 +577,10 @@ its attack surface is kept small.
 | `storage`, `unlimitedStorage` | Settings, the sync queue and the local cache (IndexedDB, `chrome.storage`) |
 | `alarms` | Periodic background sync |
 | `contextMenus` | The "Send to device" right-click menu (`docs/protocol.md` §12.5) |
+| `favicon` (Chromium) | Site icons for the Xenon Account portal's unlocked Vault, out of the browser's own store |
 | `notifications` (optional) | A toast when a tab is sent or arrives, only if you turn it on |
 | `tabGroups` (optional) | Tab group sync, requested only if you enable it |
-| Host access (optional) | Requested at connect time for the exact server origin and its `wss://` counterpart, never for all sites |
+| Host access (optional) | Requested at connect time for the exact server origin and its `wss://` counterpart. Access to all sites is requested only for the Xenon Account portal's dead link check, after the person agrees in the extension's own window, and given back when the check ends |
 
 Not requested: `cookies`, `webRequest`, `scripting`, `debugger`, `downloads`,
 `management`, `nativeMessaging` or clipboard access. The manifest declares no
