@@ -190,7 +190,6 @@ export function EmailCodeForm({
 }) {
   const { t } = useTranslation();
   const [email, setEmail] = useState("");
-  const [code, setCode] = useState("");
   const [challenge, setChallenge] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -213,6 +212,7 @@ export function EmailCodeForm({
       className={className}
       onSubmit={(e) => {
         e.preventDefault();
+        const code = String(new FormData(e.currentTarget).get("code")).replace(/\D/g, "");
         void run(async () => {
           if (!challenge) {
             setChallenge(await request(email));
@@ -242,15 +242,14 @@ export function EmailCodeForm({
           </Alert>
           <div data-xn-field="">
             <Label htmlFor={`${idPrefix}-code`}>{t("hosted.email.code")}</Label>
+            {/* Uncontrolled: a phone that fills the code need not send an event, and React would then clear it. */}
             <Input
               id={`${idPrefix}-code`}
+              name="code"
               required
               inputMode="numeric"
-              pattern="[0-9]{6}"
-              maxLength={6}
+              pattern="\s*([0-9]\s*){6}"
               autoComplete="one-time-code"
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
             />
           </div>
         </>
@@ -278,7 +277,6 @@ export function EmailCodeForm({
             className={fullWidth ? "w-full" : undefined}
             onClick={() => {
               setChallenge(null);
-              setCode("");
               setError(null);
             }}
           >

@@ -3,8 +3,9 @@ import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import { internal } from "./_generated/api";
 import { internalMutation, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { findAccount, signedIn } from "./access";
+import { codeMessage } from "./message";
 import { count } from "./metrics";
-import { digest, random } from "./policy";
+import { digest, random, relyingParty } from "./policy";
 import { lookup } from "./schema";
 
 // Encryption §10.1 and §10.4: the address exists only in the HTTP action that
@@ -84,22 +85,16 @@ function code() {
   return String(n[0] % 1_000_000).padStart(6, "0");
 }
 
-// Plain text with no links, so the message carries no tracking pixel or rewritten URL.
 async function deliver(mail: NonNullable<ReturnType<typeof sender>>, to: string, secret: string, key: string) {
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
     headers: { Authorization: "Bearer " + mail.apiKey, "Content-Type": "application/json", "Idempotency-Key": key },
-    body: JSON.stringify({
-      from: mail.from,
-      to: [to],
-      subject: "Your Xenon Account code",
-      text:
-        `Your Xenon Account code is ${secret}. It expires in 10 minutes.\n\n` +
-        "If you did not ask for it, ignore this message. The code cannot read your synced data.",
-    }),
+    body: JSON.stringify({ from: mail.from, to: [to], ...codeMessage(secret, relyingParty()!.id) }),
   });
+  // The reply is the same either way, so the log is the only sign of a message that was not accepted.
+  if (!response.ok) console.error("Resend refused an account code with status " + response.status);
   await response.body?.cancel();
 }
 
@@ -308,7 +303,10 @@ export async function emailRoute(ctx: ActionCtx, path: string, body: Record<stri
     if (result === "denied") return null;
     if (result === "limited") return status("limited", 429);
     // An unknown or failed delivery keeps the same response. The issued code stays valid until expiry.
-    if (result.deliver) await deliver(mail, address.deliver, secret, digested).catch(() => undefined);
+    if (result.deliver)
+      await deliver(mail, address.deliver, secret, digested).catch(() =>
+        console.error("Resend did not answer for an account code"),
+      );
     return Response.json({ challenge: handle, expiresAt: result.expiresAt });
   }
   if (typeof challenge !== "string" || !id.test(challenge) || typeof entered !== "string" || !/^\d{6}$/.test(entered))

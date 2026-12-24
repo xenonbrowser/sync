@@ -159,8 +159,9 @@ automatically. Social sign-in never receives or unlocks your encrypted data.
 
 **Optional email.** When you request a code, the service uses the address
 you enter and keeps a keyed fingerprint to recognize it on later requests.
-It sends the address and a plain-text code to Resend. The message contains
-no links. Open and click tracking are off. Removing the address clears the
+It sends the address and the message with the code to Resend. The message
+contains no links and loads nothing when you open it: its logo is attached.
+Open and click tracking are off. Removing the address clears the
 account lookup. Resend keeps its own records as described below.
 
 **Deleting your account.** Deletion ends sign-in and device access immediately.
