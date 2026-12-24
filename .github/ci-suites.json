@@ -30,6 +30,16 @@
   },
   "rules": [
     { "paths": [".github/workflows/ci.yml", ".github/ci-suites.json"], "suites": "*" },
+    {
+      "paths": [
+        ".github/workflows/deploy-staging.yml",
+        ".github/workflows/promote-production.yml",
+        ".github/workflows/status-refresh.yml",
+        ".github/scripts/check-deploy-commit.sh",
+        ".github/scripts/deploy-hosted.sh"
+      ],
+      "suites": ["server", "hosted", "conformance"]
+    },
     { "paths": [".github/test-durations.json"], "suites": ["extension", "web", "hosted"] },
     { "paths": [".github/test-rules/server.json", ".github/test-rules/server-baseline.json"], "suites": ["server"] },
     { "paths": [".github/test-rules/extension.json", ".github/test-rules/extension-baseline.json"], "suites": ["extension"] },

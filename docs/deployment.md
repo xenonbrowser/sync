@@ -283,13 +283,19 @@ origin and runs no analytics.
    ```
 
    A component with no check shows **Unknown** unless an incident covers it.
-3. Refresh it by redeploying: create a Vercel deploy hook and call it on a
-   schedule shorter than 15 minutes. A page whose feed is older than that
-   tells readers it is out of date.
+3. Refresh it by redeploying. A page whose feed is older than 15 minutes
+   tells readers it is out of date, so have GitHub Scheduler dispatch
+   [`status-refresh.yml`](../.github/workflows/status-refresh.yml) on `main`
+   every 10 minutes (`*/10 * * * *`). It rebuilds this page alone, from
+   `main`, with the settings under
+   [automated deployments](#automated-deployments). Its `environment` input
+   is `production` unless set to `staging`. A newer refresh replaces one under
+   way. That is 144 deployments a day, above the 100 that
+   [Vercel's Hobby plan](https://vercel.com/docs/limits) allows.
 
 Post incidents and their updates in
 [`web/status/incidents.json`](../web/status/incidents.json) and merge them to
-`main`, which redeploys the page. Each incident has an `id` slug, a `title`,
+`main`; the next refresh publishes them. Each incident has an `id` slug, a `title`,
 an `impact` (`degraded` or `outage`), its `components` and `updates` (`at`
 in UTC, `state` of `investigating`, `identified`, `monitoring` or
 `resolved`, and a `message`). An open incident raises its components to its
@@ -300,6 +306,72 @@ build:status` builds the page locally into `web/status/dist`.
 
 Publishing the page, its DNS and its refresh schedule are launch decisions,
 like opening registration.
+
+### Automated deployments
+
+Three workflows deploy the managed service from GitHub Actions. They follow
+[Hosted staging and production deployments](https://github.com/MaudeCode/.github/blob/main/RELEASES.md#hosted-staging-and-production-deployments)
+and share [`deploy-hosted.sh`](../.github/scripts/deploy-hosted.sh).
+
+| Workflow | Starts | Deploys |
+| --- | --- | --- |
+| [`deploy-staging.yml`](../.github/workflows/deploy-staging.yml) | when CI passes on `main`, or dispatched with a `sha` | that commit to staging |
+| [`promote-production.yml`](../.github/workflows/promote-production.yml) | only dispatched with a `sha` | a commit staging already deployed to production |
+| [`status-refresh.yml`](../.github/workflows/status-refresh.yml) | dispatched every 10 minutes by GitHub Scheduler | the [status page](#status-page) alone |
+
+The first two run the same steps and stop at the first failure:
+
+1. Type-check and deploy `hosted/`, then `hosted/ledger/` if its key is set.
+2. Ask the Convex deployment for `version:version` until it answers.
+3. Build and deploy the account portal, and check that `ACCOUNT_PORTAL_URL`
+   serves that build.
+4. Build and deploy the status page, and check that `STATUS_PAGE_URL` serves
+   that build's feed or a newer one.
+
+A failure after step 1 leaves the new Convex functions running under the
+earlier sites. Fix the cause and dispatch the same commit again; every step is
+safe to repeat.
+
+To promote a commit, dispatch `promote-production.yml` with its full SHA, from
+GitHub Scheduler or the command line:
+
+```sh
+gh workflow run promote-production.yml --repo xenonbrowser/sync --ref main -f sha=<full commit SHA>
+```
+
+It refuses a commit that is not on `main` or that no `Deploy Staging` job has
+deployed. Dispatch `deploy-staging.yml` the same way to deploy a commit to
+staging again.
+
+#### GitHub Environments
+
+Create `hosted-staging` and `hosted-production` in the repository settings and
+limit both to deployments from `main`. Each holds its own values:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `CONVEX_DEPLOY_KEY` | secret | Deploy key of the environment's account deployment. |
+| `CONVEX_LEDGER_DEPLOY_KEY` | secret, optional | Deployment-scoped key of its [deletion ledger](#independent-deletion-ledger). Unset skips the ledger. A project key or one of the account deployment is refused. |
+| `VERCEL_TOKEN` | secret | Vercel access token of the team that owns both projects. |
+| `VERCEL_ORG_ID` | variable | Vercel team ID. |
+| `VERCEL_ACCOUNT_PROJECT_ID` | variable | Project ID of the [account portal](#account-portal), whose Root Directory is `web`. |
+| `VERCEL_STATUS_PROJECT_ID` | variable | Project ID of the [status page](#status-page), whose Root Directory is `web/status`. |
+| `CONVEX_CLOUD_URL` | variable | Convex deployment URL, `https://<deployment>.convex.cloud` or its custom domain. |
+| `ACCOUNT_PORTAL_URL` | variable | Public origin of the account portal. |
+| `STATUS_PAGE_URL` | variable | Public origin of the status page. |
+
+- Without `CONVEX_DEPLOY_KEY` or `VERCEL_TOKEN`, a staging run ends with a
+  notice and deploys nothing. Promotion and status refresh fail instead. Any
+  other missing value fails every workflow that needs it.
+- Give neither environment required reviewers. `hosted-staging` deploys every
+  green commit, and a status refresh would wait for an approval in
+  `hosted-production`.
+- `VITE_XENON_ACCOUNTS_URL` and `XENON_STATUS_CHECKS` stay in the Vercel
+  projects, for their Production environment. The build runs on the GitHub
+  runner and reads them through `vercel pull`, so do not save them as Secret
+  (Sensitive) variables, whose values Vercel does not show again.
+- Leave both Vercel projects unconnected to Git. A deployment of Vercel's own
+  would skip the order above.
 
 ### Independent deletion ledger
 
@@ -319,6 +391,8 @@ ledger. Only authenticated writes are available over HTTP.
    ledger only. A project default would target the account service. The
    separate type check uses the parent workspace's TypeScript installation.
    Revoke a one-use deployment key immediately after the push.
+   [Automated deployments](#automated-deployments) then repeat both steps
+   with the environment's `CONVEX_LEDGER_DEPLOY_KEY`.
 3. Generate a fresh 32-byte unpadded base64url secret per pair. Set
    `XENON_LEDGER_KEY` on both via secret input. Set `XENON_LEDGER_ORIGIN`
    on the account deployment to the verified ledger HTTP actions origin

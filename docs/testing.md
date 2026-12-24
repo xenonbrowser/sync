@@ -278,6 +278,15 @@ In CI the `server` and `hosted` jobs upload their records, and
 `conformance / gate (seven configurations)` downloads them, runs the gate
 and publishes `xenon-conformance-report`.
 
+## Deployment workflows
+
+[`conformance/deploy.test.mjs`](../conformance/deploy.test.mjs) runs the
+scripts of the [automated deployments](deployment.md#automated-deployments)
+against stand-ins for `gh`, `curl`, Convex and Vercel. It covers which commits
+may deploy, the order of the steps, which command can read which credential,
+and the smoke checks. It also reads the workflow files for the parts GitHub
+Scheduler relies on. No test reaches a provider.
+
 ## Readiness before hosted provisioning
 
 [readiness.md](readiness.md) combines the suites above for one revision with
