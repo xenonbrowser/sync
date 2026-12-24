@@ -284,7 +284,7 @@ origin and runs no analytics.
 
    A component with no check shows **Unknown** unless an incident covers it.
 3. Refresh it by redeploying. A page whose feed is older than 15 minutes
-   tells readers it is out of date, so have GitHub Scheduler dispatch
+   tells readers it is out of date, so have Pipeline dispatch
    [`status-refresh.yml`](../.github/workflows/status-refresh.yml) on `main`
    every 10 minutes (`*/10 * * * *`). It rebuilds this page alone, from
    `main`, with the settings under
@@ -317,7 +317,7 @@ and share [`deploy-hosted.sh`](../.github/scripts/deploy-hosted.sh).
 | --- | --- | --- |
 | [`deploy-staging.yml`](../.github/workflows/deploy-staging.yml) | when CI passes on `main`, or dispatched with a `sha` | that commit to staging |
 | [`promote-production.yml`](../.github/workflows/promote-production.yml) | only dispatched with a `sha` | a commit staging already deployed to production |
-| [`status-refresh.yml`](../.github/workflows/status-refresh.yml) | dispatched every 10 minutes by GitHub Scheduler | the [status page](#status-page) alone |
+| [`status-refresh.yml`](../.github/workflows/status-refresh.yml) | dispatched every 10 minutes by Pipeline | the [status page](#status-page) alone |
 
 The first two run the same steps and stop at the first failure:
 
@@ -333,7 +333,7 @@ earlier sites. Fix the cause and dispatch the same commit again; every step is
 safe to repeat.
 
 To promote a commit, dispatch `promote-production.yml` with its full SHA, from
-GitHub Scheduler or the command line:
+Pipeline or the command line:
 
 ```sh
 gh workflow run promote-production.yml --repo xenonbrowser/sync --ref main -f sha=<full commit SHA>
