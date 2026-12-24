@@ -17,9 +17,13 @@ const font = "font-family:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Ar
 export function codeMessage(code: string, site: string) {
   const { light, dark } = colors;
   return {
-    // Gmail groups messages with one subject and folds away the lines it has already shown.
-    subject: `${code} is your Xenon Account code`,
-    headers: { "One-Time-Code": `code=${code}; origin=${site}` },
+    // No code here: notifications and mail logs can show a subject without the message.
+    subject: "Your Xenon Account code",
+    headers: {
+      "One-Time-Code": `code=${code}; origin=${site}`,
+      // Gmail groups messages with one subject and folds away lines it has shown. Resend: a unique ID keeps them apart.
+      "X-Entity-Ref-ID": crypto.randomUUID(),
+    },
     text: `${intro} ${code}. ${expiry}
 
 ${unexpected}`,

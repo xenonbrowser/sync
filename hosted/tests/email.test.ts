@@ -77,8 +77,8 @@ test("a code arrives as text, HTML and a machine-readable header, with nothing t
   expect(message).toEqual({
     from: "Xenon Account <account@example.test>",
     to: [alice],
-    subject: `${code} is your Xenon Account code`,
-    headers: { "One-Time-Code": `code=${code}; origin=${rp}` },
+    subject: "Your Xenon Account code",
+    headers: { "One-Time-Code": `code=${code}; origin=${rp}`, "X-Entity-Ref-ID": expect.any(String) },
     text: expect.stringContaining(`code is ${code}.`),
     html: expect.stringContaining(`>${code}</p>`),
     attachments: [
@@ -95,6 +95,9 @@ test("a code arrives as text, HTML and a machine-readable header, with nothing t
   // Gmail drops the whole style attribute of a line that holds a color or property it does not know.
   expect(message.html).not.toMatch(/style="[^"]*(rgb|user-select)/);
   expect(String(message.html).match(/src="[^"]*"/g)).toEqual(['src="cid:logo"']);
+  await ok(begin(t, alice));
+  const refs = box.sent.map((mail) => (mail.message.headers as Record<string, string>)["X-Entity-Ref-ID"]);
+  expect(new Set(refs).size).toBe(2);
 });
 
 test("the message's colors are the design package's", () => {
