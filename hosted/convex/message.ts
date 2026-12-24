@@ -1,9 +1,10 @@
 // The code email. Mail apps read no CSS variables and load nothing here: colors are literal copies of the
 // @xenonbrowser/design tokens named by their keys (tests/email.test.ts compares them) and the logo travels inside
-// the message. No links or remote content, so there is nothing to track or rewrite.
+// the message. `tint` is the accent-subtle token mixed into the surface: Gmail dropped the code's whole style with
+// the token's own rgb() form. No links or remote content, so there is nothing to track or rewrite.
 export const colors = {
-  light: { surface: "#f8fafd", "accent-subtle": "rgb(22 84 200 / 0.1)", text: "#0f172a", "text-muted": "#51607a" },
-  dark: { surface: "#0b1121", "accent-subtle": "rgb(124 196 255 / 0.14)", text: "#f0f6ff", "text-muted": "#8fa2c7" },
+  light: { surface: "#f8fafd", tint: "#e1e9f8", text: "#0f172a", "text-muted": "#51607a" },
+  dark: { surface: "#0b1121", tint: "#1b2a40", text: "#f0f6ff", "text-muted": "#8fa2c7" },
 };
 
 const intro = "Your Xenon Account code is";
@@ -16,8 +17,13 @@ const font = "font-family:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Ar
 export function codeMessage(code: string, site: string) {
   const { light, dark } = colors;
   return {
+    // No code here: notifications and mail logs can show a subject without the message.
     subject: "Your Xenon Account code",
-    headers: { "One-Time-Code": `code=${code}; origin=${site}` },
+    headers: {
+      "One-Time-Code": `code=${code}; origin=${site}`,
+      // Gmail groups messages with one subject and folds away lines it has shown. Resend: a unique ID keeps them apart.
+      "X-Entity-Ref-ID": crypto.randomUUID(),
+    },
     text: `${intro} ${code}. ${expiry}
 
 ${unexpected}`,
@@ -31,11 +37,12 @@ ${unexpected}`,
 <style>
 @media (prefers-color-scheme: dark) {
   .surface { background: ${dark.surface} !important; }
-  .code { background: ${dark["accent-subtle"]} !important; }
+  .code { background: ${dark.tint} !important; }
   .text { color: ${dark.text} !important; }
   .muted { color: ${dark["text-muted"]} !important; }
 }
 </style>
+<style>.code { -webkit-user-select: all; user-select: all; }</style>
 </head>
 <body class="surface" style="margin:0;background:${light.surface}">
 <table role="presentation" class="surface" width="100%" cellpadding="0" cellspacing="0" style="background:${light.surface}"><tr><td align="center" style="padding:32px 24px">
@@ -45,7 +52,7 @@ ${unexpected}`,
 <td class="text" style="color:${light.text};${font};font-size:20px;font-weight:600">Xenon Account</td>
 </tr></table>
 <p class="text" style="margin:32px 0 12px;color:${light.text}">${intro}</p>
-<p class="code text" style="margin:0;padding:20px 12px;border-radius:10px;background:${light["accent-subtle"]};color:${light.text};font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:40px;line-height:48px;font-weight:600;letter-spacing:6px;text-align:center;-webkit-user-select:all;user-select:all">${code}</p>
+<p class="code text" style="margin:0;padding:20px 12px;border-radius:10px;background:${light.tint};color:${light.text};font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:40px;line-height:48px;font-weight:600;letter-spacing:6px;text-align:center">${code}</p>
 <p class="text" style="margin:12px 0 32px;color:${light.text}">${expiry}</p>
 <p class="muted" style="margin:0;color:${light["text-muted"]};font-size:14px;line-height:21px">${unexpected}</p>
 </td></tr></table>
