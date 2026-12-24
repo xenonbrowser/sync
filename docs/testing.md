@@ -280,10 +280,13 @@ and publishes `xenon-conformance-report`.
 
 [`conformance/deploy.test.mjs`](../conformance/deploy.test.mjs) runs the
 scripts of the [automated deployments](deployment.md#automated-deployments)
-against stand-ins for `gh`, `curl`, Convex and Vercel. It covers which commits
+and of the [portal's build on Vercel](deployment.md#account-portal) against
+stand-ins for `gh`, `curl`, `pnpm`, Convex and Vercel. It covers which commits
 may deploy, the order of the steps, which command can read which credential,
-and the smoke checks. It also reads the workflow files for the parts
-Pipeline relies on. No test reaches a provider.
+the promotion and the smoke check. It also reads the workflow files for the
+parts Pipeline relies on. `hosted/tests/deploy-options.test.ts` checks that the
+installed Convex CLI still has the hidden option the build passes. No test
+reaches a provider.
 
 ## Readiness before hosted provisioning
 

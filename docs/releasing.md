@@ -15,16 +15,16 @@ Dispatch the Release workflow on main with the version tag and optional commit S
 Hosted deployments and version releases are independent: a release deploys
 nothing to the managed service, and a deployment needs no tag.
 
-1. `deploy-staging.yml` deploys each commit of `main` to staging once CI
-   passes on it.
+1. Vercel deploys each commit of `main` to staging, and `deploy-staging.yml`
+   records it.
 2. Check that commit on staging.
 3. Promote it: dispatch `promote-production.yml` with its full SHA from
-   Pipeline. It refuses a commit staging has not deployed.
+   Pipeline. It refuses a commit that CI has not passed or staging has not
+   deployed.
 
-The `hosted-staging` and `hosted-production`
-environments hold the credentials; see
-[automated deployments](deployment.md#automated-deployments) for their secrets
-and variables, the deployment order and what to do after a failure.
+See [automated deployments](deployment.md#automated-deployments) for the
+credentials and what to do after a failure, and
+[account portal](deployment.md#account-portal) for the deployment order.
 
 ## First container publication
 
