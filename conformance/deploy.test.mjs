@@ -105,7 +105,7 @@ test("only a commit whose Deploy Staging job succeeded may be promoted", (t) => 
 // Each stand-in logs its call and the credentials it could read.
 const record = `#!/usr/bin/env bash
 record() {
-  echo "$*\${CONVEX_DEPLOY_KEY:+ [convex $CONVEX_DEPLOY_KEY]}\${CONVEX_LEDGER_DEPLOY_KEY:+ [ledger]}\${VERCEL_TOKEN:+ [vercel]}" >> "$LOG"
+  echo "$*\${CONVEX_DEPLOY_KEY:+ [convex $CONVEX_DEPLOY_KEY]}\${CONVEX_LEDGER_DEPLOY_KEY:+ [ledger]}\${VERCEL_TOKEN:+ [vercel]}\${VERCEL_ACCOUNT_BYPASS_SECRET:+ [account-bypass-env]}\${VERCEL_STATUS_BYPASS_SECRET:+ [status-bypass-env]}" >> "$LOG"
 }
 `;
 const tool = (name) => `${record}record "$(basename "$PWD"): ${name} $1"\n`;
@@ -124,11 +124,20 @@ case "$3" in
 esac
 `;
 const curl = `${record}
+bypass=""
+previous=""
+for arg in "$@"; do
+  if [[ "$previous" == --config && "$arg" == - ]]; then
+    bypass="$(cat)"
+  fi
+  previous="$arg"
+done
+suffix="\${bypass:+ [cfg \${bypass}]}"
 for arg in "$@"; do
   case "$arg" in
-    https://convex.test/api/query) record "smoke convex"; cat convex.json ;;
-    https://account.test/) record "smoke account"; cat account.html ;;
-    https://status.test/status.json) record "smoke status"; cat status.json ;;
+    https://convex.test/api/query) record "smoke convex$suffix"; cat convex.json ;;
+    https://account.test/) record "smoke account$suffix"; cat account.html ;;
+    https://status.test/status.json) record "smoke status$suffix"; cat status.json ;;
   esac
 done
 `;
@@ -238,6 +247,33 @@ test("a status refresh deploys the status page alone, without Convex or portal s
   assert.deepEqual(log, statusDeploy);
 });
 
+test("Vercel protection bypass secrets reach only their own smoke check via curl stdin config", (t) => {
+  const { status, output, log } = deploy(t, "all", {
+    env: {
+      VERCEL_ACCOUNT_BYPASS_SECRET: "acct_secret_123",
+      VERCEL_STATUS_BYPASS_SECRET: "stat_secret_456",
+    },
+  });
+  assert.equal(status, 0, output);
+  assert.deepEqual(log, [
+    "--dir hosted run typecheck",
+    "hosted: convex deploy [convex prod:service|a]",
+    "smoke convex",
+    "vercel pull account [vercel]",
+    "vercel build account",
+    "vercel deploy account [vercel]",
+    'smoke account [cfg header = "x-vercel-protection-bypass: acct_secret_123"]',
+    "vercel pull status [vercel]",
+    "vercel build status",
+    "vercel deploy status [vercel]",
+    'smoke status [cfg header = "x-vercel-protection-bypass: stat_secret_456"]',
+  ]);
+
+  const bad = deploy(t, "status", { env: { VERCEL_STATUS_BYPASS_SECRET: 'bad"value' } });
+  assert.equal(bad.status, 1);
+  assert.match(bad.output, /unsupported characters/);
+});
+
 // --- The workflow files, as GitHub and the GitHub Scheduler read them ---
 
 const workflow = (name) =>
@@ -293,6 +329,8 @@ test("Deploy Staging runs after CI on main or for a given commit, and skips with
     "concurrency: { group: deploy-staging, cancel-in-progress: false }",
     "environment: hosted-staging",
     "ref: ${{ inputs.sha || github.event.workflow_run.head_sha }}",
+    "VERCEL_ACCOUNT_BYPASS_SECRET: ${{ secrets.VERCEL_ACCOUNT_BYPASS_SECRET }}",
+    "VERCEL_STATUS_BYPASS_SECRET: ${{ secrets.VERCEL_STATUS_BYPASS_SECRET }}",
     "run: .github/scripts/deploy-hosted.sh all",
   ])
     assert.ok(deployJob.includes(line), line);
@@ -313,6 +351,8 @@ test("Promote Production runs only for a given commit that staging deployed", ()
     "concurrency: { group: promote-production, cancel-in-progress: false }",
     "environment: hosted-production",
     "ref: ${{ inputs.sha }}",
+    "VERCEL_ACCOUNT_BYPASS_SECRET: ${{ secrets.VERCEL_ACCOUNT_BYPASS_SECRET }}",
+    "VERCEL_STATUS_BYPASS_SECRET: ${{ secrets.VERCEL_STATUS_BYPASS_SECRET }}",
     "run: .github/scripts/deploy-hosted.sh all",
   ])
     assert.ok(deployJob.includes(line), line);
@@ -333,9 +373,11 @@ test("Status refresh is dispatched, deploys main's status page and replaces a re
   for (const line of [
     "name: ${{ inputs.environment == 'staging' && 'hosted-staging' || 'hosted-production' }}",
     "ref: main",
+    "VERCEL_STATUS_BYPASS_SECRET: ${{ secrets.VERCEL_STATUS_BYPASS_SECRET }}",
     "run: .github/scripts/deploy-hosted.sh status",
   ])
     assert.ok(refresh.includes(line), line);
+  assert.ok(!refresh.some((line) => line.includes("VERCEL_ACCOUNT_BYPASS_SECRET")));
 });
 
 test("every deployment job is bounded, reads only, and pins its actions to a full commit", () => {
