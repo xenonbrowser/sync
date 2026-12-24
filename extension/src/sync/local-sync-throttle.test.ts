@@ -1,10 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Regression test for the history sync-nudge storm: a sustained stream of
-// capture flushes (e.g. an auto-refreshing dashboard producing a history
-// visit burst every second) must collapse into far fewer sync cycles than
-// nudges — one prompt cycle plus one trailing cycle per throttle interval —
-// instead of one full cycle per burst.
+// A change syncs at once. Only tabs, which also change with nobody at the
+// browser, are held back once they keep coming.
 
 vi.stubGlobal("chrome", {
   storage: {
@@ -104,43 +101,52 @@ const {
   resetDownloadSkipStateForTesting,
 } = await import("./engine");
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
+const cycles = () => downloadChangesMock.mock.calls.length;
+
+/** One nudge a second, for `seconds`, and what is still due after the last. */
+async function nudgeEverySecond(seconds: number, cause?: "tabs") {
+  for (let i = 0; i < seconds; i++) {
+    scheduleLocalSync(cause);
+    await vi.advanceTimersByTimeAsync(1000);
+  }
 }
 
-describe("scheduleLocalSync throttle", () => {
+describe("scheduleLocalSync", () => {
   beforeEach(() => {
+    vi.useFakeTimers();
     resetLocalSyncStateForTesting();
     resetDownloadSkipStateForTesting();
     wsConnected = false;
     downloadChangesMock.mockClear();
   });
+  afterEach(() => vi.useRealTimers());
 
-  it("fires promptly for an isolated nudge", async () => {
+  it("syncs a change at once, and the next one right after that cycle", async () => {
     scheduleLocalSync();
-    await sleep(600);
-    expect(downloadChangesMock).toHaveBeenCalledTimes(1);
-  }, 30000);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(cycles()).toBe(1);
+    scheduleLocalSync();
+    scheduleLocalSync();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(cycles()).toBe(2);
+  });
 
-  it("collapses a sustained stream of nudges: 3 nudges within one interval produce 2 cycles, not 3", async () => {
-    // Pre-fix measurement for this exact script: 3 cycles. The throttle must
-    // do strictly fewer while still firing promptly for the first nudge and
-    // covering the later ones with exactly one trailing cycle.
-    for (let i = 0; i < 3; i++) {
-      scheduleLocalSync();
-      await sleep(700);
-    }
-    // First cycle fired ~250ms after nudge 1; trailing cycle is armed for
-    // the 10s mark after it — wait it out.
-    await sleep(10_500);
-    const cycles = downloadChangesMock.mock.calls.length;
-    expect(cycles).toBe(2);
-  }, 30000);
+  it("holds back tabs that keep changing, but not a change made meanwhile", async () => {
+    await nudgeEverySecond(5, "tabs");
+    expect(cycles()).toBe(5);
+    await nudgeEverySecond(600, "tabs");
+    const before = cycles();
+    // One per interval at most, once the first burst is used up.
+    expect(before).toBeLessThan(80);
+    scheduleLocalSync("tabs");
+    scheduleLocalSync();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(cycles()).toBe(before + 1);
+  });
 
-  it("backs off the nudge interval after sustained empty cycles, recovers on activity", async () => {
-    // M2a measured 30 nudges at 1/sec collapsing to 4 cycles (~6/min) — each
-    // an upload probe + download GET + cursor walk. Empty cycles must stretch
-    // the interval (10s -> 20s -> 40s -> 60s cap); any moved op resets it.
+  it("backs off the tab interval after sustained empty cycles, recovers on activity", async () => {
+    // Empty cycles must stretch the interval (10s -> 20s -> 40s -> 60s cap);
+    // any moved op resets it.
     expect(getLocalSyncIntervalForTesting()).toBe(10_000);
     await runSyncCycle(); // empty #1
     expect(getLocalSyncIntervalForTesting()).toBe(10_000);
@@ -174,7 +180,7 @@ describe("scheduleLocalSync throttle", () => {
     });
     await runSyncCycle();
     expect(getLocalSyncIntervalForTesting()).toBe(10_000);
-  }, 30000);
+  });
 
   it("treats historyVisit-only movement as empty: sustained visit churn backs off", async () => {
     // Perf audit P0-2: an auto-refreshing dashboard produces a non-empty
@@ -227,32 +233,16 @@ describe("scheduleLocalSync throttle", () => {
     });
     await runSyncCycle();
     expect(getLocalSyncIntervalForTesting()).toBe(10_000);
-  }, 30000);
+  });
 
-  it("does not arm a >30s trailing timer in deep backoff (never pins the worker ~a minute)", async () => {
-    // Perf audit P1-2: once backed off to 60s, the trailing scheduleLocalSync
-    // armed a ~60s setTimeout, holding the worker awake for the whole wait.
-    // Long trailing waits are now dropped (the durable queue is picked up by
-    // the 5-minute alarm) — only short waits arm a timer.
-    for (let i = 0; i < 8; i++) {
-      // eslint-disable-next-line no-await-in-loop
-      await runSyncCycle();
-    }
-    expect(getLocalSyncIntervalForTesting()).toBe(60_000);
-    scheduleLocalSync();
-    await sleep(700);
-    const cyclesAfterPrompt = downloadChangesMock.mock.calls.length;
-
-    vi.useFakeTimers();
-    try {
-      scheduleLocalSync();
-      await vi.advanceTimersByTimeAsync(61_000);
-      expect(downloadChangesMock.mock.calls.length).toBe(cyclesAfterPrompt);
-    } finally {
-      vi.useRealTimers();
-      resetLocalSyncStateForTesting();
-    }
-  }, 30000);
+  it("arms no timer for a wait over 30 s, which would keep the worker awake", async () => {
+    for (let i = 0; i < 8; i++) await runSyncCycle();
+    await nudgeEverySecond(25, "tabs");
+    const before = cycles();
+    scheduleLocalSync("tabs");
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(cycles()).toBe(before);
+  });
 });
 
 describe("idle download skip (perf: empty poll with healthy push channel)", () => {

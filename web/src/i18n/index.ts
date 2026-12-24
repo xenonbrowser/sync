@@ -72,7 +72,10 @@ const ready = i18n.use(initReactI18next).init({
 
 applyDocumentLanguage(i18n.language);
 i18n.on("languageChanged", applyDocumentLanguage);
-void activate(detectLanguage());
+
+/** Resolves once the visitor's language is active, or could not be loaded. The
+ * entries render after it, so no page starts in English and then changes. */
+export const languageReady = activate(detectLanguage());
 
 /** Switches the interface language and remembers the choice in this browser. */
 export async function setLanguage(code: LanguageCode): Promise<void> {

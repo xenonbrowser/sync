@@ -198,11 +198,16 @@ test.each(["qr", "manual"])(
       accountId: a.proof.accountId,
       devices: 2,
       enrolled: [a.proof.deviceId, deviceId],
+      activity: [
+        { online: false, sync: expect.any(String), sentAt: null, seenAt: null },
+        { online: false, sync: "current", sentAt: null, seenAt: null },
+      ],
       vault: "ready",
       kit: "unconfirmed",
       deviceLimit: 8,
       remainingBytes: expect.any(Number),
       restorePoints: 0,
+      lastPoint: null,
       remainingPointBytes: expect.any(Number),
       email: false,
       passkeys: [{ id: expect.any(String), createdAt: expect.any(Number) }],
@@ -210,6 +215,37 @@ test.each(["qr", "manual"])(
     });
   },
 );
+
+test("the inventory follows what each device is doing", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+  const { t, a, join, inventory } = await vault();
+  const b = await join();
+  const activity = async () => (await inventory()).activity as unknown[];
+  expect(await activity()).toMatchObject([{ sync: "off" }, { sync: "off" }]);
+  for (const { proof } of [a, b])
+    expect(await t.mutation(api.sync.select, { ...proof, collections: ["bookmarks"] })).toBe(true);
+
+  const listener = (await t.mutation(api.live.open, b.proof))!;
+  const change = bookmark(1);
+  const start = Date.now();
+  // The test service's clock runs a little by itself.
+  const around = (time: number) => expect.closeTo(time, -3);
+  expect((await appended(t, { ...a.proof, operations: [change] }))?.accepted).toEqual([change.operationId]);
+  await t.mutation(api.sync.acknowledge, { ...a.proof, cursor: 1 });
+  expect(await activity()).toEqual([
+    { online: false, sync: "current", sentAt: around(start), seenAt: null },
+    { online: true, sync: "behind", sentAt: null, seenAt: null },
+  ]);
+
+  // One closes its connection; one that just vanishes was last there when it renewed.
+  vi.setSystemTime(start + 10_000);
+  await t.mutation(api.live.close, { ...b.proof, listener });
+  expect((await activity())[1]).toMatchObject({ online: false, seenAt: around(start + 10_000) });
+  await t.mutation(api.live.open, b.proof);
+  vi.setSystemTime(start + 60_000);
+  await t.mutation(internal.live.sweep, {});
+  expect((await activity())[1]).toMatchObject({ online: false, seenAt: around(start + 10_000) });
+});
 
 test("an approver cannot approve a substituted requester key", async () => {
   const { t, a, request, approve, collect } = await vault();
@@ -408,7 +444,8 @@ test("revocation ends a device's access and holds new writes until a fresh root"
     { operationId: held.operationId, reason: "rotation_required" },
   ]);
   // Labels and live tabs are content too.
-  const relabel = () => t.mutation(api.vault.describe, { ...a.proof, sealed: "{}", revision: 1 });
+  const relabel = () =>
+    t.mutation(api.vault.describe, { ...a.proof, target: d.proof.deviceId, sealed: "{}", revision: 1 });
   const send = async () => {
     await t.mutation(api.live.open, d.proof);
     return t.mutation(api.live.send, { ...a.proof, target: d.proof.deviceId, id: randomUUID(), envelope: envelope() });
@@ -444,19 +481,17 @@ test("rotation fences the old generation and moves every remaining device to its
   expect((await post(t, "recovery/begin", { ...recovery, generation: 2 }, session)).status).toBe(401);
 });
 
-test("sealed profile and labels advance by revision; the portal sees only enrollment", async () => {
+test("sealed labels advance by revision; the portal sees only enrollment", async () => {
   const fixture = await vault();
   const { t, a, inventory } = fixture;
   const b = await fixture.join();
   const label = seal(randomBytes(32), Buffer.from("Kitchen laptop"), "label");
-  const describe = (target: string | undefined, revision: number) =>
+  const describe = (target: string, revision: number) =>
     t.mutation(api.vault.describe, { ...a.proof, target, sealed: label, revision });
-  expect(await describe(undefined, 1)).toBe("accepted");
-  expect(await describe(undefined, 1)).toBe("conflict");
   expect(await describe(b.proof.deviceId, 1)).toBe("accepted");
+  expect(await describe(b.proof.deviceId, 1)).toBe("conflict");
   expect(await describe(randomUUID(), 1)).toBe("denied");
   const state = (await t.query(api.vault.state, b.proof))!;
-  expect(state.profile).toEqual({ sealed: label, revision: 1 });
   expect(state.devices.find((row) => row.deviceId === b.proof.deviceId)?.label).toEqual({ sealed: label, revision: 1 });
   expect(JSON.stringify(await inventory())).not.toContain(label);
 });

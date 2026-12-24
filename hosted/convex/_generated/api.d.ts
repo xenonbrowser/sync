@@ -20,6 +20,7 @@ import type * as message from "../message.js";
 import type * as metrics from "../metrics.js";
 import type * as points from "../points.js";
 import type * as policy from "../policy.js";
+import type * as profile from "../profile.js";
 import type * as recovery from "../recovery.js";
 import type * as sync from "../sync.js";
 import type * as vault from "../vault.js";
@@ -44,6 +45,7 @@ declare const fullApi: ApiFromModules<{
   metrics: typeof metrics;
   points: typeof points;
   policy: typeof policy;
+  profile: typeof profile;
   recovery: typeof recovery;
   sync: typeof sync;
   vault: typeof vault;

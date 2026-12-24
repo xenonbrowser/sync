@@ -43,6 +43,7 @@ import {
   clearSyncBlockedState,
   downloadEverything,
   getPendingCount,
+  isAppliedUpTo,
   notifyPeerChanges,
   onStatusChange,
   runSyncCycle,
@@ -98,6 +99,7 @@ import { handleTabSend } from "../send-tab/receive";
 import { sendTabToDevice } from "../send-tab/send";
 import { refreshSendTabMenu, registerSendTabMenu } from "../send-tab/menu";
 import { createRuntimeMessageRouter, portalBridge } from "../portal/bridge";
+import { dropLinkAccess } from "../portal/links";
 import { singleFlight } from "../util/single-flight";
 import { platform } from "@platform";
 
@@ -118,11 +120,15 @@ onStatusChange((status, detail, code) => {
   lastStatus = status;
   lastErrorDetail = detail;
   lastErrorCode = code;
+  // A sync that ended may have brought other devices' changes.
+  if (status === "idle") portalBridge.vaultChanged();
 });
 
-// A push goes through the throttled local-sync path so a burst of pushes
-// collapses into a couple of cycles instead of one per push.
-onChangesAvailable(() => {
+// Through the same path as local changes, so a burst of pushes becomes a few
+// cycles instead of one per push. This browser's own upload starts none: that
+// cycle would send the tabs that are being held back, and announce them again.
+onChangesAvailable(async (head) => {
+  if (head !== undefined && (await isAppliedUpTo(head))) return;
   notifyPeerChanges();
   scheduleLocalSync();
   void updateBadge().catch((e) => console.error("Xenon Sync: WebSocket-triggered badge update failed", e));
@@ -682,6 +688,20 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
   if (typeof changeInfo.url === "string") portalBridge.onTabUpdated(tabId, changeInfo.url);
 });
 
+// This browser's own bookmarks and tabs show at once in an unlocked Vault page, without waiting for a sync.
+for (const event of [
+  chrome.bookmarks?.onCreated,
+  chrome.bookmarks?.onChanged,
+  chrome.bookmarks?.onMoved,
+  chrome.bookmarks?.onRemoved,
+  chrome.tabs?.onCreated,
+  chrome.tabs?.onUpdated,
+  chrome.tabs?.onActivated,
+  chrome.tabs?.onMoved,
+  chrome.tabs?.onRemoved,
+])
+  (event as chrome.events.Event<() => void> | undefined)?.addListener(portalBridge.vaultChanged);
+
 chrome.windows?.onRemoved?.addListener((windowId) => {
   portalBridge.onWindowClosed(windowId);
 });
@@ -704,6 +724,8 @@ ensureCryptoReady()
   .then(initializeCaptureForSettings)
   .then(async () => {
     const device = await getDevice();
+    // The portal's link check ended with the last worker, if one was running.
+    if (device && isHosted(device)) void dropLinkAccess();
     if (!device?.initialImportCompletedAt) return;
     // Once per browser: mappings of nodes a deleted folder took with it.
     await sweepStaleBookmarkMappingsOnce().catch((e) => console.error("Xenon Sync: bookmark mapping sweep failed", e));

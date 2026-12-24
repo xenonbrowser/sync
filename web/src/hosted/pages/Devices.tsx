@@ -20,12 +20,23 @@ import { useHostedVault } from "../vault";
 export default function Devices() {
   const { t } = useTranslation();
   const { sensitive } = useHostedSession();
-  const { status: vaultStatus, capabilities, deviceNames, mutate } = useHostedVault();
+  const { status: vaultStatus, capabilities, deviceNames, mutate, unlock } = useHostedVault();
   const [target, setTarget] = useState<{ deviceId: string; alias: string } | null>(null);
   const [renaming, setRenaming] = useState<{ deviceId: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const canRename = vaultStatus === "unlocked" && capabilities.includes("devices") && capabilities.includes("edit");
+  const locked = vaultStatus !== "unlocked";
+  const renames = (can: typeof capabilities) => can.includes("devices") && can.includes("edit");
+
+  /** The names are encrypted, so a locked Vault is unlocked first. */
+  async function startRename(deviceId: string, alias: string) {
+    if (!locked) return setRenaming({ deviceId, name: alias });
+    const opened = await unlock();
+    if (!opened) return;
+    if (!renames(opened.capabilities)) return void toast.error(t("hosted.vaultBridge.errors.unsupported"));
+    const name = opened.snapshot.devices.find(({ id }) => id === deviceId)?.name;
+    setRenaming({ deviceId, name: name || alias });
+  }
 
   async function saveRename(e: React.FormEvent) {
     e.preventDefault();
@@ -76,13 +87,8 @@ export default function Devices() {
               )
             }
           >
-            {inventory.vault === "rotate" && (
-              <Alert as="output" tone="warning" className="max-w-3xl">
-                {t("hosted.vault.rotateMeta")}
-              </Alert>
-            )}
             {inventory.enrolled.length === 0 ? (
-              <Empty className="max-w-3xl">
+              <Empty>
                 <EmptyMedia>
                   <Laptop aria-hidden="true" />
                 </EmptyMedia>
@@ -100,11 +106,13 @@ export default function Devices() {
                       title={alias}
                       actions={
                         <>
-                          {canRename && (
+                          {(locked || renames(capabilities)) && (
                             <IconActionButton
                               label={t("hosted.devices.rename", { alias })}
                               size="icon-sm"
-                              onClick={() => setRenaming({ deviceId, name: alias })}
+                              disabled={vaultStatus === "unlocking"}
+                              aria-busy={vaultStatus === "unlocking" || undefined}
+                              onClick={() => void startRename(deviceId, alias)}
                             >
                               <Pencil aria-hidden="true" />
                             </IconActionButton>
@@ -124,6 +132,12 @@ export default function Devices() {
                   );
                 })}
               </Rows>
+            )}
+            {/* Below the list, which stays where it is. */}
+            {inventory.vault === "rotate" && (
+              <Alert as="output" tone="warning">
+                {t("hosted.vault.rotateMeta")}
+              </Alert>
             )}
           </Section>
         )}

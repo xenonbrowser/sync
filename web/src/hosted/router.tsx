@@ -3,6 +3,7 @@ import Layout from "@/components/Layout";
 import { RouteErrorFallback } from "@/components/RouteErrorBoundary";
 import { Toaster } from "@/components/ui/sonner";
 import { routerBasename } from "@/design";
+import Account from "./pages/Account";
 import Backups from "./pages/Backups";
 import Devices from "./pages/Devices";
 import Overview from "./pages/Overview";
@@ -51,6 +52,7 @@ const routeTree = rootRoute.addChildren([
     page("/", Overview),
     page("/vault", HostedVault),
     page("/devices", Devices),
+    page("/account", Account),
     page("/security", Security),
     page("/backups", Backups),
     page("/privacy", Privacy),

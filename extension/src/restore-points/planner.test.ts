@@ -222,6 +222,23 @@ describe("planRestore: one folder", () => {
     expect(plan.counts.deleted).toBe(0);
   });
 
+  it("covers everything in a built-in folder, and nothing outside it", () => {
+    const live = [
+      l("extra", "Extra", BAR, "a3", "https://x.test/e"),
+      l("elsewhere", "Elsewhere", OTHER, "a0", "https://x.test/e2"),
+    ];
+    const elsewhere = p("gone", "Gone", OTHER, "a1", "https://x.test/g");
+    const plan = planRestore({ nodes: [...point.nodes, elsewhere] }, live, "exact", BAR);
+    expect(kinds(plan.operations)).toEqual([
+      "restore:Top",
+      "restore:F",
+      "restore:FA",
+      "restore:FB",
+      "restore:Other",
+      "delete:Extra",
+    ]);
+  });
+
   it("rejects a folder the point doesn't have, or a bookmark", () => {
     expect(() => planRestore(point, [], "merge", "nope")).toThrow(UnknownRestoreScopeError);
     expect(() => planRestore(point, [], "merge", "other")).toThrow(UnknownRestoreScopeError);

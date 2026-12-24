@@ -390,7 +390,7 @@ export async function uploadPending(): Promise<boolean> {
       await removeFromQueue(resolved);
       progressed = progressed || resolved.length > 0;
       cycleMovedOps += resolved.length + response.rejected.length;
-      // History visits alone don't count as activity for the throttle.
+      // History visits alone don't count as activity.
       const significantIds = new Set(
         retryable.filter((p) => p.operation.objectType !== "historyVisit").map((p) => p.operation.operationId),
       );
@@ -913,7 +913,7 @@ export async function clearSyncBlockedState(): Promise<void> {
 // --- Sync cycle -----------------------------------------------------------
 
 // Operations moved during the current run (upload verdicts + downloads),
-// feeding the adaptive local-sync throttle.
+// feeding the interval of tab syncs.
 let cycleMovedOps = 0;
 // The subset that isn't history visits. Visit-only churn (e.g. an
 // auto-refreshing dashboard) must not reset the backoff, or an idle device
@@ -928,6 +928,8 @@ let rerunRequested = false;
 
 // Resolved whenever the sync slot (`syncInFlight`) is released.
 let syncSlotWaiters: Array<() => void> = [];
+
+const slotReleased = () => new Promise<void>((resolve) => syncSlotWaiters.push(resolve));
 
 function releaseSyncSlot(): void {
   syncInFlight = false;
@@ -964,6 +966,14 @@ export function notifyPeerChanges(): void {
   peerNotified = true;
 }
 
+/** Whether this browser has everything up to `head`, once a cycle that is
+ * running has ended. A hosted service announces a browser's own upload to it
+ * too, and that cycle has already fetched it. */
+export async function isAppliedUpTo(head: number): Promise<boolean> {
+  while (syncInFlight) await slotReleased();
+  return (await getSyncState()).cursor >= head;
+}
+
 function shouldSkipDownload(): boolean {
   if (peerNotified) return false;
   if (!isWebSocketConnected()) return false;
@@ -996,7 +1006,8 @@ export async function runSyncCycle(): Promise<void> {
       cycleMovedOps = 0;
       cycleMovedSignificantOps = 0;
       emitStatus("syncing");
-      const deviceId = (await getDevice())?.deviceId;
+      const device = await getDevice();
+      const deviceId = device?.deviceId;
       try {
         // Held uploads don't keep the account's changes from this browser.
         let held: UploadHeldError | undefined;
@@ -1005,8 +1016,10 @@ export async function runSyncCycle(): Promise<void> {
           held = err;
           return false;
         });
+        // A hosted account shows a device as in sync once it confirmed its own changes too.
+        const confirms = cycleMovedOps > 0 && !!device && isHosted(device);
         let moreDownload = false;
-        if (!moreUpload && (await countPendingOperations()) === 0 && shouldSkipDownload()) {
+        if (!moreUpload && !confirms && (await countPendingOperations()) === 0 && shouldSkipDownload()) {
           emitStatus("idle");
         } else {
           peerNotified = false;
@@ -1060,9 +1073,8 @@ export async function runSyncCycle(): Promise<void> {
       }
     } while (rerunRequested);
   } finally {
-    // Every cycle, whatever triggered it, restarts the local-sync throttle
-    // interval.
-    lastLocalSyncFire = Date.now();
+    // The next one keeps its distance, whatever triggered this one.
+    lastSyncAt = Date.now();
     releaseSyncSlot();
   }
 }
@@ -1075,7 +1087,7 @@ export async function runSyncCycle(): Promise<void> {
 export async function downloadEverything(): Promise<void> {
   await ensureSyncBlockedUntilHydrated();
   while (syncInFlight) {
-    await new Promise<void>((resolve) => syncSlotWaiters.push(resolve));
+    await slotReleased();
   }
   if (Date.now() < syncBlockedUntil) {
     throw new Error("Xenon Sync: sync is rate limited, account download postponed");
@@ -1101,7 +1113,7 @@ export async function downloadEverything(): Promise<void> {
  * `uploadPending` and `downloadAndApply` itself. */
 export async function runExclusive<T>(fn: () => Promise<T>): Promise<T> {
   while (syncInFlight) {
-    await new Promise<void>((resolve) => syncSlotWaiters.push(resolve));
+    await slotReleased();
   }
   syncInFlight = true;
   try {
@@ -1115,56 +1127,59 @@ export async function runExclusive<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-// --- Local-sync throttle ----------------------------------------------------
+// --- Prompt syncs -----------------------------------------------------------
 
-// Local changes trigger a sync shortly after they're queued instead of
-// waiting for the alarm. A steady stream (auto-refreshing pages, session
-// restore) is capped at one cycle per interval with a single trailing timer,
-// and the interval backs off while cycles keep moving nothing. The alarm and
-// WebSocket pushes bypass this throttle.
-const LOCAL_SYNC_DEBOUNCE_MS = 250;
-const LOCAL_SYNC_MIN_INTERVAL_MS = 10_000;
-const LOCAL_SYNC_MAX_INTERVAL_MS = 60_000;
-let localSyncTimer: ReturnType<typeof setTimeout> | undefined;
-let lastLocalSyncFire = 0;
+// A change here, and one another device announces, syncs at once. Changes that
+// keep coming run one cycle after another, this far apart.
+const SYNC_GATHER_MS = 50;
+const SYNC_SPACING_MS = 500;
+
+// Tabs also change without anyone at the browser: a page that reloads itself
+// would keep it syncing all day. They sync at once too, until this much is used
+// up. From then on they get one cycle per interval, which grows while cycles
+// keep moving nothing.
+const TAB_SYNC_CREDIT_MS = 100_000;
+const TAB_SYNC_MIN_INTERVAL_MS = 10_000;
+const TAB_SYNC_MAX_INTERVAL_MS = 60_000;
+let syncTimer: { id: ReturnType<typeof setTimeout>; at: number } | undefined;
+let lastSyncAt = 0;
+/** Tab syncs so far have used the credit up to this time. */
+let tabSyncsPaidUntil = 0;
 // Consecutive cycles with no significant movement. Every two double the
 // interval, up to the max.
 let emptyCycleStreak = 0;
 
-function effectiveLocalSyncIntervalMs(): number {
+function tabSyncIntervalMs(): number {
   const doublings = Math.floor(emptyCycleStreak / 2);
-  return Math.min(LOCAL_SYNC_MIN_INTERVAL_MS * 2 ** doublings, LOCAL_SYNC_MAX_INTERVAL_MS);
+  return Math.min(TAB_SYNC_MIN_INTERVAL_MS * 2 ** doublings, TAB_SYNC_MAX_INTERVAL_MS);
 }
 
 export function resetLocalSyncStateForTesting(): void {
-  if (localSyncTimer !== undefined) {
-    clearTimeout(localSyncTimer);
-    localSyncTimer = undefined;
-  }
-  lastLocalSyncFire = 0;
+  clearTimeout(syncTimer?.id);
+  syncTimer = undefined;
+  lastSyncAt = 0;
+  tabSyncsPaidUntil = 0;
   emptyCycleStreak = 0;
 }
 
-// Trailing waits longer than this aren't armed, so the worker is never held
-// awake for a minute; the queue is durable and the alarm picks it up.
+// Waits longer than this aren't armed, so the worker is never held awake for a
+// minute; the queue is durable and the alarm picks it up.
 const SHORT_LOCAL_SYNC_HOLD_MS = 30_000;
 
-export function scheduleLocalSync(delayMs: number = LOCAL_SYNC_DEBOUNCE_MS): void {
+export function scheduleLocalSync(cause: "change" | "tabs" = "change"): void {
   const now = Date.now();
-  const minInterval = effectiveLocalSyncIntervalMs();
-  if (now - lastLocalSyncFire < minInterval) {
-    // At most one trailing wake per interval, however many nudges arrive.
-    if (localSyncTimer !== undefined) return;
-    delayMs = Math.max(delayMs, minInterval - (now - lastLocalSyncFire));
-    if (delayMs > SHORT_LOCAL_SYNC_HOLD_MS) return;
-  } else if (localSyncTimer !== undefined) {
-    clearTimeout(localSyncTimer);
-  }
-  localSyncTimer = setTimeout(() => {
-    localSyncTimer = undefined;
-    lastLocalSyncFire = Date.now();
+  const paid = Math.max(now, tabSyncsPaidUntil) + tabSyncIntervalMs();
+  let at = Math.max(now + SYNC_GATHER_MS, lastSyncAt + SYNC_SPACING_MS);
+  if (cause === "tabs") at = Math.max(at, paid - TAB_SYNC_CREDIT_MS);
+  if (at - now > SHORT_LOCAL_SYNC_HOLD_MS || (syncTimer && syncTimer.at <= at)) return;
+  clearTimeout(syncTimer?.id);
+  const id = setTimeout(() => {
+    syncTimer = undefined;
+    lastSyncAt = Date.now();
+    if (cause === "tabs") tabSyncsPaidUntil = paid;
     void runSyncCycle();
-  }, delayMs);
+  }, at - now);
+  syncTimer = { id, at };
 }
 
 export async function getPendingCount(): Promise<number> {
@@ -1172,5 +1187,5 @@ export async function getPendingCount(): Promise<number> {
 }
 
 export function getLocalSyncIntervalForTesting(): number {
-  return effectiveLocalSyncIntervalMs();
+  return tabSyncIntervalMs();
 }

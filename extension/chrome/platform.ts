@@ -18,4 +18,5 @@ export const platform: Platform = {
     return [`${url.origin}/*`, `${wsScheme}//${url.host}/*`];
   },
   canStoreHistoryUrl: () => true,
+  siteIconUrl: (page) => chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(page)}&size=32`),
 };

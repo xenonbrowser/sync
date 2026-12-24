@@ -96,6 +96,7 @@ test.each(["apple", "google", "github"] as const)(
       accountId: expect.any(String),
       token: expect.any(String),
       expiresAt: expect.any(Number),
+      renewAt: expect.any(Number),
       method: provider,
       scope: "manage",
     });
@@ -178,8 +179,8 @@ async function fillWithEmail(t: Backend, accountId: string) {
 test("at the session limit a strong sign-in replaces the email session closest to expiry", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const t = backend();
-  const { accountId } = await ok(socialSignIn(t, "github", "4242"));
-  vi.setSystemTime(Date.now() + 900_001);
+  const { accountId, expiresAt } = await ok(socialSignIn(t, "github", "4242"));
+  vi.setSystemTime(expiresAt);
   const emails = await fillWithEmail(t, accountId);
   const live = (n: number) => post(t, "inventory", { accountId }, emails[n].token);
   expect(await emailSession(t, accountId)).toBe("capacity");

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import type { BridgeSnapshot, PortalMutation } from "../portal/bridge";
+import type { BridgePoint, BridgeSnapshot, PortalMutation } from "../portal/bridge";
+import type { PointChanges } from "../restore-points/changes";
 import { hostedAccount, type HostedClient } from "../test-support/hosted-service";
 
 // The account portal's Vault and Devices pages on a hosted profile: a page
@@ -7,7 +8,13 @@ import { hostedAccount, type HostedClient } from "../test-support/hosted-service
 // router, to another browser of the account.
 
 const PORTAL = "https://account.xenonbrowser.com";
-type Reply = { type: string; code?: string; sessionId?: string; snapshot?: BridgeSnapshot };
+interface Reply extends Partial<PointChanges> {
+  type: string;
+  code?: string;
+  sessionId?: string;
+  snapshot?: BridgeSnapshot;
+  points?: BridgePoint[];
+}
 
 /** The portal open in a tab of `browser`, unlocked by the user. */
 async function openVault(browser: HostedClient) {
@@ -31,6 +38,8 @@ async function openVault(browser: HostedClient) {
   return {
     read: async () => (await ask({ type: "vault.read", sessionId })).snapshot!,
     mutate: (mutation: PortalMutation) => ask({ type: "vault.mutate", sessionId, mutation }),
+    points: async () => (await ask({ type: "vault.points", sessionId })).points!,
+    compare: (point: string, until?: string) => ask({ type: "vault.compare", sessionId, point, until }),
   };
 }
 
@@ -88,9 +97,75 @@ it("brings the portal's edits to the account's other devices", async () => {
     "Press/Radio https://radio.example/",
   ]);
 
-  await vault.mutate({ op: "bookmark.delete", id: bookmarks[0].id });
+  await vault.mutate({ op: "items.delete", ids: [bookmarks[0].id] });
   await account.converge(desktop, laptop);
   expect(laptop.fake.outline(laptop.fake.bar)).not.toContain("Press/Journal https://journal.example/");
+});
+
+/** A folder with five pages next to one with a folder inside, on both browsers. */
+async function shelves() {
+  const shared = await sharedAccount();
+  const { account, laptop, desktop } = shared;
+  laptop.user(({ bookmarks, bar }) => {
+    const reading = bookmarks.add(bar, "Reading");
+    for (const name of ["A", "B", "C", "D", "E"]) bookmarks.add(reading, name, `https://${name}.example/`);
+    const inner = bookmarks.add(bookmarks.find(bar, "News")!, "Local");
+    bookmarks.add(inner, "Town", "https://town.example/");
+  });
+  await account.converge(laptop, desktop);
+  const vault = await openVault(desktop);
+  const { bookmarks, folders } = await vault.read();
+  const id = (title: string) => [...bookmarks, ...folders].find((item) => item.title === title)!.id;
+  const both = (folder: string) =>
+    [desktop, laptop].map(({ fake }) => fake.bookmarks.titles(fake.bookmarks.find(fake.bar, folder)!));
+  return { ...shared, vault, id, both };
+}
+
+it("moves the chosen items together, in their order, on every device", async () => {
+  const { account, laptop, desktop, vault, id, both } = await shelves();
+
+  await vault.mutate({ op: "items.move", ids: [id("D"), id("E")], parentId: id("Reading"), beforeId: id("B") });
+  await account.converge(desktop, laptop);
+  expect(both("Reading")).toEqual(Array(2).fill(["A", "D", "E", "B", "C"]));
+
+  // "Town" is inside "Local", so it goes with it and stays in it.
+  const chosen = [id("Local"), id("Town"), id("A"), id("C")];
+  await vault.mutate({ op: "items.move", ids: chosen, parentId: id("News"), beforeId: null });
+  await account.converge(desktop, laptop);
+  expect(both("News")).toEqual(Array(2).fill(["Paper", "Local", "A", "C"]));
+  expect(both("Reading")).toEqual(Array(2).fill(["D", "E", "B"]));
+});
+
+it("refuses to put a folder into itself, and changes nothing", async () => {
+  const { vault, id, both } = await shelves();
+  const before = both("News");
+
+  expect(await vault.mutate({ op: "items.move", ids: [id("News")], parentId: id("Local"), beforeId: null })).toEqual({
+    type: "vault.error",
+    code: "invalid",
+  });
+  expect(both("News")).toEqual(before);
+});
+
+it("tells the portal what changed after a backup, until the next one and until now", async () => {
+  const { account, laptop, desktop, vault, id } = await shelves();
+  await laptop.send({ type: "CREATE_RESTORE_POINT" });
+  await vault.mutate({ op: "items.delete", ids: [id("A"), id("B")] });
+  await account.converge(desktop, laptop);
+  await laptop.send({ type: "CREATE_RESTORE_POINT" });
+  await vault.mutate({ op: "bookmark.update", id: id("C"), title: "See", url: "https://C.example/" });
+
+  const [newer, older] = await vault.points();
+
+  expect(newer).toMatchObject({ kind: "manual", bookmarkCount: older.bookmarkCount - 2 });
+  const between = await vault.compare(older.id, newer.id);
+  expect(between.counts).toEqual({ added: 0, removed: 2, edited: 0, moved: 0 });
+  expect(between.changes!.map(({ title, folder }) => [title, folder.path])).toEqual([
+    ["A", ["Bookmarks bar", "Reading"]],
+    ["B", ["Bookmarks bar", "Reading"]],
+  ]);
+  const since = await vault.compare(newer.id);
+  expect(since.changes).toMatchObject([{ change: "edited", title: "See", was: { title: "C" } }]);
 });
 
 it("renames a device for every device, encrypted", async () => {
@@ -113,7 +188,7 @@ it("renames a device for every device, encrypted", async () => {
 it.each([
   { op: "bookmark.create", parentId: null, title: "Bad", url: "javascript:alert(1)" },
   { op: "bookmark.create", parentId: null, title: "Bad", url: "data:text/html,bad" },
-  { op: "folder.delete", id: "toolbar_____" },
+  { op: "items.delete", ids: ["toolbar_____"] },
   { op: "folder.rename", id: "unfiled_____", title: "Mine" },
 ] satisfies PortalMutation[])("refuses $op of something it must not touch", async (mutation) => {
   const { desktop } = await sharedAccount();

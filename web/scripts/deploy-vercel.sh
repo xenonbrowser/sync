@@ -39,4 +39,6 @@ env -u CONVEX_DEPLOY_KEY -u CONVEX_LEDGER_DEPLOY_KEY node_modules/.bin/tsc --noE
 if [[ -n "$ledger_key" ]]; then
   env -u CONVEX_DEPLOY_KEY -u CONVEX_LEDGER_DEPLOY_KEY node_modules/.bin/tsc --noEmit -p ledger/convex/tsconfig.json
 fi
-convex_deploy node_modules/.bin/convex --cmd "bash '$self' before-service"
+# The portal keeps a live connection to the deployment, whose address Convex gives the command.
+convex_deploy node_modules/.bin/convex --cmd-url-env-var-name VITE_XENON_DEPLOYMENT_URL \
+  --cmd "bash '$self' before-service"

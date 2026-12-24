@@ -592,12 +592,17 @@ expose zero decrypted data to the page.
 
 An approved session does give the page what the bridge serves. While it lasts,
 a compromised portal page can read the bookmarks and tabs this device syncs and
-make every edit the bridge allows: create, edit and delete bookmarks, and
-create, rename and delete folders, deleting a folder that has children only
-after the person confirms it in the client's own prompt. Those edits sync to the
-account's other devices like any local change. The session ends after
-15 minutes of inactivity or 60 minutes in total, whichever comes first, or
-sooner when the tab locks, closes, leaves the portal origin or signs out.
+make every edit the bridge allows: create, edit, move and delete bookmarks and
+folders. Deleting more than 10 at once, or a folder that has children, first
+asks the person in the client's own prompt. Those edits sync to the account's
+other devices like any local change. The page can also read what changed since
+each bookmark restore point, including titles and addresses deleted since, but
+it cannot restore one: that is confirmed in the client's own window. After a
+further prompt it can have the client ask the sites of the listed bookmarks
+whether their pages still exist. The session ends after
+15 minutes without a click or key on the page or 60 minutes in total,
+whichever comes first, or sooner when the tab locks, closes, leaves the portal
+origin or signs out. What the page requests by itself does not extend it.
 
 ---
 
@@ -966,13 +971,18 @@ accounts by email. Short-lived callback tickets encrypt their transient
 provider payload with AES-256-GCM under a key derived from the unstored
 ticket code.
 
-Up to eight active management sessions per account expire independently
-after 15 minutes. At that limit a strong sign-in (a passkey or a social
-provider, re-authentication included) ends the weak session closest to
-expiry and proceeds, so control of the mailbox alone cannot keep the owner
-out. Weak sessions are those opened by an email code or handed to an
-installed client. With eight strong sessions it returns 409 `capacity`, and
-a weak sign-in at the limit always does. `@convex-dev/auth` issues ES256 JWT
+Up to eight active management sessions per account expire independently. A
+weak session, opened by an email code or handed to an installed client, lasts
+15 minutes. A strong one lasts an hour, and the portal renews it while its
+page is visible, for at most 12 hours after the sign-in. Renewing proves
+nothing new, so a sensitive change still needs a strong sign-in from the last
+five minutes. It needs the live session itself, and signing out ends every
+session renewed from the same sign-in. No sign-in holds more than three of the
+eight that way. At the limit of eight a strong sign-in
+(a passkey or a social provider, re-authentication included) ends the weak
+session closest to expiry and proceeds, so control of the mailbox alone cannot
+keep the owner out. With eight strong sessions it returns 409 `capacity`, and a
+weak sign-in at the limit always does. `@convex-dev/auth` issues ES256 JWT
 access tokens signed by the deployment key (verified via `auth.config.ts`),
 paired with `sessionProofs` for method and 5-minute freshness checks
 (`passkey`, `apple`, `google`, `github` qualify as fresh strong proof;
@@ -985,8 +995,13 @@ Google `prompt=login` as a request the provider may ignore; GitHub and
 Apple document no parameter that forces a new login, and the service does
 not check when the person authenticated at the provider. The session core
 stores a SHA-256-hashed refresh token for each session internally, and no
-client receives one: the account API has no refresh route, so a session
-ends at its 15-minute expiry. Recheck access live against
+client receives one: only a session that is still live can be renewed. The
+portal keeps its session in the tab's `sessionStorage`, so a refresh stays
+signed in. Signing out, the expiry or closing the tab ends it there. A browser
+may write that storage to its profile to restore a closed tab. Someone who can
+read the profile within the hour could use the session, and renew it up to the
+12-hour limit unless the owner signs out. It opens no encrypted data and allows
+no sensitive change without a new strong sign-in. Recheck access live against
 `components.auth.public.getSession` on every use. A bounded
 sweep removes expired proofs, ceremonies, and the service-wide minute
 counter. Account deletion revokes all sessions and calls `deleteUser` on the
@@ -1124,10 +1139,16 @@ A saved kit is text with the fixed English names `Service`, `Account`,
 `Generation`, `Kit` and `Code`, one `Name: value` per line. A client refuses a
 kit of another service or account before it sends anything derived from it.
 
-An installed client seals the account nickname and appearance, and each
-device label, with the current SDEK. The service keeps them opaque, each
-with a revision that advances by exactly one. The portal sees enrolled
+An installed client seals each device label with the current SDEK. The service
+keeps them opaque, each with a revision that advances by exactly one. The portal sees enrolled
 device IDs, never labels, and shows generic aliases such as Device 1.
+
+The account name and picture are not sealed. They tell people which account a
+browser is signed in to, also while the Vault is locked or on a device that
+holds no key, so the service can read them. Both are optional. The portal draws the chosen icon or photo
+to one 256 × 256 JPEG before it sends anything, which drops the file's name and
+metadata, and lists both under what Xenon knows about the account.
+Social sign-in never sets either.
 
 Removal and rotation protect only what is written afterwards. Data a removed
 device already decrypted, exported or cached stays with it, along with the
@@ -1193,8 +1214,7 @@ Assign a fresh nonce per encryption. Map each key version to its authorized
 root, including across rotation. Use distinct authenticated contexts for
 non-operation data. In particular, encrypt device labels with the current
 SDEK and compact UTF-8 JSON AAD
-`["deviceLabel",deviceId,generation,revision]`. Keep nicknames, appearances,
-preferences, rules and file manifests encrypted. Bind a file's purpose,
+`["deviceLabel",deviceId,generation,revision]`. Keep preferences, rules and file manifests encrypted. Bind a file's purpose,
 logical ID, generation, length and ordered chunk identities in the
 authenticated manifest. Reuse §6.3–6.5 for their defined purposes.
 Never relabel an existing envelope. After a key change, an installed client
@@ -1225,9 +1245,10 @@ before enabling the service.
 | Area | Clear or opaque service data and purpose | Expiry or removal |
 | --- | --- | --- |
 | Account and sign-in | Random account ID, passkey credential ID, public key and verification state for authentication. Hashed session handles, scopes and expiry for management. | Delete credentials on removal. Invalidate sessions on sign-out, revocation or expiry. Consume challenges once or expire them. |
+| Account name and picture | Optional text of at most 40 characters and optional JPEG of at most 64 KiB, chosen by the user and readable, for recognizing the account. Returned only to the account's own sessions and devices, never at a URL. | Replace on change. Delete on removal, reset or account deletion. |
 | Optional email | In-request delivery address only. Versioned keyed fingerprint of conservatively normalized address for lookup, verification flag, challenge verifier and bounded attempt count. Keep the lookup key outside the database. Treat fingerprints as personal data. | Discard address on return. Consume or expire challenge and attempt window. Purge prior fingerprint on replacement, removal or key retirement. Never queue the address. |
 | Pairing and recovery | Request ID, ephemeral public keys, purpose, proof verifier, recipient, generation, status, expiry and opaque grant for pairing. Kit ID, confirmation, verifier and wrapped AK for recovery. | Purge requests on consumption, denial or expiry. Invalidate kits on use, replacement, reset or generation change. |
-| Devices | Random device ID, account binding, grant verifier, scope, generation, acknowledgement and encrypted label with revision. An expiring listener ID binds one connection. Collection opt-ins control reads and writes. Show generic aliases outside installed clients. | Drop presence on disconnect and credentials on revocation. Keep only replay and deletion fences while stale state could return. |
+| Devices | Random device ID, account binding, grant verifier, scope, generation, acknowledgement and encrypted label with revision. The times of its last accepted change and last connection, only the latest of each, tell the account's owner whether it still syncs. An expiring listener ID binds one connection. Collection opt-ins control reads and writes. Show generic aliases outside installed clients. | Drop the listener on disconnect, and credentials and both times on revocation. Keep only replay and deletion fences while stale state could return. |
 | Live Send Tab | One §6.4 encrypted frame, ID, sender, recipient, listener binding and expiry. No history, retry or analytics. | Consume once. Discard on close or replacement. Unreadable after loss of access or 30 seconds at most. A bounded sweep clears expired slots. Provider backups can outlive deletion. |
 | Operations and snapshots | Routing IDs, allowed collection and verb, sequence, Lamport value, ruleset revision, cursor, envelope parameters, ciphertext, byte lengths, ownership and tombstone markers for ordering, reconciliation and validation. | Compact covered records under protocol §§9–11. Replace snapshots after a verified successor. Keep necessary ownership, high-water marks and opaque replay receipts for the namespace lifetime. |
 | Files and quotas | Logical IDs, owner, purpose, version, ciphertext digest, size, reservation, publication state, retention class and expiry. Current byte, device and request limits and usage enforce capacity. | Expire abandoned stages and rate windows. Release on retirement or deletion. Keep user points only to expiry or explicit removal under pin policy. |
@@ -1241,7 +1262,7 @@ of the operation ID and of the canonical writer, sequence, operation
 metadata and encrypted envelope. It carries no payload or cursor. Only
 an exact match proves acceptance after the original log row is retired.
 
-No readable URLs, names, device models, content keys, activity timeline,
+Apart from the account name and picture, no readable URLs, names, device models, content keys, activity timeline,
 visit counters, identity-linked analytics, payment identifiers or persistent
 raw IP or user-agent logs. No browsing-history collection, even encrypted.
 Never join account records with analytics, billing or feedback.

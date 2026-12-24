@@ -14,6 +14,7 @@ import {
 } from "../api/client";
 import { getDevice } from "../storage/db";
 import { UploadHeldError } from "../sync/engine";
+import { rootFolderTitles } from "./changes";
 import { createQueuedRestorePoint } from "./create";
 import { drainOutbox, listOutbox, type OutboxItem } from "./outbox";
 import {
@@ -104,9 +105,14 @@ export function folderTree(
   pointId: string,
 ): Promise<ServiceResult<{ folders: Array<{ id: string; title: string; parent: string }>; bookmarkCount: number }>> {
   return guarded(async () => {
-    const { point } = await loadRestorePoint(pointId);
+    const [{ point }, roots] = await Promise.all([loadRestorePoint(pointId), rootFolderTitles()]);
+    // The built-in folders are not in a point, but can be restored like any other.
+    const used = new Set(point.nodes.map((n) => n.p));
     return {
-      folders: point.nodes.filter((n) => n.k === "f").map((n) => ({ id: n.o, title: n.t, parent: n.p })),
+      folders: [
+        ...[...roots].filter(([id]) => used.has(id)).map(([id, title]) => ({ id, title, parent: "" })),
+        ...point.nodes.filter((n) => n.k === "f").map((n) => ({ id: n.o, title: n.t, parent: n.p })),
+      ],
       bookmarkCount: point.nodes.filter((n) => n.k === "b").length,
     };
   });

@@ -14,6 +14,10 @@
     "vault.unlock",
     "vault.read",
     "vault.mutate",
+    "vault.check",
+    "vault.icons",
+    "vault.points",
+    "vault.compare",
     "vault.lock",
   ]);
 
@@ -36,10 +40,10 @@
     }
 
     const nonce = msg.nonce;
-    // A page script cannot fake user activation, so a window of the extension
-    // only opens right after the person clicked something on the portal. The
-    // background refuses the others: only it knows whether to answer at all.
-    const unprompted = (msg.type === "vault.unlock" || msg.type === "open") && !navigator.userActivation?.isActive;
+    // A page script cannot fake user activation, so only what follows a click or
+    // a key on the portal opens a window of the extension or keeps the Vault
+    // unlocked. The background decides: only it knows whether to answer at all.
+    const unprompted = !navigator.userActivation?.isActive;
     const payload = {
       type: msg.type,
       ...(unprompted && { unprompted }),
@@ -47,6 +51,10 @@
       ...(typeof msg.action === "string" && { action: msg.action }),
       ...(typeof msg.sessionId === "string" && { sessionId: msg.sessionId }),
       ...(msg.mutation !== undefined && { mutation: msg.mutation }),
+      ...(Array.isArray(msg.ids) && { ids: msg.ids }),
+      ...(typeof msg.point === "string" && { point: msg.point }),
+      ...(typeof msg.folder === "string" && { folder: msg.folder }),
+      ...(typeof msg.until === "string" && { until: msg.until }),
     };
 
     chrome.runtime.sendMessage({ type: "PORTAL_BRIDGE", payload }, (reply: Record<string, unknown> | undefined) => {
@@ -58,6 +66,13 @@
       }
       window.postMessage({ channel: CHANNEL, v: VERSION, nonce, ...reply }, ALLOWED_ORIGIN);
     });
+  });
+
+  // Only the extension itself can send here. It has something new for an unlocked Vault.
+  chrome.runtime.onMessage.addListener((message: { type?: unknown; payload?: Record<string, unknown> }) => {
+    const { type, payload } = message ?? {};
+    if (type !== "PORTAL_BRIDGE" || !activeSessionId || payload?.sessionId !== activeSessionId) return;
+    window.postMessage({ channel: CHANNEL, v: VERSION, nonce: crypto.randomUUID(), ...payload }, ALLOWED_ORIGIN);
   });
 
   window.addEventListener("pagehide", () => {

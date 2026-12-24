@@ -35,4 +35,6 @@ export interface Platform {
   /** True when this browser's history can hold `url` (history.addUrl
    * would accept it). */
   canStoreHistoryUrl(url: string): boolean;
+  /** Where this browser keeps the icon of a page's site. Firefox has no such address. */
+  siteIconUrl?: (page: string) => string;
 }

@@ -74,8 +74,25 @@ export function buildBookmarkTree(folders: VaultFolder[], bookmarks: VaultBookma
   return build(null);
 }
 
+/** Every node of the tree, as a list from top to bottom. */
+export function flattenTree(nodes: BookmarkNode[]): BookmarkNode[] {
+  return nodes.flatMap((node) => (node.kind === "folder" ? [node, ...flattenTree(node.children)] : [node]));
+}
+
+export const itemOf = (node: BookmarkNode): VaultFolder | VaultBookmark =>
+  node.kind === "folder" ? node.folder : node.bookmark;
+
+/** Orders folders before bookmarks. */
+export const foldersFirst = (a: BookmarkNode, b: BookmarkNode): number =>
+  Number(b.kind === "folder") - Number(a.kind === "folder");
+
+/** Orders names the way a person would: "Part 2" before "Part 10". */
+export const compareText = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
+
+export const nodeId = (node: BookmarkNode): string => itemOf(node).id;
+
 /** Folder names from the top down to `bookmark`, for a search result row. */
-export function bookmarkPath(bookmark: VaultBookmark, folders: Map<string, VaultFolder>): string[] {
+export function bookmarkPath(bookmark: Pick<VaultBookmark, "parent">, folders: Map<string, VaultFolder>): string[] {
   const path: string[] = [];
   const seen = new Set<string>();
   let parent = bookmark.parent;
@@ -88,6 +105,10 @@ export function bookmarkPath(bookmark: VaultBookmark, folders: Map<string, Vault
   }
   return path;
 }
+
+/** A path as one line of text. `untitled` stands for a folder without a name. */
+export const pathText = (path: string[], untitled: string): string =>
+  path.map((title) => title || untitled).join(" / ");
 
 export function filterBookmarks(bookmarks: VaultBookmark[], terms: string[]): VaultBookmark[] {
   const matches = bookmarks.filter((b) => matchesTerms(terms, b.title, b.url));

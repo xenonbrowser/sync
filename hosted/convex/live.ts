@@ -1,5 +1,5 @@
 import { v, type ObjectType } from "convex/values";
-import { internalMutation, mutation, query, type DatabaseReader } from "./_generated/server";
+import { internalMutation, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { activeGrant, authenticate, findDevice } from "./access";
 import { uuid, validEnvelope } from "./policy";
@@ -31,6 +31,12 @@ async function pending(db: DatabaseReader, row: Doc<"listeners">) {
   if (!row.frame || !row.sender || !row.frameExpiry || row.frameExpiry <= Date.now()) return null;
   const sender = await db.get(row.sender);
   return activeGrant(sender, row.generation) ? row.frame : null;
+}
+
+/** Ends a connection, keeping when its device was last there. */
+async function hangUp(db: DatabaseWriter, row: Doc<"listeners">, seenAt: number) {
+  if (await db.get(row.enrollment)) await db.patch(row.enrollment, { seenAt });
+  await db.delete(row._id);
 }
 
 export const open = mutation({
@@ -69,7 +75,7 @@ export const close = mutation({
   handler: async ({ db }, args) => {
     const auth = await current(db, args);
     if (!auth) return null;
-    await db.delete(auth.row._id);
+    await hangUp(db, auth.row, Date.now());
     return "offline" as const;
   },
 });
@@ -133,7 +139,8 @@ export const sweep = internalMutation({
       .query("listeners")
       .withIndex("by_expiry", (q) => q.lte("expiresAt", now))
       .take(100);
-    for (const row of expired) await db.delete(row._id);
+    // It was there when it last renewed, one lease before the end.
+    for (const row of expired) await hangUp(db, row, row.expiresAt - lease);
     const frames = await db
       .query("listeners")
       .withIndex("by_frame", (q) => q.gt("frameExpiry", undefined).lte("frameExpiry", now))

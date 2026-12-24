@@ -17,9 +17,11 @@ describe("Firefox manifest", () => {
   // The two manifests are separate files; these keep them describing the same
   // extension.
   it("matches the Chrome manifest on everything both browsers share", () => {
-    for (const key of ["name", "default_locale", "version", "description", "icons", "permissions"] as const) {
+    for (const key of ["name", "default_locale", "version", "description", "icons"] as const) {
       expect(firefox[key], key).toEqual(chrome[key]);
     }
+    // Firefox gives extensions no site icons.
+    expect(firefox.permissions).toEqual(chrome.permissions.filter((permission) => permission !== "favicon"));
     expect(firefox.browser_action).toEqual(chrome.action);
     // MV2 has no optional_host_permissions: host patterns go with the
     // optional API permissions.

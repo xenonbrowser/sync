@@ -140,6 +140,14 @@ export async function hostedAccount() {
     },
   }));
 
+  // A browser runs none of a closed worker's timers. Here one could still take
+  // an operation from the queue the restarted worker shares, and never send it.
+  const startTimer = setTimeout;
+  vi.stubGlobal("setTimeout", (run: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    const worker = context.getStore();
+    return startTimer(() => worker?.dead || run(...args), ms);
+  });
+
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const worker = current();
     if (worker.dead) return never;

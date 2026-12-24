@@ -25,6 +25,7 @@
         "pnpm --dir hosted run typecheck"
       ]
     },
+    "e2e": {},
     "js": { "prePush": ["pnpm lint", "pnpm fmt:check"] },
     "conformance": { "prePush": ["node --test 'conformance/*.test.mjs'"] }
   },
@@ -72,7 +73,7 @@
     { "paths": [".github/test-rules/hosted.json", ".github/test-rules/hosted-baseline.json"], "suites": ["hosted"] },
     { "paths": ["conformance/**"], "suites": ["server", "hosted", "conformance", "js"] },
     { "paths": ["hosted/tests/**"], "suites": ["server", "extension", "hosted", "conformance", "js"] },
-    { "paths": ["hosted/**", "hosted/**/.*"], "suites": ["extension", "hosted", "js"] },
+    { "paths": ["hosted/**", "hosted/**/.*"], "suites": ["extension", "hosted", "e2e", "js"] },
     {
       "paths": ["web/src/vault/fixtures/protocol-v1.json"],
       "suites": ["server", "extension", "hosted", "web", "conformance", "js"]
@@ -82,16 +83,16 @@
     { "paths": ["server/tests/**"], "suites": ["server", "hosted", "conformance"] },
     { "paths": ["server/**", "server/.*", "server/.*/**"], "suites": ["server"] },
     { "paths": ["package.json", ".node-version"], "suites": "*" },
-    { "paths": ["pnpm-lock.yaml", "pnpm-workspace.yaml"], "suites": ["extension", "web", "hosted", "js"] },
+    { "paths": ["pnpm-lock.yaml", "pnpm-workspace.yaml"], "suites": ["extension", "web", "hosted", "e2e", "js"] },
     { "paths": ["third-party-licenses.ts"], "suites": ["extension", "web", "js"] },
     { "paths": [".oxlintrc.json", ".oxfmtrc.json"], "suites": ["js"] },
-    { "paths": ["extension/**", "extension/**/.*"], "suites": ["extension", "js"] },
+    { "paths": ["extension/**", "extension/**/.*"], "suites": ["extension", "e2e", "js"] },
     { "paths": ["web/scripts/build-design-static.mjs"], "suites": ["extension", "web", "js"] },
     {
       "paths": ["web/vercel.json", "web/scripts/deploy-vercel.sh"],
-      "suites": ["server", "hosted", "web", "conformance", "js"]
+      "suites": ["server", "hosted", "web", "e2e", "conformance", "js"]
     },
-    { "paths": ["web/**", "web/**/.*"], "suites": ["web", "js"] },
+    { "paths": ["web/**", "web/**/.*"], "suites": ["web", "e2e", "js"] },
     { "paths": ["standalone/*.mjs"], "suites": ["js"] }
   ]
 }

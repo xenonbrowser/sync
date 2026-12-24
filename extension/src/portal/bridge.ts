@@ -4,40 +4,44 @@
 // bound to a single tab on the exact portal origin, scoped to what this
 // device actually syncs, and revoked on lock, idle/absolute timeout, tab
 // close, off-origin navigation, or disconnect.
-import { chainExcluded, createChainReader, localRules, type LocalRules } from "../bookmarks";
+import { chainExcluded, createChainReader, localRules, moveIndex, type LocalRules } from "../bookmarks";
+import { platform } from "@platform";
 import { getEffectiveRules, isUrlBlocked, type EffectiveRules } from "../rulesets";
 import { getActiveRemoteObjectsByType, getDevice, type DeviceRecord } from "../storage/db";
 import { readCaptureSettings } from "../api/capture";
 import { ReauthRequiredError } from "../api/http";
 import { hostedOptIn, isHosted, isShareableUrl, PORTAL_ORIGIN } from "../hosted/service";
 import { MAX_DEVICE_NAME } from "../hosted/crypto";
-import { listHostedDevices, renameDevice } from "../hosted/vault";
+import { listHostedDevices, renameDevice, type HostedDevice } from "../hosted/vault";
 import { openPopupWindow } from "../util/popup-window";
 import { isSyncableUrl } from "../util/url-scheme";
+import { listRestorePoints } from "../api/client";
+import { changesSince, type PointChanges } from "../restore-points/changes";
+import { restorePointsAvailable } from "../restore-points/triggers";
+import { siteIcons } from "./icons";
+import { checkLink, dropLinkAccess, type LinkState } from "./links";
 
 export const PORTAL_APPROVE_PATH = "/portal-approve.html";
 export const SESSION_IDLE_MS = 15 * 60_000;
 export const SESSION_MAX_MS = 60 * 60_000;
 export const APPROVAL_TIMEOUT_MS = 60_000;
-/** The portal waits five seconds for `opened` (docs/protocol.md §18.2). */
-export const HANDOFF_OPEN_MS = 4_500;
+/** How long a screen may take to show itself once its window exists. Creating
+ * the window is not counted: a busy browser can take many seconds for it. */
+export const HANDOFF_OPEN_MS = 10_000;
+/** Changes come in bursts, such as a page load or a sync: one snapshot this
+ * long after the first stands for all of them. */
+export const PUSH_DELAY_MS = 250;
 /** How long a handoff secret counts, here and at the service. */
 export const HANDOFF_SECRET_MS = 2 * 60_000;
 // After a declined or timed-out unlock prompt, the same tab gets no new prompt
 // for this long, so a page cannot reopen the prompt each time it is closed.
 const UNLOCK_RETRY_PAUSE_MS = 10_000;
-
-const PROTECTED_BOOKMARK_IDS = new Set([
-  "0",
-  "1",
-  "2",
-  "3",
-  "root________",
-  "toolbar_____",
-  "menu________",
-  "unfiled_____",
-  "mobile______",
-]);
+/** More bookmarks than this are deleted at once only after the extension asked. */
+export const DELETE_WITHOUT_ASKING = 10;
+/** Links the page can have checked with one request. */
+export const LINKS_PER_CHECK = 25;
+/** Bookmarks the page can get the site icons of with one request. */
+export const ICONS_PER_REQUEST = 100;
 
 export const HANDOFF_SCREENS = ["setup", "pair", "recover", "restore"] as const;
 /** The screens the portal can ask for. The page never does the work itself. */
@@ -47,8 +51,10 @@ export type HandoffAction = HandoffScreen | "vault";
 /** What this browser offers the portal. Nothing for a custom server or before
  * the user chose Xenon Account: the page then can't even tell it is here. */
 export function handoffActions(device: DeviceRecord | undefined, optedIn: boolean): HandoffAction[] {
-  if (device) return isHosted(device) ? ["setup", "pair", "restore", "vault"] : [];
-  return optedIn ? ["setup", "pair", "recover"] : [];
+  if (device && !isHosted(device)) return [];
+  // A browser that was removed from the account can only join again.
+  if (device && !device.accessLost) return ["setup", "pair", "restore", "vault"];
+  return device || optedIn ? ["setup", "pair", "recover"] : [];
 }
 
 export interface BridgeBookmark {
@@ -64,6 +70,8 @@ export interface BridgeFolder {
   title: string;
   parent: string | null;
   position: string;
+  /** One of the browser's own, which can't be renamed, moved or deleted. */
+  builtIn: boolean;
 }
 
 export interface BridgeTab {
@@ -106,20 +114,52 @@ export interface BridgeSnapshot {
 export type PortalMutation =
   | { op: "bookmark.create"; title: string; url: string; parentId: string | null }
   | { op: "bookmark.update"; id: string; title: string; url: string }
-  | { op: "bookmark.delete"; id: string }
   | { op: "folder.create"; title: string; parentId: string | null }
   | { op: "folder.rename"; id: string; title: string }
-  | { op: "folder.delete"; id: string }
+  /** Bookmarks and folders, put before the sibling `beforeId` or last. */
+  | { op: "items.move"; ids: string[]; parentId: string; beforeId: string | null }
+  | { op: "items.delete"; ids: string[] }
   | { op: "device.rename"; deviceId: string; name: string };
 
+/** A restore point as the portal's timeline lists it. */
+export interface BridgePoint {
+  id: string;
+  kind: string;
+  createdAt: string;
+  deviceId: string | null;
+  bookmarkCount: number;
+  pinned: boolean;
+}
+
+/** What the restore screen starts with: a point, and one folder of it. */
+export interface RestorePreset {
+  point?: string;
+  folder?: string;
+}
+
 export interface PortalBridgeRequest {
-  type: "hello" | "open" | "authorized" | "vault.unlock" | "vault.read" | "vault.mutate" | "vault.lock";
-  /** Not sent right after a click on the page (content.ts). */
+  type:
+    | "hello"
+    | "open"
+    | "authorized"
+    | "vault.unlock"
+    | "vault.read"
+    | "vault.mutate"
+    | "vault.check"
+    | "vault.icons"
+    | "vault.points"
+    | "vault.compare"
+    | "vault.lock";
+  /** Not sent right after a click or a key on the page (content.ts). */
   unprompted?: boolean;
   action?: string;
   nonce?: string;
   sessionId?: string;
   mutation?: unknown;
+  ids?: unknown;
+  point?: unknown;
+  folder?: unknown;
+  until?: unknown;
 }
 
 export interface PortalSenderContext {
@@ -135,11 +175,15 @@ export type RuntimeSenderClass =
 
 export type ApprovalPromptContext =
   | { kind: "vault.unlock" }
-  | { kind: "folder.delete"; folderTitle: string; childCount: number };
+  | { kind: "folder.delete"; folderTitle: string; childCount: number }
+  | { kind: "items.delete"; items: number }
+  | { kind: "links.check"; items: number };
 
-export interface FolderDeleteInspection {
+export interface DeleteInspection {
   exists: boolean;
+  /** Of the first item. */
   title: string;
+  /** Everything inside the items. */
   childCount: number;
 }
 
@@ -149,7 +193,11 @@ export interface PortalBridgeDeps {
   randomId?: () => string;
   offeredActions: () => Promise<readonly HandoffAction[]>;
   /** Opens the extension's own screen, which answers with `screenReady`. */
-  openHandoffScreen: (action: HandoffScreen, requestId: string) => Promise<{ windowId?: number }>;
+  openHandoffScreen: (
+    action: HandoffScreen,
+    requestId: string,
+    preset: RestorePreset,
+  ) => Promise<{ windowId?: number }>;
   openApprovalPrompt: (
     requestId: string,
     origin: string,
@@ -157,8 +205,18 @@ export interface PortalBridgeDeps {
   ) => Promise<{ windowId?: number }>;
   closeWindow?: (windowId: number) => Promise<void>;
   readSnapshot: () => Promise<BridgeSnapshot>;
-  inspectFolderDelete?: (folderId: string) => Promise<FolderDeleteInspection>;
+  /** Sends the page in this tab a message it did not ask for. */
+  push?: (tabId: number, message: Record<string, unknown>) => Promise<unknown>;
+  inspectDelete?: (ids: readonly string[]) => Promise<DeleteInspection>;
   applyMutation: (mutation: PortalMutation) => Promise<"ok" | "invalid" | "unsupported">;
+  /** Missing where the browser gives extensions no icons. */
+  readIcons?: (ids: readonly string[]) => Promise<Array<{ id: string; icon: string | null }>>;
+  checkLinks?: (ids: readonly string[]) => Promise<Array<{ id: string; state: LinkState }>>;
+  /** Gives back the permission a link check needed. */
+  dropLinkAccess?: () => Promise<unknown>;
+  /** Undefined when this browser doesn't sync bookmarks. */
+  readPoints?: () => Promise<BridgePoint[] | undefined>;
+  readChanges?: (pointId: string, untilId: string | null) => Promise<PointChanges | undefined>;
 }
 
 interface BridgeSession {
@@ -167,19 +225,21 @@ interface BridgeSession {
   createdAt: number;
   lastActiveAt: number;
   hasSnapshot: boolean;
-  knownBookmarkIds: Set<string>;
-  knownFolderIds: Set<string>;
-  knownFolderTitles: Map<string, string>;
+  /** What the page was last shown: the address of each bookmark by its ID. */
+  knownBookmarks: Map<string, string>;
+  knownFolders: Map<string, BridgeFolder>;
   knownDeviceIds: Set<string>;
   nonEmptyFolderIds: Set<string>;
   // Title each folder had before this session first renamed it, so a delete
   // prompt never shows a name the page chose.
   titlesBeforeRename: Map<string, string>;
+  /** The person agreed to the link check that is running. */
+  checkingLinks: boolean;
 }
 
 interface PendingApproval {
   tabId: number;
-  origin: string;
+  kind: ApprovalPromptContext["kind"];
   windowId?: number;
   resolve: (result: "approved" | "declined" | "timeout") => void;
   timer: ReturnType<typeof setTimeout>;
@@ -196,7 +256,7 @@ interface Handoff {
   answer: (reply: { verifier?: string } | null) => void;
   /** Tells the waiting screen whether it can redeem its secret. */
   authorize?: (authorized: boolean) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 const VERIFIER = /^[0-9a-f]{64}$/;
@@ -327,6 +387,15 @@ export function createRuntimeMessageRouter(deps: RuntimeMessageRouterDeps) {
   };
 }
 
+/** IDs without repeats, or null for anything else. */
+function parseIds(raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || !raw.every((id) => typeof id === "string" && id)) return null;
+  return [...new Set(raw as string[])];
+}
+
+const POINT_ID = /^[0-9a-f-]{36}$/i;
+const isPointId = (value: unknown): value is string => typeof value === "string" && POINT_ID.test(value);
+
 function parseMutation(raw: unknown): PortalMutation | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -343,18 +412,21 @@ function parseMutation(raw: unknown): PortalMutation | null {
       if (typeof obj.id !== "string" || !obj.id || typeof obj.title !== "string" || typeof obj.url !== "string")
         return null;
       return { op: "bookmark.update", id: obj.id, title: obj.title.trim(), url: obj.url.trim() };
-    case "bookmark.delete":
-      if (typeof obj.id !== "string" || !obj.id) return null;
-      return { op: "bookmark.delete", id: obj.id };
     case "folder.create":
       if (typeof obj.title !== "string" || (obj.parentId !== null && typeof obj.parentId !== "string")) return null;
       return { op: "folder.create", title: obj.title.trim(), parentId: obj.parentId };
     case "folder.rename":
       if (typeof obj.id !== "string" || !obj.id || typeof obj.title !== "string") return null;
       return { op: "folder.rename", id: obj.id, title: obj.title.trim() };
-    case "folder.delete":
-      if (typeof obj.id !== "string" || !obj.id) return null;
-      return { op: "folder.delete", id: obj.id };
+    case "items.move":
+    case "items.delete": {
+      const ids = parseIds(obj.ids);
+      if (!ids?.length) return null;
+      if (obj.op === "items.delete") return { op: "items.delete", ids };
+      const { parentId, beforeId } = obj;
+      if (typeof parentId !== "string" || (beforeId !== null && typeof beforeId !== "string")) return null;
+      return { op: "items.move", ids, parentId, beforeId };
+    }
     case "device.rename":
       if (typeof obj.deviceId !== "string" || !obj.deviceId || typeof obj.name !== "string") return null;
       return { op: "device.rename", deviceId: obj.deviceId, name: obj.name.trim() };
@@ -365,9 +437,8 @@ function parseMutation(raw: unknown): PortalMutation | null {
 
 function recordSnapshot(session: BridgeSession, snapshot: BridgeSnapshot): void {
   session.hasSnapshot = true;
-  session.knownBookmarkIds = new Set(snapshot.bookmarks.map((b) => b.id));
-  session.knownFolderIds = new Set(snapshot.folders.map((f) => f.id));
-  session.knownFolderTitles = new Map(snapshot.folders.map((f) => [f.id, f.title]));
+  session.knownBookmarks = new Map(snapshot.bookmarks.map((b) => [b.id, b.url]));
+  session.knownFolders = new Map(snapshot.folders.map((f) => [f.id, f]));
   session.knownDeviceIds = new Set(snapshot.devices.map((d) => d.id));
   const nonEmpty = new Set<string>();
   for (const b of snapshot.bookmarks) {
@@ -381,18 +452,23 @@ function recordSnapshot(session: BridgeSession, snapshot: BridgeSnapshot): void 
 
 function mutationTargetsKnownSnapshot(session: BridgeSession, mutation: PortalMutation): boolean {
   if (!session.hasSnapshot) return false;
+  const isItem = (id: string) => session.knownBookmarks.has(id) || session.knownFolders.has(id);
   switch (mutation.op) {
     case "bookmark.create":
     case "folder.create":
-      return mutation.parentId === null
-        ? session.knownFolderIds.size > 0
-        : session.knownFolderIds.has(mutation.parentId);
+      return mutation.parentId === null ? session.knownFolders.size > 0 : session.knownFolders.has(mutation.parentId);
     case "bookmark.update":
-    case "bookmark.delete":
-      return session.knownBookmarkIds.has(mutation.id);
+      return session.knownBookmarks.has(mutation.id);
     case "folder.rename":
-    case "folder.delete":
-      return session.knownFolderIds.has(mutation.id);
+      return session.knownFolders.has(mutation.id);
+    case "items.move":
+      return (
+        mutation.ids.every(isItem) &&
+        session.knownFolders.has(mutation.parentId) &&
+        (mutation.beforeId === null || (isItem(mutation.beforeId) && !mutation.ids.includes(mutation.beforeId)))
+      );
+    case "items.delete":
+      return mutation.ids.every(isItem);
     case "device.rename":
       return session.knownDeviceIds.has(mutation.deviceId);
   }
@@ -406,8 +482,12 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
   const sessions = new Map<string, BridgeSession>();
   const pending = new Map<string, PendingApproval>();
   const unlockRefusedAt = new Map<number, number>();
+  // Addresses the page put into bookmarks. The browser only has icons of pages
+  // it was on, so one of these would tell the page about the history.
+  const writtenUrls = new Set<string>();
   // One at a time: a newer request replaces a screen left open.
   let handoff: Handoff | undefined;
+  let pushTimer: ReturnType<typeof setTimeout> | undefined;
 
   const vaultOffered = async () => (await deps.offeredActions()).includes("vault");
 
@@ -423,7 +503,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
     entry.authorize?.(authorized);
   }
 
-  async function openHandoff(action: HandoffScreen, nonce: string, tabId: number) {
+  async function openHandoff(action: HandoffScreen, nonce: string, tabId: number, preset: RestorePreset) {
     closeWindow(handoff?.windowId);
     endHandoff(handoff);
     const requestId = randomId();
@@ -434,17 +514,18 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
         nonce,
         tabId,
         answer,
-        timer: setTimeout(() => {
-          closeWindow(entry.windowId);
-          endHandoff(entry);
-        }, HANDOFF_OPEN_MS),
       };
       handoff = entry;
-      deps.openHandoffScreen(action, requestId).then(
+      deps.openHandoffScreen(action, requestId, preset).then(
         ({ windowId }) => {
           entry.windowId = windowId;
-          // Given up on, or replaced, before its window existed.
-          if (handoff !== entry && !entry.authorize) closeWindow(windowId);
+          if (entry.authorize) return; // It showed itself first.
+          // Replaced before its window existed.
+          if (handoff !== entry) return closeWindow(windowId);
+          entry.timer = setTimeout(() => {
+            closeWindow(windowId);
+            endHandoff(entry);
+          }, HANDOFF_OPEN_MS);
         },
         () => endHandoff(entry),
       );
@@ -468,18 +549,68 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
     });
   }
 
-  function verifySession(sessionId: string | undefined, sender: PortalSenderContext): BridgeSession | null {
-    if (!sessionId) return null;
+  function dropUnusedLinkAccess(): void {
+    if (![...sessions.values()].some(({ checkingLinks }) => checkingLinks)) void deps.dropLinkAccess?.();
+  }
+
+  function stopLinkCheck(session: BridgeSession): void {
+    for (const [requestId, { tabId, kind }] of pending) {
+      if (tabId === session.tabId && kind === "links.check") settlePending(requestId, "declined");
+    }
+    if (!session.checkingLinks) return;
+    session.checkingLinks = false;
+    dropUnusedLinkAccess();
+  }
+
+  function endSession(sessionId: string): void {
+    const session = sessions.get(sessionId);
+    if (session) stopLinkCheck(session);
+    sessions.delete(sessionId);
+  }
+
+  function openSession(sessionId: string): BridgeSession | null {
     const session = sessions.get(sessionId);
     if (!session) return null;
-    if (session.tabId !== sender.tabId || session.origin !== sender.origin) return null;
     const current = now();
     if (current - session.lastActiveAt >= SESSION_IDLE_MS || current - session.createdAt >= SESSION_MAX_MS) {
-      sessions.delete(sessionId);
+      endSession(sessionId);
       return null;
     }
-    session.lastActiveAt = current;
     return session;
+  }
+
+  function verifySession(
+    { sessionId, unprompted }: PortalBridgeRequest,
+    sender: PortalSenderContext,
+  ): BridgeSession | null {
+    const session = sessionId ? sessions.get(sessionId) : undefined;
+    if (!sessionId || session?.tabId !== sender.tabId || session.origin !== sender.origin) return null;
+    const open = openSession(sessionId);
+    if (open && !unprompted) open.lastActiveAt = now();
+    return open;
+  }
+
+  /** Something an unlocked page shows may have changed: it gets the new
+   * snapshot by itself. That is no activity of the person using it, so it
+   * never keeps a session open. */
+  function vaultChanged(): void {
+    if (sessions.size === 0 || pushTimer !== undefined) return;
+    pushTimer = setTimeout(() => {
+      pushTimer = undefined;
+      void pushSnapshot().catch(() => undefined);
+    }, PUSH_DELAY_MS);
+  }
+
+  async function pushSnapshot(): Promise<void> {
+    if (![...sessions.keys()].some(openSession) || !(await vaultOffered())) return;
+    const snapshot = await deps.readSnapshot();
+    for (const sessionId of sessions.keys()) {
+      const session = openSession(sessionId);
+      // Before its first read the page waits for that.
+      if (!session?.hasSnapshot) continue;
+      recordSnapshot(session, snapshot);
+      await deps.push?.(session.tabId, { type: "vault.changed", sessionId, snapshot }).catch(() => undefined);
+    }
   }
 
   function hasPendingForTab(tabId: number): boolean {
@@ -511,7 +642,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
       }, APPROVAL_TIMEOUT_MS);
       const entry: PendingApproval = {
         tabId: sender.tabId,
-        origin: sender.origin,
+        kind: prompt.kind,
         resolve,
         timer,
       };
@@ -553,7 +684,12 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
         if (!action || !actions.includes(action) || !request.nonce || request.unprompted) {
           return { type: "declined", action: request.action };
         }
-        return openHandoff(action, request.nonce, sender.tabId);
+        const preset: RestorePreset = {};
+        if (action === "restore" && isPointId(request.point)) {
+          preset.point = request.point;
+          if (isPointId(request.folder)) preset.folder = request.folder;
+        }
+        return openHandoff(action, request.nonce, sender.tabId, preset);
       }
       case "authorized": {
         const entry = handoff;
@@ -581,22 +717,23 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
           createdAt: ts,
           lastActiveAt: ts,
           hasSnapshot: false,
-          knownBookmarkIds: new Set(),
-          knownFolderIds: new Set(),
-          knownFolderTitles: new Map(),
+          knownBookmarks: new Map(),
+          knownFolders: new Map(),
           knownDeviceIds: new Set(),
           nonEmptyFolderIds: new Set(),
           titlesBeforeRename: new Map(),
+          checkingLinks: false,
         });
         return {
           type: "vault.unlocked",
           sessionId,
-          capabilities: ["bookmarks", "tabs", "devices", "edit"],
+          capabilities: ["bookmarks", "tabs", "devices", "edit", "points", ...(deps.readIcons ? ["icons"] : [])],
           expiresAt: ts + SESSION_IDLE_MS,
+          endsAt: ts + SESSION_MAX_MS,
         };
       }
       case "vault.read": {
-        const session = verifySession(request.sessionId, sender);
+        const session = verifySession(request, sender);
         if (!session) return { type: "vault.error", code: "locked" };
         try {
           const snapshot = await deps.readSnapshot();
@@ -607,19 +744,15 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
         }
       }
       case "vault.mutate": {
-        const session = verifySession(request.sessionId, sender);
+        const session = verifySession(request, sender);
         if (!session) return { type: "vault.error", code: "locked" };
         const mutation = parseMutation(request.mutation);
         if (!mutation) return { type: "vault.error", code: "invalid" };
         if ((mutation.op === "bookmark.create" || mutation.op === "bookmark.update") && !isSyncableUrl(mutation.url)) {
           return { type: "vault.error", code: "invalid" };
         }
-        if (
-          (mutation.op === "bookmark.delete" || mutation.op === "folder.rename" || mutation.op === "folder.delete") &&
-          PROTECTED_BOOKMARK_IDS.has(mutation.id)
-        ) {
-          return { type: "vault.error", code: "invalid" };
-        }
+        const items = mutation.op === "folder.rename" ? [mutation.id] : "ids" in mutation ? mutation.ids : [];
+        if (items.some((id) => session.knownFolders.get(id)?.builtIn)) return { type: "vault.error", code: "invalid" };
         if ((mutation.op === "folder.create" || mutation.op === "folder.rename") && mutation.title.length === 0) {
           return { type: "vault.error", code: "invalid" };
         }
@@ -629,36 +762,45 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
         if (!mutationTargetsKnownSnapshot(session, mutation)) {
           return { type: "vault.error", code: "invalid" };
         }
-        if (mutation.op === "folder.delete") {
-          let folderTitle = session.knownFolderTitles.get(mutation.id) ?? "";
-          let childCount = session.nonEmptyFolderIds.has(mutation.id) ? 1 : 0;
-          if (deps.inspectFolderDelete) {
+        if (mutation.op === "items.delete") {
+          const [first] = mutation.ids;
+          let title = session.knownFolders.get(first)?.title ?? "";
+          let childCount = mutation.ids.filter((id) => session.nonEmptyFolderIds.has(id)).length;
+          if (deps.inspectDelete) {
             try {
-              const info = await deps.inspectFolderDelete(mutation.id);
+              const info = await deps.inspectDelete(mutation.ids);
               if (!info.exists) return { type: "vault.error", code: "invalid" };
-              folderTitle = info.title || folderTitle;
+              title = info.title || title;
               childCount = Math.max(info.childCount, childCount);
             } catch {
               return { type: "vault.error", code: "failed" };
             }
           }
-          folderTitle = session.titlesBeforeRename.get(mutation.id) ?? folderTitle;
-          if (childCount > 0) {
-            const decision = await requestApproval(sender, {
-              kind: "folder.delete",
-              folderTitle,
-              childCount,
-            });
+          if (childCount > 0 || mutation.ids.length > DELETE_WITHOUT_ASKING) {
+            const decision = await requestApproval(
+              sender,
+              mutation.ids.length === 1
+                ? {
+                    kind: "folder.delete",
+                    folderTitle: session.titlesBeforeRename.get(first) ?? title,
+                    childCount,
+                  }
+                : { kind: "items.delete", items: mutation.ids.length + childCount },
+            );
             if (decision !== "approved") {
               return { type: "vault.error", code: "declined" };
             }
-            if (!(await vaultOffered()) || !verifySession(request.sessionId, sender)) {
+            if (!(await vaultOffered()) || !verifySession(request, sender)) {
               return { type: "vault.error", code: "locked" };
             }
           }
         }
         const titleBeforeRename =
-          mutation.op === "folder.rename" ? session.knownFolderTitles.get(mutation.id) : undefined;
+          mutation.op === "folder.rename" ? session.knownFolders.get(mutation.id)?.title : undefined;
+        if ("url" in mutation) {
+          const { href } = new URL(mutation.url);
+          if (![...session.knownBookmarks.values()].includes(href)) writtenUrls.add(href);
+        }
         try {
           const outcome = await deps.applyMutation(mutation);
           if (outcome !== "ok") return { type: "vault.error", code: outcome };
@@ -676,11 +818,77 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
           return { type: "vault.error", code: "failed" };
         }
       }
+      case "vault.check": {
+        const session = verifySession(request, sender);
+        if (!session) return { type: "vault.error", code: "locked" };
+        const ids = parseIds(request.ids);
+        if (!ids || ids.length > LINKS_PER_CHECK) return { type: "vault.error", code: "invalid" };
+        if (!deps.checkLinks) return { type: "vault.error", code: "unsupported" };
+        // Nothing left to check: the page is done.
+        if (ids.length === 0) {
+          stopLinkCheck(session);
+          return { type: "vault.checked", links: [] };
+        }
+        if (!session.checkingLinks) {
+          const prompt: ApprovalPromptContext = { kind: "links.check", items: session.knownBookmarks.size };
+          if (request.unprompted || (await requestApproval(sender, prompt)) !== "approved") {
+            return { type: "vault.error", code: "declined" };
+          }
+          if (!verifySession(request, sender)) {
+            dropUnusedLinkAccess();
+            return { type: "vault.error", code: "locked" };
+          }
+          session.checkingLinks = true;
+        }
+        try {
+          // One may have been deleted since the page asked.
+          const checked = await deps.checkLinks(ids.filter((id) => session.knownBookmarks.has(id)));
+          const states = new Map(checked.map(({ id, state }) => [id, state]));
+          return { type: "vault.checked", links: ids.map((id) => ({ id, state: states.get(id) ?? "skipped" })) };
+        } catch {
+          return { type: "vault.error", code: "failed" };
+        }
+      }
+      case "vault.icons": {
+        const session = verifySession(request, sender);
+        if (!session) return { type: "vault.error", code: "locked" };
+        const ids = parseIds(request.ids);
+        if (!ids || ids.length > ICONS_PER_REQUEST) return { type: "vault.error", code: "invalid" };
+        if (!deps.readIcons) return { type: "vault.error", code: "unsupported" };
+        try {
+          const shown = ids.filter((id) => {
+            const url = session.knownBookmarks.get(id);
+            return url !== undefined && !writtenUrls.has(url);
+          });
+          const icons = new Map((await deps.readIcons(shown)).map(({ id, icon }) => [id, icon]));
+          return { type: "vault.iconSet", icons: ids.map((id) => ({ id, icon: icons.get(id) ?? null })) };
+        } catch {
+          return { type: "vault.error", code: "failed" };
+        }
+      }
+      case "vault.points":
+      case "vault.compare": {
+        if (!verifySession(request, sender)) return { type: "vault.error", code: "locked" };
+        try {
+          if (request.type === "vault.points") {
+            const points = await deps.readPoints?.();
+            return points ? { type: "vault.pointList", points } : { type: "vault.error", code: "unsupported" };
+          }
+          const until = request.until ?? null;
+          if (!isPointId(request.point) || (until !== null && !isPointId(until))) {
+            return { type: "vault.error", code: "invalid" };
+          }
+          const changes = await deps.readChanges?.(request.point, until);
+          return changes ? { type: "vault.compared", ...changes } : { type: "vault.error", code: "unsupported" };
+        } catch {
+          return { type: "vault.error", code: "failed" };
+        }
+      }
       case "vault.lock": {
         if (request.sessionId) {
           const session = sessions.get(request.sessionId);
           if (session && session.tabId === sender.tabId && session.origin === sender.origin) {
-            sessions.delete(request.sessionId);
+            endSession(request.sessionId);
           }
         }
         return { type: "vault.locked" };
@@ -692,6 +900,8 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
 
   function resolveApproval(requestId: string, approved: boolean, senderWindowId: number): boolean {
     const entry = pending.get(requestId);
+    // The browser may have granted access to all sites for a check the page has stopped meanwhile.
+    if (!entry && approved) dropUnusedLinkAccess();
     if (!entry || entry.windowId === undefined || entry.windowId !== senderWindowId) return false;
     return settlePending(requestId, approved ? "approved" : "declined");
   }
@@ -705,7 +915,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
 
   function revokeTab(tabId: number): void {
     for (const [sessionId, session] of sessions) {
-      if (session.tabId === tabId) sessions.delete(sessionId);
+      if (session.tabId === tabId) endSession(sessionId);
     }
     for (const [requestId, entry] of pending) {
       if (entry.tabId === tabId) settlePending(requestId, "declined");
@@ -725,7 +935,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
   }
 
   function clearAll(): void {
-    sessions.clear();
+    for (const sessionId of sessions.keys()) endSession(sessionId);
     unlockRefusedAt.clear();
     for (const requestId of pending.keys()) settlePending(requestId, "declined");
     endHandoff(handoff);
@@ -738,6 +948,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
     onWindowClosed,
     revokeTab,
     onTabUpdated,
+    vaultChanged,
     clearAll,
   };
 }
@@ -816,6 +1027,7 @@ function flattenBookmarkTree(
           title: node.title || "",
           parent: emittedParentId,
           position: padIndex(node.index ?? idx),
+          builtIn: depth === 1,
         });
         if (node.children) walk(node.children, node.id, nodeChain, depth + 1);
       } else if (node.children) {
@@ -830,18 +1042,26 @@ function flattenBookmarkTree(
   return { bookmarks, folders, defaultParentId };
 }
 
+/** What the last lookup found, for when the service can't be reached. */
+let lastDevices: { self: string; devices: HostedDevice[] } | undefined;
+
+async function knownDevices(self: string): Promise<HostedDevice[]> {
+  try {
+    lastDevices = { self, devices: await listHostedDevices() };
+  } catch (err) {
+    // A removed device shows nothing.
+    if (err instanceof ReauthRequiredError) throw err;
+  }
+  return lastDevices?.self === self ? lastDevices.devices : [];
+}
+
 async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
-  const [device, toggles, rules, devices] = await Promise.all([
-    getDevice(),
+  const selfDeviceId = (await getDevice())?.deviceId ?? "local";
+  const [toggles, rules, devices] = await Promise.all([
     readCaptureSettings(),
     getEffectiveRules(),
-    // Offline, the rest of the snapshot is still there. A removed device shows nothing.
-    listHostedDevices().catch((err: unknown) => {
-      if (err instanceof ReauthRequiredError) throw err;
-      return [];
-    }),
+    knownDevices(selfDeviceId),
   ]);
-  const selfDeviceId = device?.deviceId ?? "local";
 
   let bookmarks: BridgeBookmark[] = [];
   let folders: BridgeFolder[] = [];
@@ -951,11 +1171,34 @@ async function readBrowserSnapshot(): Promise<BridgeSnapshot> {
   };
 }
 
-async function inspectBrowserFolderDelete(folderId: string): Promise<FolderDeleteInspection> {
-  const tree = await chrome.bookmarks.getTree();
-  const node = indexBookmarkTree(tree).get(folderId);
-  if (!node || node.url !== undefined) return { exists: false, title: "", childCount: 0 };
-  return { exists: true, title: node.title || "", childCount: countTreeDescendants(node) };
+/** `ids` without what sits inside another of them: it goes where that goes. */
+async function topmost(ids: readonly string[], chainOf: ReturnType<typeof createChainReader>): Promise<string[]> {
+  const chosen = new Set(ids);
+  const out: string[] = [];
+  for (const id of ids) {
+    if (!(await chainOf(id)).slice(1).some((above) => chosen.has(above))) out.push(id);
+  }
+  return out;
+}
+
+async function inspectBrowserDelete(ids: readonly string[]): Promise<DeleteInspection> {
+  const nodes = indexBookmarkTree(await chrome.bookmarks.getTree());
+  if (!ids.every((id) => nodes.has(id))) return { exists: false, title: "", childCount: 0 };
+  const top = await topmost(ids, createChainReader(nodes));
+  const inside = top.reduce((sum, id) => sum + countTreeDescendants(nodes.get(id)!), 0);
+  // An item inside another one is not counted twice.
+  return { exists: true, title: nodes.get(ids[0])!.title || "", childCount: inside - (ids.length - top.length) };
+}
+
+/** Puts `ids` into a folder in this order, before `beforeId` or last. */
+async function moveBrowserItems(ids: readonly string[], parentId: string, beforeId: string | null): Promise<void> {
+  const order = (await chrome.bookmarks.getChildren(parentId)).map(({ id }) => id);
+  for (const id of ids) {
+    await chrome.bookmarks.move(id, { parentId, index: moveIndex(order, id, beforeId ?? undefined) });
+    const from = order.indexOf(id);
+    if (from !== -1) order.splice(from, 1);
+    order.splice(beforeId === null ? order.length : order.indexOf(beforeId), 0, id);
+  }
 }
 
 async function applyBrowserMutation(mutation: PortalMutation): Promise<"ok" | "invalid" | "unsupported"> {
@@ -989,39 +1232,80 @@ async function applyBrowserMutation(mutation: PortalMutation): Promise<"ok" | "i
     return "ok";
   }
 
-  if (!nodeMap.has(mutation.id) || chainExcluded(lr, await chainOf(mutation.id))) return "invalid";
+  const editable = async (id: string) => nodeMap.has(id) && !chainExcluded(lr, await chainOf(id));
 
+  if (mutation.op === "items.move" || mutation.op === "items.delete") {
+    for (const id of mutation.ids) if (!(await editable(id))) return "invalid";
+    const ids = await topmost(mutation.ids, chainOf);
+    if (mutation.op === "items.delete") {
+      for (const id of ids) {
+        if (nodeMap.get(id)!.url === undefined) await chrome.bookmarks.removeTree(id);
+        else await chrome.bookmarks.remove(id);
+      }
+      return "ok";
+    }
+    const { parentId, beforeId } = mutation;
+    if (!(await editable(parentId)) || (beforeId !== null && nodeMap.get(beforeId)?.parentId !== parentId)) {
+      return "invalid";
+    }
+    // A folder can't go into itself.
+    const above = await chainOf(parentId);
+    if (ids.some((id) => above.includes(id))) return "invalid";
+    await moveBrowserItems(ids, parentId, beforeId);
+    return "ok";
+  }
+
+  if (!(await editable(mutation.id))) return "invalid";
   if (mutation.op === "bookmark.update") {
     await chrome.bookmarks.update(mutation.id, { title: mutation.title || mutation.url, url: mutation.url });
-    return "ok";
-  }
-
-  if (mutation.op === "bookmark.delete") {
-    await chrome.bookmarks.remove(mutation.id);
-    return "ok";
-  }
-
-  if (mutation.op === "folder.rename") {
+  } else {
     await chrome.bookmarks.update(mutation.id, { title: mutation.title });
-    return "ok";
   }
+  return "ok";
+}
 
-  if (mutation.op === "folder.delete") {
-    await chrome.bookmarks.removeTree(mutation.id);
-    return "ok";
-  }
+async function readBrowserIcons(ids: readonly string[]) {
+  const nodes = await Promise.all(ids.map((id) => chrome.bookmarks.get(id).catch(() => [])));
+  const icons = await siteIcons(nodes.map(([node]) => node?.url ?? ""));
+  return ids.map((id, i) => ({ id, icon: icons[i] }));
+}
 
-  return "unsupported";
+async function checkBrowserLinks(ids: readonly string[]) {
+  if (navigator.onLine === false) throw new Error("offline");
+  return Promise.all(
+    ids.map(async (id) => {
+      // Gone from the browser since the page last saw it.
+      const [node] = await chrome.bookmarks.get(id).catch(() => []);
+      return { id, state: node?.url ? await checkLink(node.url) : ("skipped" as const) };
+    }),
+  );
+}
+
+async function readBrowserPoints(): Promise<BridgePoint[] | undefined> {
+  if (!(await restorePointsAvailable())) return undefined;
+  const points = await listRestorePoints();
+  return points
+    .map(({ id, kind, createdAt, deviceId, bookmarkCount, pinned }) => ({
+      id,
+      kind,
+      createdAt,
+      deviceId: deviceId ?? null,
+      bookmarkCount,
+      pinned,
+    }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export const portalBridge = createPortalBridge({
   offeredActions: async () => handoffActions(await getDevice(), await hostedOptIn()),
-  openHandoffScreen: (handoff, request) => openPopupWindow({ handoff, request }),
+  openHandoffScreen: (handoff, request, preset) => openPopupWindow({ handoff, request, ...preset }),
   openApprovalPrompt: async (requestId, origin, prompt) => {
     const params = new URLSearchParams({ req: requestId, origin, kind: prompt.kind });
     if (prompt.kind === "folder.delete") {
       params.set("folder", prompt.folderTitle);
       params.set("items", String(prompt.childCount));
+    } else if (prompt.kind !== "vault.unlock") {
+      params.set("items", String(prompt.items));
     }
     const url = chrome.runtime.getURL(`portal-approve.html?${params.toString()}`);
     const created = await chrome.windows.create({
@@ -1037,6 +1321,13 @@ export const portalBridge = createPortalBridge({
     await chrome.windows.remove(windowId);
   },
   readSnapshot: readBrowserSnapshot,
-  inspectFolderDelete: inspectBrowserFolderDelete,
+  push: (tabId, payload) => chrome.tabs.sendMessage(tabId, { type: "PORTAL_BRIDGE", payload }, { frameId: 0 }),
+  inspectDelete: inspectBrowserDelete,
   applyMutation: applyBrowserMutation,
+  readIcons: platform.siteIconUrl && readBrowserIcons,
+  checkLinks: checkBrowserLinks,
+  dropLinkAccess,
+  readPoints: readBrowserPoints,
+  readChanges: async (pointId, untilId) =>
+    (await restorePointsAvailable()) ? changesSince(pointId, untilId) : undefined,
 });

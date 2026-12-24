@@ -4,6 +4,7 @@
 // markup. The work happens in the service worker (restore-points/service.ts);
 // this only asks and shows.
 import type { RestorePointMeta } from "../api/client";
+import type { RestorePreset } from "../portal/bridge";
 import type { OutboxItem } from "../restore-points/outbox";
 import type { RestoreProgress } from "../restore-points/state";
 import { formatDateTime, formatNumber, hasMessage, t, tp } from "../i18n";
@@ -15,6 +16,8 @@ export interface ViewContext {
   confirm: (message: string, confirmLabel: string) => Promise<boolean>;
   /** Why there are none, if not because of the server. */
   unavailable?: string;
+  /** What the account portal asked to restore. The person still confirms it here. */
+  preset?: RestorePreset;
 }
 
 interface ServiceError {
@@ -130,7 +133,10 @@ export async function renderRestorePointsView(app: HTMLElement, ctx: ViewContext
 
   // A restore may be running (or have just finished) from an earlier open.
   const current = await ask<{ progress: RestoreProgress }>({ type: "GET_RESTORE_PROGRESS" });
-  if (current.ok && current.progress.phase !== "idle") {
+  if (current.ok && current.progress.phase === "done" && ctx.preset?.point) {
+    // The portal asks for the next one: the last one's result is old news.
+    await ask({ type: "DISMISS_RESTORE_PROGRESS" });
+  } else if (current.ok && current.progress.phase !== "idle") {
     renderProgress(app, ctx);
     return;
   }
@@ -159,6 +165,8 @@ export async function renderRestorePointsView(app: HTMLElement, ctx: ViewContext
     root.append(statusLine(ctx.unavailable ?? t("rp_unavailable")));
     return;
   }
+  const asked = listed.points.find(({ id }) => id === ctx.preset?.point);
+  if (asked) return renderRestoreFlow(app, ctx, asked, ctx.preset?.folder);
 
   const status = statusLine();
   const create = iconButton("add", t("rp_create"), { tone: "primary" });
@@ -249,7 +257,12 @@ interface FolderInfo {
   parent: string;
 }
 
-async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: RestorePointMeta): Promise<void> {
+async function renderRestoreFlow(
+  app: HTMLElement,
+  ctx: ViewContext,
+  point: RestorePointMeta,
+  folderId?: string,
+): Promise<void> {
   app.replaceChildren(el("div", { className: "item-meta", text: t("rp_opening") }));
   const tree = await ask<{ folders: FolderInfo[]; bookmarkCount: number }>({
     type: "GET_RESTORE_POINT_TREE",
@@ -324,12 +337,13 @@ async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: Rest
     resetPreview();
   });
 
-  renderFolderPicker(picker, tree.folders, (folder) => {
+  const pick = (folder: FolderInfo) => {
     scope = folder.id;
     scopeTitle = folder.title;
     chosen.textContent = t("rp_folder", { name: folder.title || t("rp_untitled") });
     resetPreview();
-  });
+  };
+  renderFolderPicker(picker, tree.folders, pick);
 
   previewButton.addEventListener("click", async () => {
     if (scope === "") {
@@ -375,6 +389,14 @@ async function renderRestoreFlow(app: HTMLElement, ctx: ViewContext, point: Rest
     }
     restoreButton.disabled = false;
   });
+
+  const asked = tree.folders.find(({ id }) => id === folderId);
+  if (asked) {
+    folderRadio.checked = true;
+    pick(asked);
+    // What it does to that folder is the first thing to know.
+    previewButton.click();
+  }
 
   restoreButton.addEventListener("click", async () => {
     const date = formatDate(point.createdAt);
@@ -441,6 +463,8 @@ function renderFolderPicker(container: HTMLElement, folders: FolderInfo[], onPic
           item.append(opened);
           draw(folder.id, opened);
         });
+        // A built-in folder is only the way to the person's own ones.
+        if (folder.parent === "") toggle.click();
       }
       name.addEventListener("click", () => {
         selected?.removeAttribute("aria-pressed");

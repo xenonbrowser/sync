@@ -2,6 +2,7 @@ import * as React from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import { SearchIcon } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { NOT_A_LOGIN } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 function Command({ className, ...props }: React.ComponentProps<typeof CommandPrimitive>) {
@@ -55,6 +56,7 @@ function CommandInput({ className, ...props }: React.ComponentProps<typeof Comma
       <SearchIcon className="h-4 w-4 shrink-0 text-xn-text-muted" aria-hidden="true" />
       <CommandPrimitive.Input
         data-slot="command-input"
+        {...NOT_A_LOGIN}
         className={cn(
           "flex h-8 w-full bg-transparent text-sm text-xn-text outline-hidden placeholder:text-xn-text-muted disabled:cursor-not-allowed disabled:opacity-50",
           className,

@@ -13,7 +13,8 @@ import { isHosted } from "../hosted/service";
 import { getDevice } from "../storage/db";
 import { SYNC_API_PATH, fetchSettings, invalidateSettingsCache, refreshAccessToken } from "./client";
 
-type ChangesAvailableHandler = () => void;
+/** `head` is what the account now holds, if the service says so. */
+type ChangesAvailableHandler = (head?: number) => void;
 type AuthRequestHandler = () => void;
 type RulesetChangedHandler = () => void;
 
@@ -180,7 +181,7 @@ async function connect(startedIn: number): Promise<void> {
     // Its callbacks stop with the channel, so they need no check here.
     const channel = openLiveChannel(device, {
       connected: resetBackoff,
-      changesAvailable: () => changesHandler?.(),
+      changesAvailable: (head) => changesHandler?.(head),
       pairingRequestsChanged: () => authRequestHandler?.(),
       tabSent: (frame) => tabSendHandler?.(frame),
       closed: () => {

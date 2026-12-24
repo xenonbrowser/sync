@@ -16,7 +16,7 @@ import RecoveryCodeNotice from "../components/RecoveryCodeNotice";
 import { Alert } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
-import { Input, PasswordInput } from "../components/ui/input";
+import { Input, LoginOfForm, PasswordInput } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { errorText } from "../i18n/errors";
 
@@ -148,6 +148,7 @@ export default function ResetWithDevices() {
     title = t("reset.twoApproved");
     body = (
       <form onSubmit={finish} data-xn-form="">
+        <LoginOfForm email={email} />
         <p className="m-0 text-sm text-xn-text-secondary">{t("reset.checkPhraseIntro")}</p>
         <code data-xn-code-block="">{approved.checkPhrase}</code>
         <div className="flex items-start gap-2.5">
@@ -226,7 +227,7 @@ export default function ResetWithDevices() {
               id="reset-email"
               type="email"
               required
-              autoComplete="email"
+              autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />

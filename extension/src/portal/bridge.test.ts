@@ -102,6 +102,7 @@ import {
   HANDOFF_SECRET_MS,
   handoffActions,
   portalBridge,
+  PUSH_DELAY_MS,
   SESSION_IDLE_MS,
   SESSION_MAX_MS,
   type ApprovalPromptContext,
@@ -110,14 +111,15 @@ import {
   type PortalMutation,
 } from "./bridge";
 import { PORTAL_ORIGIN } from "../hosted/service";
+import { listHostedDevices } from "../hosted/vault";
 
 function sampleSnapshot(over: Partial<BridgeSnapshot> = {}): BridgeSnapshot {
   return {
     bookmarks: [{ id: "bm-1", title: "Xenon", url: "https://xenonbrowser.com", parent: "f-1", position: "000000" }],
     folders: [
-      { id: "f-1", title: "Bookmarks Bar", parent: null, position: "000000" },
-      { id: "f-empty", title: "Empty", parent: "f-1", position: "000001" },
-      { id: "f-full", title: "Projects", parent: "f-1", position: "000002" },
+      { id: "f-1", title: "Bookmarks Bar", parent: null, position: "000000", builtIn: true },
+      { id: "f-empty", title: "Empty", parent: "f-1", position: "000001", builtIn: false },
+      { id: "f-full", title: "Projects", parent: "f-1", position: "000002", builtIn: false },
     ],
     tabs: [],
     windows: [],
@@ -280,12 +282,18 @@ describe("portal Vault bridge", () => {
     expect(await unlockPromise).toMatchObject({
       type: "vault.unlocked",
       sessionId: expect.any(String),
-      capabilities: ["bookmarks", "tabs", "devices", "edit"],
+      capabilities: ["bookmarks", "tabs", "devices", "edit", "points"],
     });
   });
 
   it("stays completely silent for unconfigured and self-hosted extensions until hosted enrollment is active", async () => {
     expect(handoffActions(undefined, false)).toEqual([]);
+    // Removed from the account, it can only join again.
+    expect(handoffActions(makeDevice({ profile: "hosted", accessLost: true }), false)).toEqual([
+      "setup",
+      "pair",
+      "recover",
+    ]);
     expect(handoffActions(makeDevice(), true)).toEqual([]);
     expect(handoffActions(makeDevice({ profile: "custom" }), true)).toEqual([]);
 
@@ -331,7 +339,7 @@ describe("portal Vault bridge", () => {
             { id: "bm-2", title: "Child", url: "https://docs.xenonbrowser.com", parent: "f-full", position: "000000" },
           ],
         }),
-      inspectFolderDelete: async (folderId) => {
+      inspectDelete: async ([folderId]) => {
         if (folderId === "f-full") return { exists: true, title: "Projects", childCount: 1 };
         if (folderId === "f-empty") return { exists: true, title: "Empty", childCount: 0 };
         return { exists: false, title: "", childCount: 0 };
@@ -359,7 +367,7 @@ describe("portal Vault bridge", () => {
     // Mutations before any vault.read are refused.
     expect(
       await bridge.handleRequest(
-        { type: "vault.mutate", sessionId, mutation: { op: "bookmark.delete", id: "bm-1" } },
+        { type: "vault.mutate", sessionId, mutation: { op: "items.delete", ids: ["bm-1"] } },
         sender,
       ),
     ).toEqual({ type: "vault.error", code: "invalid" });
@@ -390,7 +398,7 @@ describe("portal Vault bridge", () => {
     ).toEqual({ type: "vault.error", code: "invalid" });
     expect(
       await bridge.handleRequest(
-        { type: "vault.mutate", sessionId, mutation: { op: "folder.delete", id: "1" } },
+        { type: "vault.mutate", sessionId, mutation: { op: "items.delete", ids: ["1"] } },
         sender,
       ),
     ).toEqual({ type: "vault.error", code: "invalid" });
@@ -398,7 +406,7 @@ describe("portal Vault bridge", () => {
 
     // Deleting a non-empty folder opens a second confirmation prompt; declining blocks deletion.
     const declineDelP = bridge.handleRequest(
-      { type: "vault.mutate", sessionId, mutation: { op: "folder.delete", id: "f-full" } },
+      { type: "vault.mutate", sessionId, mutation: { op: "items.delete", ids: ["f-full"] } },
       sender,
     );
     await vi.waitFor(() => expect(prompts).toHaveLength(2));
@@ -409,17 +417,17 @@ describe("portal Vault bridge", () => {
 
     // Approving that confirmation window allows the non-empty folder delete.
     const approveDelP = bridge.handleRequest(
-      { type: "vault.mutate", sessionId, mutation: { op: "folder.delete", id: "f-full" } },
+      { type: "vault.mutate", sessionId, mutation: { op: "items.delete", ids: ["f-full"] } },
       sender,
     );
     await vi.waitFor(() => expect(prompts).toHaveLength(3));
     bridge.resolveApproval(prompts[2].requestId, true, prompts[2].windowId);
     expect((await approveDelP)?.type).toBe("vault.mutated");
-    expect(applied).toEqual([{ op: "folder.delete", id: "f-full" }]);
+    expect(applied).toEqual([{ op: "items.delete", ids: ["f-full"] }]);
 
     // Empty folder deletes without a second prompt.
     const emptyDel = await bridge.handleRequest(
-      { type: "vault.mutate", sessionId, mutation: { op: "folder.delete", id: "f-empty" } },
+      { type: "vault.mutate", sessionId, mutation: { op: "items.delete", ids: ["f-empty"] } },
       sender,
     );
     expect(emptyDel?.type).toBe("vault.mutated");
@@ -517,9 +525,10 @@ describe("portal Vault bridge", () => {
             title,
             parent: id === "f-1" ? null : "f-1",
             position: String(i).padStart(6, "0"),
+            builtIn: id === "f-1",
           })),
         }),
-      inspectFolderDelete: async (folderId) => ({ exists: true, title: titles.get(folderId) ?? "", childCount: 1 }),
+      inspectDelete: async ([folderId]) => ({ exists: true, title: titles.get(folderId) ?? "", childCount: 1 }),
       applyMutation: async (m) => {
         if (m.op === "folder.rename") titles.set(m.id, m.title);
         return "ok";
@@ -534,7 +543,7 @@ describe("portal Vault bridge", () => {
     const mutate = (mutation: PortalMutation) =>
       bridge.handleRequest({ type: "vault.mutate", sessionId, mutation }, sender);
     const deletePromptFor = async (id: string) => {
-      const deleteP = mutate({ op: "folder.delete", id });
+      const deleteP = mutate({ op: "items.delete", ids: [id] });
       await vi.waitFor(() => expect(prompts.length).toBeGreaterThan(1));
       const { requestId, prompt } = prompts.splice(1)[0];
       bridge.resolveApproval(requestId, false, 7);
@@ -546,6 +555,220 @@ describe("portal Vault bridge", () => {
     expect((await mutate({ op: "folder.rename", id: "f-full", title: "Empty" }))?.type).toBe("vault.mutated");
     expect(await deletePromptFor("f-full")).toEqual({ kind: "folder.delete", folderTitle: "Projects", childCount: 1 });
     expect(await deletePromptFor("f-work")).toEqual({ kind: "folder.delete", folderTitle: "Work", childCount: 1 });
+  });
+
+  /** An unlocked session that has read twelve bookmarks and two folders. */
+  async function unlocked(over: Partial<Parameters<typeof createPortalBridge>[0]> = {}) {
+    const prompts: Array<{ requestId: string; prompt: ApprovalPromptContext }> = [];
+    const bookmarks = Array.from({ length: 12 }, (_, i) => ({
+      id: `bm-${i}`,
+      title: `Page ${i}`,
+      url: `https://page-${i}.example/`,
+      parent: "f-1",
+      position: String(i).padStart(6, "0"),
+    }));
+    const bridge = createPortalBridge({
+      offeredActions: async () => HOSTED_ACTIONS,
+      openHandoffScreen: noScreen,
+      openApprovalPrompt: async (requestId, _origin, prompt) => {
+        prompts.push({ requestId, prompt });
+        return { windowId: 7 };
+      },
+      readSnapshot: async () => sampleSnapshot({ bookmarks }),
+      applyMutation: async () => "ok",
+      ...over,
+    });
+    const sender = { tabId: 9, origin: PORTAL_ORIGIN };
+    const ask = (request: Parameters<typeof bridge.handleRequest>[0]) => bridge.handleRequest(request, sender);
+    /** What the extension asked for `request`, answered with `approved`. */
+    const answer = async (request: Parameters<typeof bridge.handleRequest>[0], approved: boolean) => {
+      const seen = prompts.length;
+      const reply = ask(request);
+      await vi.waitFor(() => expect(prompts).toHaveLength(seen + 1));
+      bridge.resolveApproval(prompts[seen].requestId, approved, 7);
+      return { reply: await reply, prompt: prompts[seen].prompt };
+    };
+    const { sessionId } = (await answer({ type: "vault.unlock" }, true)).reply as { sessionId: string };
+    await ask({ type: "vault.read", sessionId });
+    return { bridge, prompts, sessionId, ask, answer, ids: bookmarks.map(({ id }) => id) };
+  }
+
+  it("asks before it deletes many items at once, or one of them with something inside", async () => {
+    const applied: PortalMutation[] = [];
+    const { sessionId, prompts, ask, answer, ids } = await unlocked({
+      inspectDelete: async (chosen) => ({ exists: true, title: "", childCount: chosen.includes("f-full") ? 4 : 0 }),
+      applyMutation: async (mutation) => {
+        applied.push(mutation);
+        return "ok";
+      },
+    });
+    const remove = (chosen: string[]) => ({
+      type: "vault.mutate" as const,
+      sessionId,
+      mutation: { op: "items.delete", ids: chosen },
+    });
+
+    expect((await ask(remove(ids.slice(0, 10))))?.type).toBe("vault.mutated");
+    expect(prompts).toHaveLength(1);
+    expect(applied.splice(0)).toHaveLength(1);
+
+    const many = await answer(remove(ids), false);
+    expect(many).toEqual({
+      prompt: { kind: "items.delete", items: 12 },
+      reply: { type: "vault.error", code: "declined" },
+    });
+    const withFolder = await answer(remove(["bm-1", "f-full"]), true);
+    expect(withFolder.prompt).toEqual({ kind: "items.delete", items: 6 });
+    expect(applied).toEqual([{ op: "items.delete", ids: ["bm-1", "f-full"] }]);
+  });
+
+  it.each([
+    ["an item it never saw", { ids: ["bm-1", "60"], parentId: "f-full", beforeId: null }],
+    ["a built-in folder", { ids: ["f-1"], parentId: "f-full", beforeId: null }],
+    ["into a folder it never saw", { ids: ["bm-1"], parentId: "60", beforeId: null }],
+    ["before itself", { ids: ["bm-1"], parentId: "f-1", beforeId: "bm-1" }],
+    ["nothing", { ids: [], parentId: "f-1", beforeId: null }],
+  ])("refuses to move %s", async (_what, move) => {
+    const applyMutation = vi.fn(async () => "ok" as const);
+    const { sessionId, ask } = await unlocked({ applyMutation });
+
+    expect(await ask({ type: "vault.mutate", sessionId, mutation: { op: "items.move", ...move } })).toEqual({
+      type: "vault.error",
+      code: "invalid",
+    });
+    expect(applyMutation).not.toHaveBeenCalled();
+  });
+
+  it("checks links once the person agreed, and gives the access back when the page is done or locks", async () => {
+    const dropLinkAccess = vi.fn(async () => undefined);
+    const { sessionId, ask, answer } = await unlocked({
+      dropLinkAccess,
+      checkLinks: async (ids) => ids.map((id) => ({ id, state: "ok" as const })),
+    });
+    const check = (ids: string[], unprompted?: boolean) => ({
+      type: "vault.check" as const,
+      sessionId,
+      ids,
+      ...(unprompted && { unprompted }),
+    });
+
+    expect(await ask(check(["bm-1"], true))).toEqual({ type: "vault.error", code: "declined" });
+    // "60" is one it never saw, such as a bookmark deleted since.
+    const { prompt, reply } = await answer(check(["bm-1", "60"]), true);
+    expect(prompt).toEqual({ kind: "links.check", items: 12 });
+    expect(reply).toEqual({
+      type: "vault.checked",
+      links: [
+        { id: "bm-1", state: "ok" },
+        { id: "60", state: "skipped" },
+      ],
+    });
+    expect(await ask(check(["bm-2"], true))).toMatchObject({ type: "vault.checked" });
+    expect(dropLinkAccess).not.toHaveBeenCalled();
+
+    await ask(check([]));
+    expect(dropLinkAccess).toHaveBeenCalledTimes(1);
+    expect((await ask(check(["bm-1"], true)))?.type).toBe("vault.error");
+    await answer(check(["bm-1"]), true);
+    await ask({ type: "vault.lock", sessionId });
+    expect(dropLinkAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes the prompt of a link check the page stopped, and gives back access granted too late", async () => {
+    const dropLinkAccess = vi.fn(async () => undefined);
+    const closeWindow = vi.fn(async () => undefined);
+    const checkLinks = vi.fn(async () => []);
+    const { bridge, sessionId, prompts, ask } = await unlocked({ dropLinkAccess, closeWindow, checkLinks });
+    closeWindow.mockClear();
+
+    const checking = ask({ type: "vault.check", sessionId, ids: ["bm-1"] });
+    await vi.waitFor(() => expect(prompts).toHaveLength(2));
+    await ask({ type: "vault.check", sessionId, ids: [], unprompted: true });
+
+    expect(await checking).toEqual({ type: "vault.error", code: "declined" });
+    expect(closeWindow).toHaveBeenCalledWith(7);
+    expect(bridge.resolveApproval(prompts[1].requestId, true, 7)).toBe(false);
+    expect(dropLinkAccess).toHaveBeenCalledTimes(1);
+    expect(checkLinks).not.toHaveBeenCalled();
+  });
+
+  it("gives no icon for an address the page chose, which would tell it whether the browser was there", async () => {
+    const bookmarks = [{ id: "bm-1", title: "Mine", url: "https://mine.example/", parent: "f-1", position: "000000" }];
+    const { sessionId, ask } = await unlocked({
+      readSnapshot: async () => sampleSnapshot({ bookmarks: [...bookmarks] }),
+      applyMutation: async () => {
+        bookmarks.push({ ...bookmarks[0], id: "bm-2", url: "https://clinic.example/" });
+        return "ok";
+      },
+      readIcons: async (ids) => ids.map((id) => ({ id, icon: `icon of ${id}` })),
+    });
+    const icons = () => ask({ type: "vault.icons", sessionId, ids: ["bm-1", "bm-2", "60"] });
+    const mutation = { op: "bookmark.create", title: "", url: "https://clinic.example", parentId: "f-1" };
+
+    expect((await ask({ type: "vault.mutate", sessionId, mutation }))?.type).toBe("vault.mutated");
+
+    expect(await icons()).toEqual({
+      type: "vault.iconSet",
+      icons: [
+        { id: "bm-1", icon: "icon of bm-1" },
+        { id: "bm-2", icon: null },
+        { id: "60", icon: null },
+      ],
+    });
+  });
+
+  it("sends an unlocked page one snapshot for a burst of changes, without keeping its session open", async () => {
+    vi.useFakeTimers();
+    let clock = 1_700_000_000_000;
+    const requestIds: string[] = [];
+    const push = vi.fn(async () => undefined);
+    const bridge = createPortalBridge({
+      now: () => clock,
+      offeredActions: async () => HOSTED_ACTIONS,
+      openHandoffScreen: async () => ({}),
+      openApprovalPrompt: async (requestId) => {
+        requestIds.push(requestId);
+        return { windowId: 7 };
+      },
+      readSnapshot: async () => sampleSnapshot(),
+      applyMutation: async () => "ok",
+      push,
+    });
+    const sender = { tabId: 8, origin: PORTAL_ORIGIN };
+    const burst = async () => {
+      for (let i = 0; i < 5; i++) bridge.vaultChanged();
+      await vi.advanceTimersByTimeAsync(PUSH_DELAY_MS);
+    };
+
+    await burst();
+    expect(push).not.toHaveBeenCalled();
+
+    const unlocking = bridge.handleRequest({ type: "vault.unlock" }, sender);
+    await vi.waitFor(() => expect(requestIds).toHaveLength(1));
+    bridge.resolveApproval(requestIds[0], true, 7);
+    const { sessionId } = (await unlocking) as { sessionId: string };
+    await bridge.handleRequest({ type: "vault.read", sessionId }, sender);
+    await burst();
+    expect(push.mock.calls).toEqual([[8, { type: "vault.changed", sessionId, snapshot: sampleSnapshot() }]]);
+
+    clock += SESSION_IDLE_MS;
+    await burst();
+    expect(push).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it("keeps a session open for what the person does, not for what the page asks by itself", async () => {
+    let clock = 1_700_000_000_000;
+    const { sessionId, ask } = await unlocked({ now: () => clock });
+    const read = (unprompted?: boolean) =>
+      ask({ type: "vault.read", sessionId, ...(unprompted && { unprompted }) }).then((reply) => reply?.type);
+
+    clock += SESSION_IDLE_MS - 1;
+    expect(await read()).toBe("vault.snapshot");
+    clock += SESSION_IDLE_MS - 1;
+    expect(await read(true)).toBe("vault.snapshot");
+    clock += 1;
+    expect(await read(true)).toBe("vault.error");
   });
 
   it("answers vault.unlock without a prompt for 10 seconds after a decline or a timeout", async () => {
@@ -814,6 +1037,10 @@ describe("portal Vault bridge", () => {
       type: "vault.mutated",
       snapshot: { devices: [{ name: "Laptop" }, { id: "dev-2", name: "Desk" }] },
     });
+    vi.mocked(listHostedDevices).mockRejectedValueOnce(new Error("offline"));
+    expect(await portalBridge.handleRequest({ type: "vault.read", sessionId }, sender)).toMatchObject({
+      snapshot: { devices: [{ name: "Laptop" }, { id: "dev-2", name: "Desk" }] },
+    });
     expect(await rename("dev-9", "Unknown")).toEqual({ type: "vault.error", code: "invalid" });
     expect(await rename("dev-2", "")).toEqual({ type: "vault.error", code: "invalid" });
     expect(await rename("dev-2", "x".repeat(65))).toEqual({ type: "vault.error", code: "invalid" });
@@ -831,7 +1058,7 @@ describe("portal Vault bridge", () => {
     ).toEqual({ type: "vault.error", code: "invalid" });
     expect(
       await portalBridge.handleRequest(
-        { type: "vault.mutate", sessionId, mutation: { op: "folder.delete", id: "57" } },
+        { type: "vault.mutate", sessionId, mutation: { op: "items.delete", ids: ["57"] } },
         sender,
       ),
     ).toEqual({ type: "vault.error", code: "invalid" });
@@ -975,6 +1202,28 @@ describe("portal handoff to a screen of the extension", () => {
     expect(await reply).toEqual({ type: "declined", action: "setup" });
     expect(closed).toEqual([1]);
     expect(await bridge.screenReady(opened[0].requestId, VERIFIER)).toBe(false);
+  });
+
+  it("waits for a window the browser is slow to create", async () => {
+    let created: (opened: { windowId: number }) => void = () => {};
+    const requests: string[] = [];
+    const bridge = createPortalBridge({
+      offeredActions: async () => ["setup"],
+      openHandoffScreen: (_action, requestId) => {
+        requests.push(requestId);
+        return new Promise((resolve) => (created = resolve));
+      },
+      openApprovalPrompt: async () => ({}),
+      readSnapshot: async () => sampleSnapshot(),
+      applyMutation: async () => "ok",
+    });
+    const reply = bridge.handleRequest(open, sender);
+    await vi.advanceTimersByTimeAsync(2 * HANDOFF_OPEN_MS);
+    created({ windowId: 1 });
+    await vi.advanceTimersByTimeAsync(HANDOFF_OPEN_MS - 1);
+    void bridge.screenReady(requests[0], VERIFIER);
+
+    expect(await reply).toEqual({ type: "opened", action: "setup", verifier: VERIFIER });
   });
 
   it("declines an action this browser does not offer without opening a window", async () => {

@@ -39,14 +39,14 @@ describe("Vercel configuration of the account portal", () => {
     expect(respond("/assets/index-abc123.js").headers["cache-control"]).toBe("public, max-age=31536000, immutable");
   });
 
-  it("sends the self-hosted security headers, opening connect-src only to HTTPS for the build to narrow", () => {
+  it("sends the self-hosted security headers, opening connect-src only to encrypted connections for the build to narrow", () => {
     const nginx = nginxHeaders();
     for (const path of ["/", "/assets/index-abc123.js"]) {
       const headers = respond(path).headers;
       const { "connect-src": connect, ...rest } = policy(headers["content-security-policy"]);
       const { "connect-src": nginxConnect, ...nginxRest } = policy(nginx["content-security-policy"]);
       expect(rest).toEqual(nginxRest);
-      expect([nginxConnect, connect]).toEqual(["'self'", "'self' https:"]);
+      expect([nginxConnect, connect]).toEqual(["'self'", "'self' https: wss:"]);
       for (const key of ["x-content-type-options", "x-frame-options", "permissions-policy"])
         expect(headers[key]).toBe(nginx[key]);
       expect(headers["referrer-policy"]).toBe("no-referrer");

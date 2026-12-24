@@ -15,6 +15,8 @@ export interface VaultFolder {
   title: string;
   parent: string | null;
   position: string;
+  /** One of the browser's own, such as the bookmarks bar. */
+  builtIn?: boolean;
 }
 
 export interface VaultVisit {

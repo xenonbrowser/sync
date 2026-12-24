@@ -2,23 +2,31 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/i18n";
-import { installHandoffReceiver } from "../../design-check/handoff-receiver";
+import {
+  installHandoffReceiver,
+  type ReceiverOptions,
+  type SyntheticVaultState,
+} from "../../design-check/handoff-receiver";
 import type { Inventory } from "./api";
+import type { AccountProfile } from "./live";
 import HostedApp from "./App";
 import { oauthBrowser, popupRedirectTo, signInRedirectTo } from "./oauth";
+import { pictureFromIcon, pictureUrl, withIcon } from "./picture";
 
 // The portal runs against a fake account service at the HTTP boundary: every
 // request goes through the real client, so URLs, headers and bodies are what a
-// browser would send. WebAuthn is the browser's, stubbed at navigator.
+// browser would send. WebAuthn is the browser's, stubbed at navigator. What the
+// service sends by itself comes from the fake subscription client below.
 
 const ORIGIN = "https://accounts.example.test";
+const DEPLOYMENT = "https://deployment.example.test";
 const BASE = `${ORIGIN}/api/xenon/v1/accounts/`;
 const ACCOUNT = "a".repeat(43);
 const TOKEN = "t".repeat(43);
 const NEXT_TOKEN = "n".repeat(43);
 
 type Reply = { status?: number; body?: unknown } | Error;
-type Handler = (body: Record<string, unknown>) => Reply;
+type Handler = (body: Record<string, unknown>) => Reply | Promise<Reply>;
 interface Call {
   url: string;
   path: string;
@@ -33,21 +41,86 @@ const session = (token = TOKEN, method?: "passkey" | "apple" | "google" | "githu
   ...(method && { method }),
   scope: "manage",
 });
+type Activity = Inventory["activity"][number];
+const device = (over: Partial<Activity> = {}): Activity => ({
+  online: true,
+  sync: "current",
+  sentAt: null,
+  seenAt: null,
+  ...over,
+});
 const inventory = (over: Partial<Inventory> = {}): Inventory => ({
   accountId: ACCOUNT,
   devices: 2,
   enrolled: ["device-1", "device-2"],
+  activity: (over.enrolled ?? ["device-1", "device-2"]).map(() => device()),
   vault: "ready",
   kit: "confirmed",
   deviceLimit: 10,
   remainingBytes: 100_000_000,
   restorePoints: 3,
+  lastPoint: null,
   remainingPointBytes: 50_000_000,
   email: false,
   passkeys: [{ id: "passkey-1", createdAt: Date.UTC(2026, 0, 1) }],
   providers: [],
   ...over,
 });
+
+const jpeg = (mark: number) => new Uint8Array([0xff, 0xd8, 0xff, mark]).buffer;
+
+/** The service's live side. Undefined is a query it has not answered. */
+let live: { inventory: () => Inventory | null | undefined; profile: AccountProfile; connected: boolean };
+
+const { FakeConvexClient } = vi.hoisted(() => {
+  type State = { isWebSocketConnected: boolean; connectionRetries: number };
+  class FakeConvexClient {
+    static all: FakeConvexClient[] = [];
+    static answer: (name: string, args: object) => unknown;
+    static connected: () => boolean;
+    token?: string;
+    open = true;
+    private queries: Array<() => void> = [];
+    private states: Array<(state: State) => void> = [];
+    constructor(readonly url: string) {
+      FakeConvexClient.all.push(this);
+    }
+    setAuth(fetchToken: () => Promise<string>) {
+      void fetchToken().then((token) => (this.token = token));
+    }
+    onUpdate(query: string, args: object, callback: (value: unknown) => void) {
+      this.queries.push(() => {
+        const value = FakeConvexClient.answer(query, args);
+        if (value !== undefined) callback(value);
+      });
+      setTimeout(() => this.send());
+    }
+    subscribeToConnectionState(callback: (state: State) => void) {
+      this.states.push(callback);
+    }
+    async mutation(name: string, args: object) {
+      const reply = FakeConvexClient.answer(name, args);
+      this.send();
+      return reply;
+    }
+    async close() {
+      this.open = false;
+    }
+    send() {
+      if (!this.open) return;
+      const isWebSocketConnected = FakeConvexClient.connected();
+      for (const state of this.states) state({ isWebSocketConnected, connectionRetries: isWebSocketConnected ? 0 : 2 });
+      if (isWebSocketConnected) for (const query of this.queries) query();
+    }
+  }
+  return { FakeConvexClient };
+});
+vi.mock("convex/browser", () => ({ ConvexClient: FakeConvexClient }));
+vi.mock("convex/server", () => ({ makeFunctionReference: (name: string) => name }));
+vi.mock("./picture", { spy: true });
+
+/** The service sends whatever changed, to every open page. */
+const push = () => act(async () => FakeConvexClient.all.forEach((client) => client.send()));
 
 let routes: Record<string, Handler>;
 let calls: Call[];
@@ -67,9 +140,22 @@ beforeEach(() => {
     finish: () => ({ body: session() }),
     "email/begin": () => ({ body: { challenge: "challenge", expiresAt: Date.now() + 600_000 } }),
     "email/finish": () => ({ body: session() }),
-    inventory: () => ({ body: inventory() }),
     logout: () => ({ body: {} }),
   };
+  live = { inventory: () => inventory(), profile: { name: null, image: null }, connected: true };
+  FakeConvexClient.all = [];
+  FakeConvexClient.connected = () => live.connected;
+  FakeConvexClient.answer = (name, args) => {
+    expect(args).toMatchObject({ accountId: ACCOUNT });
+    if (name === "accounts:inventory") return live.inventory();
+    if (name === "profile:set") {
+      const { accountId: _, ...change } = args as { accountId: string };
+      live.profile = { ...live.profile, ...change };
+      return "saved";
+    }
+    return live.profile;
+  };
+  vi.stubEnv("VITE_XENON_DEPLOYMENT_URL", DEPLOYMENT);
   vi.stubEnv("VITE_XENON_ACCOUNTS_URL", ORIGIN);
   vi.stubGlobal(
     "fetch",
@@ -77,8 +163,9 @@ beforeEach(() => {
       const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
       const path = url.startsWith(BASE) ? url.slice(BASE.length) : url;
       calls.push({ url, path, body, authorization: new Headers(init.headers).get("Authorization") });
-      const reply = routes[path]?.(body) ?? { status: 404 };
+      const reply = (await routes[path]?.(body)) ?? { status: 404 };
       if (reply instanceof Error) throw reply;
+      setTimeout(() => FakeConvexClient.all.forEach((client) => client.send()));
       return new Response(JSON.stringify(reply.body ?? {}), { status: reply.status ?? 200 });
     }),
   );
@@ -120,30 +207,47 @@ async function openPage(user: ReturnType<typeof userEvent.setup>, name: string) 
   await screen.findByRole("heading", { name: name === "Privacy" ? "What Xenon knows about me" : name });
 }
 
+/** Picks an option of the select called `label`. */
+async function choose(user: ReturnType<typeof userEvent.setup>, label: string, option: string) {
+  await user.click(screen.getByRole("combobox", { name: label }));
+  await user.click(await screen.findByRole("option", { name: option }));
+}
+
+/** Opens Devices. Overview has asked the installed client what it can do; what `receiver` gets from here on is this page's. */
+async function openDevices(
+  user: ReturnType<typeof userEvent.setup>,
+  receiver: ReturnType<typeof installHandoffReceiver>,
+) {
+  await waitFor(() => expect(receiver.received.splice(0)).toHaveLength(1));
+  await openPage(user, "Devices");
+}
+
 async function confirm(user: ReturnType<typeof userEvent.setup>, label: string) {
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: label }));
 }
 
 describe("Xenon Account portal", () => {
-  it("creates an account without email and sends the keys work to an installed app", async () => {
-    routes.inventory = () => ({ body: inventory({ devices: 0, enrolled: [], vault: "empty", kit: "none" }) });
+  it("creates an account with a passkey and sends the keys work to an installed app", async () => {
+    routes.methods = () => ({ body: { email: false, providers: [] } });
+    live.inventory = () => inventory({ devices: 0, enrolled: [], vault: "empty", kit: "none" });
     const user = userEvent.setup();
     renderPortal();
 
     await user.click(await screen.findByRole("button", { name: "Create an account" }));
-    await user.click(await screen.findByRole("button", { name: "Create an account without email" }));
+    await user.click(await screen.findByRole("button", { name: "Create with a passkey" }));
 
     await screen.findByRole("heading", { name: "Overview" });
-    expect(await screen.findByText("Not set up")).toBeInTheDocument();
+    expect(await screen.findByText("Set up your first device")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Set up in Xenon" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Add your email" })).not.toBeInTheDocument();
+    expect(screen.getByText("You have only one way to sign in")).toBeInTheDocument();
     expect(callsTo("begin")[0].body).toEqual({ purpose: "register" });
     expect(callsTo("finish")[0].body).toEqual({ id: "credential" });
   });
 
-  it("creates an account with email and attaches the address with the new passkey session", async () => {
+  it("never offers an email code to create an account, and attaches an address with the new passkey session", async () => {
     let attached = false;
-    routes.inventory = () => ({ body: inventory({ email: attached }) });
+    live.inventory = () => inventory({ email: attached });
     routes["email/finish"] = () => {
       attached = true;
       return { body: {} };
@@ -152,7 +256,8 @@ describe("Xenon Account portal", () => {
     renderPortal();
 
     await user.click(await screen.findByRole("button", { name: "Create an account" }));
-    await user.click(await screen.findByRole("button", { name: "Create an account with email" }));
+    expect(screen.queryByRole("button", { name: "Sign in with an email code" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Create with a passkey" }));
     await screen.findByRole("heading", { name: "Add your email" });
     await user.type(screen.getByLabelText("Email address"), "alex@example.test");
     await user.click(screen.getByRole("button", { name: "Send code" }));
@@ -160,7 +265,6 @@ describe("Xenon Account portal", () => {
     await user.click(screen.getByRole("button", { name: "Verify" }));
 
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Add your email" })).not.toBeInTheDocument());
-    expect(await screen.findByText("Attached")).toBeInTheDocument();
     expect(callsTo("email/begin")[0]).toMatchObject({
       body: { accountId: ACCOUNT, email: "alex@example.test" },
       authorization: `Bearer ${TOKEN}`,
@@ -168,7 +272,7 @@ describe("Xenon Account portal", () => {
     expect(callsTo("email/finish")[0].body).toEqual({ accountId: ACCOUNT, challenge: "challenge", code: "123456" });
   });
 
-  it("signs a returning user in with an email code without claiming that a registered device synced", async () => {
+  it("signs a returning user in with an email code", async () => {
     const user = userEvent.setup();
     renderPortal();
 
@@ -182,24 +286,21 @@ describe("Xenon Account portal", () => {
     await user.click(screen.getByRole("button", { name: "Verify" }));
 
     await screen.findByRole("heading", { name: "Overview" });
-    expect(await screen.findByText("2 of 10")).toBeInTheDocument();
-    expect(screen.getByText("Unknown here")).toBeInTheDocument();
+    expect(await screen.findByText("Everything is in sync")).toBeInTheDocument();
     expect(callsTo("email/finish")[0].body).toEqual({ challenge: "challenge", code: "123456" });
   });
 
   it("offers only the sign-in methods the service has configured", async () => {
     routes.methods = () => ({ body: { email: false, providers: ["google"] } });
-    routes.inventory = () => ({ body: inventory({ providers: ["github"] }) });
+    live.inventory = () => inventory({ providers: ["github"] });
     const user = userEvent.setup();
     renderPortal();
 
     expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Continue with (Apple|GitHub)/ })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Continue with (Apple|GitHub)/ })).not.toBeInTheDocument(),
+    );
     expect(screen.queryByRole("button", { name: "Sign in with an email code" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Create an account" }));
-    expect(screen.getByRole("button", { name: "Create an account without email" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Create an account with email" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Sign in" }));
 
     await signInWithPasskey(user);
     await openPage(user, "Security");
@@ -210,8 +311,11 @@ describe("Xenon Account portal", () => {
     expect(screen.getByRole("button", { name: "Disconnect GitHub" })).toBeInTheDocument();
   });
 
-  it("offers every method when the service can't say which are configured", async () => {
-    routes.methods = () => ({ status: 503 });
+  it.each<[string, Handler]>([
+    ["has not said yet", () => new Promise(() => undefined)],
+    ["can't say", () => ({ status: 503 })],
+  ])("offers every method when the service %s which are configured", async (_, methods) => {
+    routes.methods = methods;
     renderPortal();
 
     for (const name of ["Continue with Apple", "Continue with Google", "Continue with GitHub"])
@@ -220,7 +324,7 @@ describe("Xenon Account portal", () => {
   });
 
   it("warns that only the recovery kit is left when no device holds the keys", async () => {
-    routes.inventory = () => ({ body: inventory({ devices: 0, enrolled: [] }) });
+    live.inventory = () => inventory({ devices: 0, enrolled: [] });
     renderPortal();
     await signInWithPasskey();
 
@@ -228,17 +332,113 @@ describe("Xenon Account portal", () => {
     expect(screen.getByRole("button", { name: "Recover in Xenon" })).toBeInTheDocument();
   });
 
+  it("says how syncing stands, and calls a device behind only once it stays so", async () => {
+    renderPortal();
+    await signInWithPasskey();
+    await screen.findByRole("heading", { name: "Everything is in sync" });
+    const show = async (...activity: Activity[]) => {
+      live.inventory = () => inventory({ activity });
+      await push();
+    };
+
+    const seenAt = new Date().setUTCDate(new Date().getUTCDate() - 3);
+    await show(device(), device({ online: false, sync: "behind", seenAt }));
+    expect(screen.getByRole("heading", { name: "Every online device is in sync" })).toBeInTheDocument();
+    expect(screen.getByText("3 days ago")).toBeInTheDocument();
+    await show(device(), device(), device({ sync: "off" }));
+    expect(screen.getByRole("heading", { name: "Not every device is syncing" })).toBeInTheDocument();
+    await show(device({ sync: "off" }), device({ sync: "off" }));
+    expect(screen.getByRole("heading", { name: "Syncing is off" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn on syncing in Xenon" })).toBeInTheDocument();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await show(device(), device({ sync: "behind", sentAt: Date.now() }));
+    expect(screen.getByRole("heading", { name: "Everything is in sync" })).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(screen.getByRole("heading", { name: "Syncing" })).toBeInTheDocument();
+    await show(device(), device());
+    expect(screen.getByRole("heading", { name: "Everything is in sync" })).toBeInTheDocument();
+  });
+
+  it("names the devices and searches the bookmarks once this browser unlocked them", async () => {
+    const bookmark = (id: string, title: string) => ({
+      id,
+      title,
+      url: `https://${id}.example.test`,
+      parent: null,
+      position: id,
+    });
+    const receiver = installHandoffReceiver({
+      actions: ["vault"],
+      answer: "opened",
+      vault: {
+        unlock: "approved",
+        state: {
+          folders: [],
+          bookmarks: [bookmark("tide", "Tide tables"), bookmark("ferry", "Ferry times")],
+          tabs: [],
+          windows: [],
+          tabGroups: [],
+          devices: [{ id: "device-1", name: "Kitchen laptop" }],
+        },
+      },
+    });
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      expect(await screen.findByText("Device 1")).toBeInTheDocument();
+      await user.click(await screen.findByRole("button", { name: "Unlock with Xenon" }));
+
+      expect(await screen.findByText("Kitchen laptop")).toBeInTheDocument();
+      expect(screen.getByText("Device 2")).toBeInTheDocument();
+      await user.type(screen.getByRole("searchbox", { name: "Search bookmarks" }), "ferry");
+      expect(await screen.findByRole("link", { name: "Ferry times" })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Tide tables" })).not.toBeInTheDocument();
+    } finally {
+      receiver.stop();
+    }
+  });
+
+  it("keeps every online device in view when there are too many to draw", async () => {
+    const enrolled = Array.from({ length: 8 }, (_, i) => `device-${i + 1}`);
+    const activity = enrolled.map((_, i) => device({ online: i === 7, seenAt: i === 7 ? null : i + 1 }));
+    live.inventory = () => inventory({ devices: 8, enrolled, activity });
+    renderPortal();
+    await signInWithPasskey();
+
+    const drawn = within(await screen.findByRole("list", { name: "Devices" }));
+    expect(drawn.getAllByText(/^Device/).map((name) => name.textContent)).toEqual([
+      "Device 4",
+      "Device 5",
+      "Device 6",
+      "Device 7",
+      "Device 8",
+    ]);
+    expect(screen.getByRole("link", { name: "3 more in Devices" })).toHaveAttribute("href", "/devices");
+  });
+
+  it("lists only what could lose the account", async () => {
+    live.inventory = () => inventory({ kit: "unconfirmed" });
+    renderPortal();
+    await signInWithPasskey();
+    expect(await screen.findByText("Your recovery kit isn't confirmed")).toBeInTheDocument();
+    expect(screen.getByText("You have only one way to sign in")).toBeInTheDocument();
+
+    live.inventory = () => inventory({ email: true });
+    await push();
+    expect(screen.queryByRole("list", { name: "Needs your attention" })).not.toBeInTheDocument();
+  });
+
   it("hands pairing to an installed client without sending it account data", async () => {
     const receiver = installHandoffReceiver({ actions: ["setup", "pair", "recover", "restore"], answer: "opened" });
     try {
       renderPortal();
       const user = await signInWithPasskey();
-      await openPage(user, "Devices");
+      await openDevices(user, receiver);
 
       await user.click(await screen.findByRole("button", { name: "Add a device in Xenon" }));
 
-      expect(await screen.findByText(/Xenon is open\. Finish there\./)).toBeInTheDocument();
-      expect(receiver.received.map((message) => message.type)).toEqual(["hello", "open"]);
+      await waitFor(() => expect(receiver.received.map((message) => message.type)).toEqual(["hello", "open"]));
       expect(Object.keys(receiver.received[1]).sort()).toEqual(["action", "channel", "nonce", "type", "v"]);
       expect(receiver.received[1].action).toBe("pair");
       expect(screen.getByText("Enrolled: 2 of 10")).toBeInTheDocument();
@@ -257,14 +457,13 @@ describe("Xenon Account portal", () => {
     try {
       renderPortal();
       const user = await signInWithPasskey();
-      await openPage(user, "Devices");
+      await openDevices(user, receiver);
       await user.click(await screen.findByRole("button", { name: "Add a device in Xenon" }));
 
-      expect(await screen.findByText(/Xenon is open\. Finish there\./)).toBeInTheDocument();
+      await waitFor(() => expect(receiver.received).toHaveLength(3));
       expect(callsTo("handoff/begin")).toEqual([
         expect.objectContaining({ body: { accountId: ACCOUNT, verifier }, authorization: `Bearer ${TOKEN}` }),
       ]);
-      await waitFor(() => expect(receiver.received).toHaveLength(3));
       const [, open, authorized] = receiver.received;
       expect(authorized).toEqual({
         channel: "xenon-account-handoff",
@@ -284,7 +483,7 @@ describe("Xenon Account portal", () => {
     try {
       renderPortal();
       const user = await signInWithPasskey();
-      await openPage(user, "Devices");
+      await openDevices(user, receiver);
       await user.click(await screen.findByRole("button", { name: "Add a device in Xenon" }));
 
       expect(await screen.findByText("Too many requests. Wait a minute and try again.")).toBeInTheDocument();
@@ -303,9 +502,11 @@ describe("Xenon Account portal", () => {
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.click(pair);
-    await act(() => vi.advanceTimersByTimeAsync(800));
+    await act(() => vi.advanceTimersByTimeAsync(3100));
 
-    expect(screen.getByText(/No Xenon app answered on this device/)).toBeInTheDocument();
+    // A notice over the page: inside it, the message would push the content down.
+    expect(screen.getByText(/No Xenon app answered on this device/).closest("[data-sonner-toast]")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "How to install Xenon Sync" })).toBeInTheDocument();
   });
 
   it("says the installed client didn't start when it declines the handoff", async () => {
@@ -313,7 +514,7 @@ describe("Xenon Account portal", () => {
     try {
       renderPortal();
       const user = await signInWithPasskey();
-      await openPage(user, "Devices");
+      await openDevices(user, receiver);
 
       await user.click(await screen.findByRole("button", { name: "Add a device in Xenon" }));
 
@@ -324,17 +525,42 @@ describe("Xenon Account portal", () => {
     }
   });
 
+  it("keeps waiting for a client that answered, and never calls it missing", async () => {
+    const receiver = installHandoffReceiver({ actions: ["pair"], answer: "none" });
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      await openDevices(user, receiver);
+      const pair = await screen.findByRole("button", { name: "Add a device in Xenon" });
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      fireEvent.click(pair);
+      await vi.waitFor(() => expect(receiver.received.map((message) => message.type)).toEqual(["hello", "open"]));
+      await act(() => vi.advanceTimersByTimeAsync(29_000));
+      expect(pair).toBeDisabled();
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+      expect(screen.getByText("Xenon didn't start this.")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "How to install Xenon Sync" })).not.toBeInTheDocument();
+    } finally {
+      receiver.stop();
+    }
+  });
+
   it("never asks an installed client to open an action it does not offer", async () => {
     const receiver = installHandoffReceiver({ actions: ["setup"], answer: "opened" });
     try {
       renderPortal();
       const user = await signInWithPasskey();
-      await openPage(user, "Devices");
+      await openDevices(user, receiver);
 
       await user.click(await screen.findByRole("button", { name: "Add a device in Xenon" }));
 
-      expect(await screen.findByText(/No Xenon app answered on this device/)).toBeInTheDocument();
+      expect(await screen.findByText(/can't do this right now/)).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "How to install Xenon Sync" })).not.toBeInTheDocument();
       expect(receiver.received.map((message) => message.type)).toEqual(["hello"]);
+      await openPage(user, "Vault");
+      expect(await screen.findByText("Set up Xenon Sync in the extension first.")).toBeInTheDocument();
     } finally {
       receiver.stop();
     }
@@ -346,7 +572,7 @@ describe("Xenon Account portal", () => {
 
     await userEvent.setup().click(await screen.findByRole("button", { name: "Sign in with a passkey" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("This browser can't use passkeys here.");
+    expect(await screen.findByText("This browser can't use passkeys here.")).toBeInTheDocument();
     expect(callsTo("finish")).toEqual([]);
   });
 
@@ -359,7 +585,7 @@ describe("Xenon Account portal", () => {
 
     await userEvent.setup().click(await screen.findByRole("button", { name: "Sign in with a passkey" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("The passkey request was cancelled or timed out.");
+    expect(await screen.findByText("The passkey request was cancelled or timed out.")).toBeInTheDocument();
     expect(callsTo("finish")).toEqual([]);
   });
 
@@ -385,7 +611,7 @@ describe("Xenon Account portal", () => {
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       fireEvent.click(pair);
-      await act(() => vi.advanceTimersByTimeAsync(800));
+      await act(() => vi.advanceTimersByTimeAsync(3100));
 
       expect(screen.getByText(/No Xenon app answered on this device/)).toBeInTheDocument();
     } finally {
@@ -394,26 +620,28 @@ describe("Xenon Account portal", () => {
   });
 
   it("says the service is unavailable when the inventory can't be fetched", async () => {
-    routes.inventory = () => new TypeError("Failed to fetch");
+    live.connected = false;
     renderPortal();
     await signInWithPasskey();
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The account service didn't answer: Couldn't reach the account service.",
-    );
-    expect(screen.queryByText("Unknown here")).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach the account service.");
   });
 
-  it("keeps the last confirmed inventory and marks it stale when a refresh fails", async () => {
+  it("keeps the last confirmed inventory and says so while the service is out of reach", async () => {
     renderPortal();
-    const user = await signInWithPasskey();
-    await screen.findByText("2 of 10");
+    await signInWithPasskey();
+    await screen.findByText("Everything is in sync");
 
-    routes.inventory = () => ({ status: 503, body: { error: "unavailable" } });
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    live.connected = false;
+    await push();
+    expect(await screen.findByText(/Couldn't refresh \(Couldn't reach the account service/)).toBeInTheDocument();
+    expect(screen.getByText("Everything is in sync")).toBeInTheDocument();
 
-    expect(await screen.findByText(/Couldn't refresh \(The account service isn't available/)).toBeInTheDocument();
-    expect(screen.getByText("2 of 10")).toBeInTheDocument();
+    live.connected = true;
+    live.inventory = () => inventory({ devices: 1, enrolled: ["device-1"] });
+    await push();
+    expect(await screen.findByText("One device is syncing")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument());
   });
 
   it("reports a refused device removal and keeps the device listed", async () => {
@@ -431,7 +659,7 @@ describe("Xenon Account portal", () => {
 
   it("removes a device and shows the count the service reports afterwards", async () => {
     let revoked = false;
-    routes.inventory = () => ({ body: revoked ? inventory({ devices: 1, enrolled: ["device-2"] }) : inventory() });
+    live.inventory = () => (revoked ? inventory({ devices: 1, enrolled: ["device-2"] }) : inventory());
     routes["devices/revoke"] = () => {
       revoked = true;
       return { body: {} };
@@ -478,7 +706,7 @@ describe("Xenon Account portal", () => {
     routes["delete/finish"] = () => ({ body: {} });
     renderPortal();
     const user = await signInWithPasskey();
-    await openPage(user, "Privacy");
+    await openPage(user, "Account");
 
     await user.click(screen.getByRole("button", { name: "Delete account" }));
     await confirm(user, "Delete");
@@ -499,16 +727,153 @@ describe("Xenon Account portal", () => {
     expect(callsTo("logout")[0]).toMatchObject({ body: { accountId: ACCOUNT }, authorization: `Bearer ${TOKEN}` });
   });
 
-  it("returns to sign-in when the service stops accepting the session", async () => {
-    routes.inventory = () => ({ status: 401, body: { error: "denied" } });
-    const user = userEvent.setup();
+  it("stays signed in on the same page over a refresh, until sign-out", async () => {
+    const first = renderPortal();
+    const user = await signInWithPasskey();
+    first.unmount();
+
+    const second = renderPortal("/devices");
+    expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    expect(callsTo("finish")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Account" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Log out" }));
+    await screen.findByText("You signed out.");
+    second.unmount();
+
+    renderPortal("/devices");
+    expect(await screen.findByRole("button", { name: "Sign in with a passkey" })).toBeInTheDocument();
+  });
+
+  it("ends a session that expired while the page was closed", async () => {
+    routes.finish = () => ({ body: { ...session(), expiresAt: Date.now() + 60_000 } });
+    const first = renderPortal();
+    await signInWithPasskey();
+    first.unmount();
+
+    vi.useFakeTimers({ now: Date.now() + 61_000 });
+    renderPortal("/devices");
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("Your session ended. Sign in again to continue.")).toBeInTheDocument();
+  });
+
+  it("renews a session that is due while the page is in use, and tries again after a failure", async () => {
+    const replies: Reply[] = [
+      { status: 503 },
+      { body: { ...session("renewed-token"), renewAt: Date.now() + 30 * 60_000 } },
+    ];
+    routes.finish = () => ({ body: { ...session(), renewAt: Date.now() } });
+    routes.renew = () => replies.shift()!;
     renderPortal();
-    await user.click(await screen.findByRole("button", { name: "Sign in with a passkey" }));
+    await signInWithPasskey();
+    await waitFor(() => expect(callsTo("renew")).toHaveLength(1));
+
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() =>
+      expect(FakeConvexClient.all.filter((c) => c.open).map((c) => c.token)).toEqual(["renewed-token"]),
+    );
+    expect(screen.getByText("Everything is in sync")).toBeInTheDocument();
+    expect(callsTo("renew").map((call) => call.authorization)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
+    // The service lets the old session run out; signing it out would end the new one too.
+    expect(callsTo("logout")).toEqual([]);
+  });
+
+  it("names the account, keeps its picture apart, and follows a change from another browser", async () => {
+    live.profile = { name: null, image: jpeg(1) };
+    renderPortal();
+    const user = await signInWithPasskey();
+    await user.click(screen.getByRole("button", { name: "Account" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Account" }));
+    await user.type(await screen.findByRole("textbox", { name: "Name" }), " Work {Enter}");
+
+    expect(await screen.findByRole("button", { name: "Account Work" })).toBeInTheDocument();
+    expect(live.profile.name).toBe("Work");
+    expect(new Uint8Array(live.profile.image!)).toEqual(new Uint8Array(jpeg(1)));
+    await user.click(screen.getByRole("button", { name: "Change the picture" }));
+    await user.click(await screen.findByRole("button", { name: "Remove the picture" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove the picture" })).not.toBeInTheDocument());
+    expect(live.profile).toEqual({ name: "Work", image: null });
+
+    await user.keyboard("{Escape}");
+
+    live.profile = { name: "Home", image: null };
+    await push();
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Home");
+    await user.clear(screen.getByRole("textbox", { name: "Name" }));
+    await user.click(screen.getByRole("button", { name: "Save the name" }));
+    expect(await screen.findByRole("button", { name: "Account" })).toBeInTheDocument();
+    expect(live.profile.name).toBeNull();
+  });
+
+  it("keeps the picture chosen last when an earlier one is drawn later", async () => {
+    const drawn: Array<(image: ArrayBuffer) => void> = [];
+    vi.mocked(pictureFromIcon).mockImplementation(() => new Promise((resolve) => drawn.push(resolve)));
+    renderPortal();
+    const user = await signInWithPasskey();
+    await openPage(user, "Account");
+    const picture = await screen.findByRole("button", { name: "Change the picture" });
+    await user.click(picture);
+    await user.click(await screen.findByRole("button", { name: "Rocket" }));
+    await user.click(screen.getByRole("radio", { name: "Teal" }));
+    expect(drawn).toHaveLength(2);
+
+    drawn[1]!(jpeg(2));
+    await waitFor(() => expect(picture.querySelector("img")).toBeInTheDocument());
+    await act(async () => drawn[0]!(jpeg(1)));
+    expect(picture.querySelector("img")).toHaveAttribute("src", pictureUrl(jpeg(2)));
+  });
+
+  it("gives the icon chosen on an earlier visit another color", async () => {
+    const draw = vi.mocked(pictureFromIcon).mockResolvedValue(jpeg(2));
+    live.profile.image = withIcon(jpeg(1), {
+      svg: '<svg xmlns="http://www.w3.org/2000/svg"><path d="M1 2"/></svg>',
+      color: "teal",
+    });
+    renderPortal();
+    const user = await signInWithPasskey();
+    await openPage(user, "Account");
+    await user.click(await screen.findByRole("button", { name: "Change the picture" }));
+    expect(await screen.findByRole("radio", { name: "Teal" })).toBeChecked();
+    await user.click(screen.getByRole("radio", { name: "Red" }));
+
+    await waitFor(() => expect(live.profile.image).toEqual(jpeg(2)));
+    expect(draw.mock.calls[0][0].outerHTML).toContain("M1 2");
+    expect(draw.mock.calls[0][2]).toBe("red");
+  });
+
+  it("finds every Lucide icon by name", async () => {
+    renderPortal();
+    const user = await signInWithPasskey();
+    await openPage(user, "Account");
+    await user.click(await screen.findByRole("button", { name: "Change the picture" }));
+    await user.type(await screen.findByRole("searchbox", { name: "Search" }), "clock alarm");
+
+    expect(await screen.findByRole("button", { name: "Alarm clock check" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cat" })).not.toBeInTheDocument();
+  });
+
+  it("does not use or keep the session a provider's popup inherits", async () => {
+    const first = renderPortal();
+    await signInWithPasskey();
+    first.unmount();
+    const before = FakeConvexClient.all.length;
+    vi.spyOn(window, "close").mockImplementation(() => undefined);
+
+    renderPortal("/sign-in?convexAuthCode=ticket&flow=flow-1");
+    await screen.findByRole("button", { name: "Sign in with a passkey" });
+    expect(FakeConvexClient.all).toHaveLength(before);
+    expect(JSON.stringify({ ...sessionStorage })).not.toContain(TOKEN);
+  });
+
+  it("returns to sign-in when the service stops accepting the session", async () => {
+    renderPortal();
+    await signInWithPasskey();
+    live.inventory = () => null;
+    await push();
 
     expect(await screen.findByText("Your session ended. Sign in again to continue.")).toBeInTheDocument();
   });
 
-  it("keeps the session secret out of storage, the address bar, request URLs and the console", async () => {
+  it("keeps the session secret out of localStorage, the address bar, request URLs and the console", async () => {
     const logged = (["log", "info", "debug", "warn", "error"] as const).map((level) =>
       vi.spyOn(console, level).mockImplementation(() => undefined),
     );
@@ -516,18 +881,15 @@ describe("Xenon Account portal", () => {
     const user = await signInWithPasskey();
     for (const page of ["Devices", "Security", "Backups", "Privacy"]) await openPage(user, page);
 
-    const stored = [localStorage, sessionStorage].flatMap((store) =>
-      Array.from({ length: store.length }, (_, i) => store.getItem(store.key(i)!)),
-    );
-    expect(stored.join("\n")).not.toContain(TOKEN);
+    expect(JSON.stringify({ ...localStorage })).not.toContain(TOKEN);
     expect(window.location.href).not.toContain(TOKEN);
     expect(calls.every((call) => call.url.startsWith(BASE) && !call.url.includes(TOKEN))).toBe(true);
     expect(calls.every((call) => !JSON.stringify(call.body).includes(TOKEN))).toBe(true);
-    expect(callsTo("inventory").length).toBeGreaterThan(0);
+    expect(FakeConvexClient.all.map(({ url, token }) => ({ url, token }))).toEqual([{ url: DEPLOYMENT, token: TOKEN }]);
     for (const spy of logged) expect(JSON.stringify(spy.mock.calls)).not.toContain(TOKEN);
   });
 
-  it("starts and completes a GitHub OAuth sign-in without leaking tickets or JWT tokens", async () => {
+  it("starts and completes a GitHub OAuth sign-in without keeping its ticket or state", async () => {
     const jwtToken = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJzZXNzLTEifQ.sig-value";
     const navigated: string[] = [];
     vi.spyOn(oauthBrowser, "navigate").mockImplementation((url) => navigated.push(url));
@@ -557,17 +919,14 @@ describe("Xenon Account portal", () => {
       state: "st-1",
     });
     expect(window.location.search).toBe("");
-    const stored = [localStorage, sessionStorage].flatMap((store) =>
-      Array.from({ length: store.length }, (_, i) => store.getItem(store.key(i)!)),
-    );
-    expect(stored.join("\n")).not.toContain(jwtToken);
-    expect(stored.join("\n")).not.toContain("ticket-123");
-    expect(stored.join("\n")).not.toContain("st-1");
+    const stored = JSON.stringify([{ ...localStorage }, { ...sessionStorage }]);
+    expect(stored).not.toContain("ticket-123");
+    expect(stored).not.toContain("st-1");
   });
 
   it("manages a standalone social account on Security, enforces the last-method guard, and links/disconnects a provider", async () => {
     let providers: Array<"apple" | "google" | "github"> = ["apple"];
-    routes.inventory = () => ({ body: inventory({ passkeys: [], providers }) });
+    live.inventory = () => inventory({ passkeys: [], providers });
     routes["oauth/finish"] = (body) => {
       if (body.mode === "link") {
         providers = ["apple", "github"];
@@ -680,14 +1039,20 @@ describe("Xenon Account portal", () => {
       expect(screen.queryByText("Xenon")).not.toBeInTheDocument();
       await user.click(await screen.findByRole("button", { name: "Unlock with Xenon" }));
 
-      expect(await screen.findByRole("link", { name: "Xenon" })).toHaveAttribute("href", "https://xenonbrowser.com/");
+      expect(await screen.findByRole("checkbox", { name: "Select Xenon" })).toBeInTheDocument();
+
+      // Another browser's change arrives by itself.
+      receiver.change(({ bookmarks }) => (bookmarks[0].title = "Xenon Browser"));
+      expect(await screen.findByRole("checkbox", { name: "Select Xenon Browser" })).toBeInTheDocument();
+      receiver.change(({ bookmarks }) => (bookmarks[0].title = "Xenon"));
+      expect(await screen.findByRole("checkbox", { name: "Select Xenon" })).toBeInTheDocument();
 
       // Add a bookmark through the extension bridge.
       await user.click(screen.getByRole("button", { name: "Add bookmark" }));
       await user.type(screen.getByLabelText("Name"), "Docs");
       await user.type(screen.getByLabelText("URL"), "https://docs.xenonbrowser.com");
       await user.click(screen.getByRole("button", { name: "Save" }));
-      expect(await screen.findByRole("link", { name: "Docs" })).toBeInTheDocument();
+      expect(await screen.findByRole("checkbox", { name: "Select Docs" })).toBeInTheDocument();
 
       // Devices page reflects decrypted device name and supports rename.
       await openPage(user, "Devices");
@@ -701,17 +1066,111 @@ describe("Xenon Account portal", () => {
 
       // Locking clears decrypted data and sends vault.lock to the extension.
       await openPage(user, "Vault");
-      await user.click(screen.getByRole("button", { name: "Lock" }));
+      await user.click(screen.getByRole("button", { name: "Lock vault" }));
       expect(await screen.findByRole("button", { name: "Unlock with Xenon" })).toBeInTheDocument();
       expect(receiver.received.some((msg) => msg.type === "vault.lock")).toBe(true);
 
       // Re-unlock, then dispatch pagehide (bfcache): rendered Vault state must clear.
       await user.click(screen.getByRole("button", { name: "Unlock with Xenon" }));
-      expect(await screen.findByRole("link", { name: "Xenon" })).toBeInTheDocument();
+      expect(await screen.findByRole("checkbox", { name: "Select Xenon" })).toBeInTheDocument();
       window.dispatchEvent(new Event("pagehide"));
       expect(await screen.findByRole("button", { name: "Unlock with Xenon" })).toBeInTheDocument();
-      expect(screen.queryByRole("link", { name: "Xenon" })).not.toBeInTheDocument();
+      expect(screen.queryByText("Xenon")).not.toBeInTheDocument();
     } finally {
+      receiver.stop();
+    }
+  });
+
+  it("unlocks the Vault to rename a device, starting from its real name", async () => {
+    const receiver = installHandoffReceiver({
+      actions: ["vault"],
+      answer: "opened",
+      vault: {
+        unlock: "approved",
+        state: {
+          folders: [],
+          bookmarks: [],
+          tabs: [],
+          windows: [],
+          tabGroups: [],
+          devices: [{ id: "device-2", name: "Kitchen laptop" }],
+        },
+      },
+    });
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      await openPage(user, "Devices");
+      await user.click(await screen.findByRole("button", { name: "Rename Device 2" }));
+
+      expect(await screen.findByLabelText("Name")).toHaveValue("Kitchen laptop");
+    } finally {
+      receiver.stop();
+    }
+  });
+
+  it("locks the page once nobody used it, and shows nothing an edit answers after that", async () => {
+    const receiver = installHandoffReceiver({
+      actions: ["vault"],
+      answer: "opened",
+      vault: {
+        idleMs: 60_000,
+        state: {
+          folders: [],
+          bookmarks: [],
+          tabs: [],
+          windows: [],
+          tabGroups: [],
+          devices: [{ id: "device-2", name: "Kitchen laptop" }],
+        },
+      },
+    });
+    const activation = { isActive: true };
+    Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
+    const reads = () => receiver.received.filter(({ type }) => type === "vault.read").length;
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      await openPage(user, "Devices");
+      await user.click(await screen.findByRole("button", { name: "Rename Device 2" }));
+      await user.type(await screen.findByLabelText("Name"), " 2");
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+        window.dispatchEvent(new Event("pagehide"));
+      });
+      await waitFor(() => expect(receiver.received.at(-1)?.type).toBe("vault.lock"));
+      // Messages arrive in order, so the edit's answer is in once this one is.
+      await act(
+        () =>
+          new Promise<void>((resolve) => {
+            window.addEventListener("message", ({ data }) => data === "after the answer" && resolve());
+            window.postMessage("after the answer", window.location.origin);
+          }),
+      );
+      expect(screen.getByText("Device 2")).toBeInTheDocument();
+
+      await user.keyboard("{Escape}");
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      fireEvent.click(screen.getByRole("button", { name: "Rename Device 2" }));
+      await vi.waitFor(() => expect(screen.getByText("Kitchen laptop 2")).toBeInTheDocument());
+      // Reading counts as using it, once in a while.
+      for (let i = 0; i < 3; i++) {
+        await act(() => vi.advanceTimersByTimeAsync(40_000));
+        const before = reads();
+        fireEvent.click(document.body);
+        fireEvent.click(document.body);
+        await vi.waitFor(() => expect(reads()).toBe(before + 1));
+      }
+      expect(screen.getByText("Kitchen laptop 2")).toBeInTheDocument();
+      activation.isActive = false;
+      fireEvent.click(document.body);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(screen.queryByText("Kitchen laptop 2")).not.toBeInTheDocument();
+      // Once for the edit above, and once for this.
+      expect(screen.getAllByText("Vault session locked. Unlock again to continue.")).toHaveLength(2);
+    } finally {
+      Reflect.deleteProperty(navigator, "userActivation");
       receiver.stop();
     }
   });
@@ -738,7 +1197,7 @@ describe("Xenon Account portal", () => {
       const user = await signInWithPasskey();
       await openPage(user, "Vault");
       await user.click(await screen.findByRole("button", { name: "Unlock with Xenon" }));
-      await screen.findByRole("button", { name: "Lock" });
+      await screen.findByRole("button", { name: "Lock vault" });
 
       await openPage(user, "Devices");
       expect(await screen.findByText("Device 1")).toBeInTheDocument();
@@ -770,10 +1229,273 @@ describe("Xenon Account portal", () => {
       await openPage(user, "Vault");
       await user.click(await screen.findByRole("button", { name: "Unlock with Xenon" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("Vault unlock was cancelled.");
+      expect(await screen.findByText("Cancelled in Xenon.")).toBeInTheDocument();
       expect(receiver.received.some((msg) => msg.type === "vault.read")).toBe(false);
     } finally {
       receiver.stop();
     }
+  });
+
+  /** Runs `body` on the page called `name`, unlocked, with a client that holds `vault`. */
+  async function withVault(
+    name: "Vault" | "Backups",
+    vault: Partial<SyntheticVaultState> & Pick<NonNullable<ReceiverOptions["vault"]>, "links" | "points">,
+    body: (
+      user: ReturnType<typeof userEvent.setup>,
+      sent: (type: string) => Record<string, unknown>[],
+    ) => Promise<void>,
+  ) {
+    const { links, points, ...state } = vault;
+    const empty = { folders: [], bookmarks: [], tabs: [], windows: [], tabGroups: [], devices: [] };
+    const receiver = installHandoffReceiver({
+      actions: ["restore", "vault"],
+      answer: "opened",
+      vault: { state: { ...empty, ...state }, links, points },
+    });
+    try {
+      renderPortal();
+      const user = await signInWithPasskey();
+      await openPage(user, name);
+      await user.click(await screen.findByRole("button", { name: "Unlock with Xenon" }));
+      await body(user, (type) => receiver.received.filter((message) => message.type === type));
+    } finally {
+      receiver.stop();
+    }
+  }
+  const FOLDERS = [
+    { id: "bar", title: "Bookmarks bar", parent: null, position: "0", builtIn: true },
+    { id: "work", title: "Work", parent: "bar", position: "0" },
+  ];
+  const saved = (id: string, parent: string, position: string, url = `https://${id.toLowerCase()}.example/`) => ({
+    id,
+    title: id,
+    url,
+    parent,
+    position,
+  });
+  const THREE = [saved("Alpha", "bar", "1"), saved("Beta", "bar", "2"), saved("Gamma", "bar", "3")];
+  const row = (name: string) => screen.getByRole("checkbox", { name: `Select ${name}` }).closest("li")!;
+  const rowNames = () =>
+    screen.getAllByRole("checkbox", { name: /^Select [A-Z]/ }).map((box) => box.getAttribute("aria-label")!.slice(7));
+
+  it("selects like a file manager and moves the selection together to the top of a folder", async () => {
+    const bookmarks = [...THREE, saved("Old", "work", "0")];
+    await withVault("Vault", { folders: FOLDERS, bookmarks }, async (user, sent) => {
+      await user.click(await screen.findByText("Gamma"));
+      await user.keyboard("{Shift>}{ArrowUp}{ArrowUp}{/Shift}");
+      expect(screen.getByText("3 selected")).toBeInTheDocument();
+      await user.keyboard("{Meta>}");
+      await user.click(screen.getByText("Beta"));
+      await user.keyboard("{/Meta}");
+      await user.click(screen.getByRole("button", { name: "Move to…" }));
+      await choose(user, "Folder", "Bookmarks bar / Work");
+      await choose(user, "Place", "At the top");
+      await user.click(screen.getByRole("button", { name: "Move" }));
+      expect(await screen.findByText("Moved to Work.")).toBeInTheDocument();
+      // In the order they have in the list, whatever order they were chosen in.
+      expect(sent("vault.mutate").map(({ mutation }) => mutation)).toEqual([
+        { op: "items.move", ids: ["Alpha", "Gamma"], parentId: "work", beforeId: "Old" },
+      ]);
+    });
+  });
+
+  it("reorders with the keyboard and puts a move back", async () => {
+    await withVault("Vault", { folders: FOLDERS.slice(0, 1), bookmarks: THREE }, async (user) => {
+      await user.click(await screen.findByText("Alpha"));
+      await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+      await waitFor(() => expect(rowNames()).toEqual(["Beta", "Alpha", "Gamma"]));
+      await user.click(await screen.findByRole("button", { name: "Undo" }));
+      await waitFor(() => expect(rowNames()).toEqual(["Alpha", "Beta", "Gamma"]));
+    });
+  });
+
+  it("moves a row up or down from its menu, where nothing can be dragged", async () => {
+    await withVault("Vault", { folders: FOLDERS, bookmarks: THREE }, async (user, sent) => {
+      const choose = async (name: string, action: string) => {
+        await user.click(await screen.findByRole("button", { name: `More for ${name}` }));
+        await user.click(await screen.findByRole("menuitem", { name: action }));
+      };
+      await choose("Beta", "Move up");
+      await waitFor(() => expect(rowNames()).toEqual(["Work", "Beta", "Alpha", "Gamma"]));
+      await choose("Beta", "Move down");
+      await waitFor(() => expect(rowNames()).toEqual(["Work", "Alpha", "Beta", "Gamma"]));
+      expect(sent("vault.mutate")).toHaveLength(2);
+      await user.click(await screen.findByRole("button", { name: "More for Alpha" }));
+      // Folders stay above the bookmarks.
+      expect(await screen.findByRole("menuitem", { name: "Move up" })).toHaveAttribute("aria-disabled", "true");
+    });
+  });
+
+  it("shows folders first and moves one past the bookmarks between them", async () => {
+    const folders = [...FOLDERS, { id: "rest", title: "Rest", parent: "bar", position: "2" }];
+    await withVault("Vault", { folders, bookmarks: [saved("Alpha", "bar", "1")] }, async (user) => {
+      await user.click(await within(await screen.findByRole("grid")).findByText("Work"));
+      expect(rowNames()).toEqual(["Work", "Rest", "Alpha"]);
+      await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+      await waitFor(() => expect(rowNames()).toEqual(["Rest", "Work", "Alpha"]));
+    });
+  });
+
+  it("keeps the sorting for the next folder, and the site that is filtered out of the address", async () => {
+    const bookmarks = [...THREE, saved("Old", "work", "0"), saved("New", "work", "1")];
+    await withVault("Vault", { folders: FOLDERS, bookmarks }, async (user) => {
+      await user.click(await screen.findByRole("button", { name: "Sort" }));
+      await user.click(await screen.findByRole("menuitemradio", { name: "Name Z–A" }));
+      await waitFor(() => expect(rowNames()).toEqual(["Work", "Gamma", "Beta", "Alpha"]));
+      await user.click(screen.getByRole("button", { name: "Filter" }));
+      await choose(user, "Site", "beta.example");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(rowNames()).toEqual(["Beta"]));
+      expect(window.location.href).not.toContain("beta");
+      await user.click(screen.getByRole("button", { name: /^Remove .*beta\.example/ }));
+      await waitFor(() => expect(rowNames()).toHaveLength(4));
+      await user.click(screen.getByRole("button", { name: /^All bookmarks/ }));
+      await waitFor(() => expect(rowNames()).toEqual(["Old", "New", "Gamma", "Beta", "Alpha"]));
+    });
+  });
+
+  it("takes what is dragged onto a folder, but never a folder into itself", async () => {
+    await withVault("Vault", { folders: FOLDERS, bookmarks: THREE }, async (user, sent) => {
+      await user.click(await screen.findByText("Beta"));
+      const tree = screen.getByRole("list", { name: "Bookmarks bar" });
+      const work = within(tree).getByRole("button", { name: /^Work/ });
+      const dataTransfer = { setData: vi.fn(), setDragImage: vi.fn() };
+      const drop = (from: Element) => {
+        fireEvent.dragStart(from, { dataTransfer });
+        fireEvent.dragOver(work, { dataTransfer });
+        fireEvent.drop(work, { dataTransfer });
+        fireEvent.dragEnd(from, { dataTransfer });
+      };
+      drop(row("Work"));
+      drop(row("Beta"));
+      await waitFor(() =>
+        expect(sent("vault.mutate").map(({ mutation }) => mutation)).toEqual([
+          { op: "items.move", ids: ["Beta"], parentId: "work", beforeId: null },
+        ]),
+      );
+    });
+  });
+
+  it("searches every folder and shows a result in its own", async () => {
+    const bookmarks = [...THREE, saved("Old", "work", "0"), saved("New", "work", "1")];
+    await withVault("Vault", { folders: FOLDERS, bookmarks }, async (user) => {
+      // From another folder first, then from the same one.
+      for (let i = 0; i < 2; i++) {
+        await user.click(await screen.findByRole("button", { name: "Filter" }));
+        await user.type(screen.getByRole("searchbox"), "old");
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(rowNames()).toEqual(["Old"]));
+        fireEvent.contextMenu(row("Old"), { button: 2 });
+        await user.click(await screen.findByRole("menuitem", { name: "Show in folder" }));
+        await waitFor(() => expect(rowNames()).toEqual(["Old", "New"]));
+        expect(screen.getByRole("grid", { name: "Work" })).toBeInTheDocument();
+        expect(row("Old")).toHaveAttribute("aria-selected", "true");
+        await user.click(screen.getByRole("button", { name: "Clear" }));
+      }
+      expect(window.location.search).toBe("");
+    });
+  });
+
+  it("offers a row's and its page's actions on a right click, and leaves text fields to the browser", async () => {
+    renderPortal();
+    const user = await signInWithPasskey();
+    await openPage(user, "Devices");
+    const device = await screen.findByText("Device 1");
+    // With Shift the browser's own menu opens. fireEvent says whether nobody prevented that.
+    expect(fireEvent.contextMenu(device, { button: 2, shiftKey: true })).toBe(true);
+    expect(fireEvent.contextMenu(device, { button: 2 })).toBe(false);
+    const menu = await screen.findByRole("menu", { name: "Actions" });
+    expect(within(menu).getByRole("menuitem", { name: "Add a device in Xenon" })).toBeInTheDocument();
+    // The account menu has the only one.
+    expect(within(menu).queryByRole("menuitem", { name: /^Switch to/ })).not.toBeInTheDocument();
+    await user.click(within(menu).getByRole("menuitem", { name: "Remove Device 1" }));
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await openPage(user, "Account");
+    expect(fireEvent.contextMenu(screen.getByRole("textbox", { name: "Name" }), { button: 2 })).toBe(true);
+  });
+
+  it("asks before it deletes a few bookmarks, and leaves that to the app for a folder with bookmarks in it", async () => {
+    const bookmarks = [saved("Alpha", "bar", "1"), saved("Beta", "work", "0")];
+    await withVault("Vault", { folders: FOLDERS, bookmarks }, async (user, sent) => {
+      await user.click(await screen.findByRole("button", { name: "More for Alpha" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      expect(await screen.findByText("Delete Alpha?")).toBeInTheDocument();
+      expect(sent("vault.mutate")).toEqual([]);
+      await user.click(screen.getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(rowNames()).toEqual(["Work"]));
+
+      await user.click(await screen.findByRole("button", { name: "More for Work" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      await waitFor(() => expect(sent("vault.mutate").at(-1)?.mutation).toEqual({ op: "items.delete", ids: ["work"] }));
+      expect(screen.queryByText("Delete Work?")).not.toBeInTheDocument();
+    });
+  });
+
+  it("keeps the chosen copy of a page saved more than once", async () => {
+    const bookmarks = [
+      saved("Alpha", "bar", "1", "https://same.example/"),
+      saved("Beta", "work", "0", "https://same.example/"),
+      saved("Gamma", "bar", "2"),
+    ];
+    await withVault("Vault", { folders: FOLDERS, bookmarks }, async (user, sent) => {
+      await user.click(await screen.findByRole("button", { name: /^Saved more than once/ }));
+      await user.click(await screen.findByRole("radio", { name: "Bookmarks bar · Alpha" }));
+      await user.click(screen.getByRole("button", { name: "Delete the other copies of Alpha" }));
+      await user.click(await screen.findByRole("button", { name: "Remove" }));
+      expect(await screen.findByText("Every page is saved once.")).toBeInTheDocument();
+      expect(sent("vault.mutate").map(({ mutation }) => mutation)).toEqual([{ op: "items.delete", ids: ["Beta"] }]);
+    });
+  });
+
+  it("lists the links that lead nowhere and ends the app's access to the sites", async () => {
+    const links = { [THREE[0].url]: "gone", [THREE[1].url]: "unreachable" } as const;
+    await withVault("Vault", { folders: FOLDERS, bookmarks: THREE, links }, async (user, sent) => {
+      await user.click(await screen.findByRole("button", { name: "Dead links" }));
+      await user.click(await screen.findByRole("button", { name: "Check all links" }));
+      expect(await screen.findByRole("heading", { name: /Not found when signed out/ })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: /No answer/ })).toBeInTheDocument();
+      expect(screen.getAllByRole("link", { name: /^(Alpha|Beta|Gamma)$/ }).map((a) => a.textContent)).toEqual([
+        "Alpha",
+        "Beta",
+      ]);
+      await waitFor(() => expect(sent("vault.check").at(-1)?.ids).toEqual([]));
+      // The addresses stay between this page and the app.
+      expect(calls.some(({ url }) => url.includes(".example/"))).toBe(false);
+    });
+  });
+
+  it("shows what changed since a restore point and hands one folder of it to the app", async () => {
+    const point = {
+      id: "p".repeat(36),
+      kind: "scheduled",
+      createdAt: "2026-05-01T08:00:00Z",
+      deviceId: "device-1",
+      bookmarkCount: 12,
+      pinned: false,
+    };
+    const changed = {
+      counts: { added: 0, removed: 1, edited: 0, moved: 0 },
+      changes: [
+        {
+          id: "lost",
+          change: "removed",
+          kind: "bookmark",
+          title: "Lost page",
+          url: "https://lost.example/",
+          inside: 0,
+          folder: { id: "work", path: ["Bookmarks bar", "Work"], restorable: true },
+          movedTo: null,
+          was: null,
+        },
+      ],
+    };
+    await withVault("Backups", { folders: FOLDERS, points: [{ ...point, changed }] }, async (user, sent) => {
+      // The newest changes are open.
+      expect(await screen.findByRole("link", { name: "Lost page" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Restore Work in Xenon" }));
+      await waitFor(() => expect(sent("open")).toMatchObject([{ action: "restore", point: point.id, folder: "work" }]));
+    });
   });
 });

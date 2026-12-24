@@ -711,7 +711,7 @@
     "message": "Feloldod a széfet ezen a lapon?"
   },
   "approve_unlockBody": {
-    "message": "Ez az oldal ezután megtekintheti és szerkesztheti a szinkronizált könyvjelzőidet, lapjaidat és eszközneveidet, amíg nem zárolod. A kulcsaid a Xenon Syncben maradnak."
+    "message": "Ez az oldal ezután megtekintheti és szerkesztheti a szinkronizált könyvjelzőidet, lapjaidat és eszközneveidet, és megtekintheti a könyvjelzőid mentéseit, amíg nem zárolod. A kulcsaid a Xenon Syncben maradnak."
   },
   "approve_unlock": {
     "message": "Feloldás"
@@ -727,6 +727,24 @@
   },
   "approve_delete": {
     "message": "Mappa törlése"
+  },
+  "approve_deleteItemsTitle": {
+    "message": "Törölsz {items} elemet?"
+  },
+  "approve_deleteItemsBody": {
+    "message": "Itt és a csatlakoztatott eszközeiden is törlődnek, a mappák teljes tartalmával együtt."
+  },
+  "approve_deleteItems": {
+    "message": "Törlés"
+  },
+  "approve_linksTitle": {
+    "message": "Ellenőrzöd a hivatkozásaidat?"
+  },
+  "approve_linksBody": {
+    "message": "Ez a böngésző minden webhelytől megkérdezi, létezik-e még az oldal (könyvjelzők: {items}). A webhelyek látják az IP-címedet, mint bármely látogatáskor. A Xenon semmit sem tud meg. A böngésződ hozzáférést kérhet minden webhelyhez: utána visszaadja."
+  },
+  "approve_links": {
+    "message": "Hivatkozások ellenőrzése"
   },
   "hosted_title": {
     "message": "Xenon Account"

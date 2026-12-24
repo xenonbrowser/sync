@@ -8,7 +8,7 @@ import type { PointNode, PointPlaintext } from "./format";
 
 export type RestoreMode = "merge" | "exact";
 
-/** "all", or the objectId of a folder in the point. */
+/** "all", or the objectId of a folder in the point or of a built-in one. */
 export type RestoreScope = "all" | string;
 
 export interface PlannedOperation {
@@ -89,9 +89,9 @@ export function planRestore(
     inScope = new Set(pointById.keys());
   } else {
     const folder = pointById.get(scope);
-    if (!folder || folder.k !== "f") throw new UnknownRestoreScopeError();
-    const covered = new Set<string>([folder.o]);
-    const stack = [folder.o];
+    if (!ROOT_IDS.has(scope) && folder?.k !== "f") throw new UnknownRestoreScopeError();
+    const covered = new Set<string>([scope]);
+    const stack = [scope];
     while (stack.length > 0) {
       for (const child of pointChildren.get(stack.pop()!) ?? []) {
         covered.add(child.o);
@@ -99,7 +99,7 @@ export function planRestore(
       }
     }
     inScope = covered;
-    for (let parent = pointById.get(folder.p); parent; parent = pointById.get(parent.p)) {
+    for (let parent = folder && pointById.get(folder.p); parent; parent = pointById.get(parent.p)) {
       ancestorsToRestore.add(parent.o);
     }
   }
@@ -169,7 +169,7 @@ export function planRestore(
     };
     if (scope === "all") {
       for (const node of live) consider(node);
-    } else if (liveById.has(scope)) {
+    } else if (ROOT_IDS.has(scope) || liveById.has(scope)) {
       // Only what is inside the folder as it is now.
       const liveChildren = new Map<string, LiveBookmarkNode[]>();
       for (const node of live) {

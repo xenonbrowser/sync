@@ -173,3 +173,21 @@ it.each([
   expect(reply.ok).toBe(false);
   expect(account.transfers.filter(({ name }) => name === "live:send")).toEqual([]);
 });
+
+it("knows a change it is still uploading as its own when the service announces it", async () => {
+  const { account, laptop } = await twoBrowsers({ tabs: true });
+  const head = await laptop.use(async ({ db }) => (await db.getSyncState()).cursor + 1);
+  // The announcement can arrive before the upload it is about has ended.
+  let own: Promise<boolean> | undefined;
+  account.network.fault = () => {
+    own ??= laptop.use(({ engine }) => engine.isAppliedUpTo(head));
+  };
+  laptop.user((fake) => fake.openTab("https://later.example/", "Later"));
+
+  await account.converge(laptop);
+
+  expect(await own).toBe(true);
+  expect(await laptop.use(async ({ db, engine }) => engine.isAppliedUpTo((await db.getSyncState()).cursor + 1))).toBe(
+    false,
+  );
+});

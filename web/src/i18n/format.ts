@@ -8,6 +8,11 @@ export function formatDateTime(iso: string | Date): string {
   return new Date(iso).toLocaleString(lang());
 }
 
+/** A date and time to find something by, without the seconds: "Jul 14, 2026, 4:00 AM". */
+export function formatMoment(iso: string | Date): string {
+  return new Date(iso).toLocaleString(lang(), { dateStyle: "medium", timeStyle: "short" });
+}
+
 export function formatDate(iso: string | Date): string {
   return new Date(iso).toLocaleDateString(lang());
 }

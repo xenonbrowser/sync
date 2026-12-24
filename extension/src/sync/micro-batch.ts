@@ -29,17 +29,29 @@ export async function flushAllMicroBatchQueuesAndWait(): Promise<void> {
  * later pushes, so a steady stream still flushes every FLUSH_DELAY_MS.
  *
  * Time-sensitive checks (e.g. a suppression guard) must happen before
- * `enqueue`; by flush time that window has closed. `flushNow` is idempotent,
- * so an external flush racing the timer can't double-flush. */
+ * `enqueue`; by flush time that window has closed. One flush runs at a time,
+ * so each sees what the one before it wrote, and an external flush racing the
+ * timer can't double-flush. */
 export function createMicroBatchQueue<T>(flush: (items: T[]) => Promise<void>): (item: T) => void {
   let queue: T[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  async function flushNow(): Promise<void> {
+  let running: Promise<void> | undefined;
+
+  function flushNow(): Promise<void> {
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
+    const next = running ? running.then(flushQueue) : flushQueue();
+    running = next;
+    void next.then(() => {
+      if (running === next) running = undefined;
+    });
+    return next;
+  }
+
+  async function flushQueue(): Promise<void> {
     if (queue.length === 0) return;
     const batch = queue;
     queue = [];

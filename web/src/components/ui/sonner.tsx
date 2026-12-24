@@ -21,7 +21,7 @@ export function Toaster({ ...props }: ToasterProps) {
       toastOptions={{
         classNames: {
           toast:
-            "cn-toast rounded-xn-lg border border-xn-border bg-xn-surface-overlay/95 text-xn-text shadow-[var(--xn-shadow-inset-highlight),var(--xn-shadow-lg)] backdrop-blur-xl",
+            "cn-toast rounded-xn-lg border border-xn-border bg-popover/95 text-xn-text shadow-[var(--xn-shadow-inset-highlight),var(--xn-shadow-lg)] backdrop-blur-xl",
           description: "text-xn-text-secondary",
         },
       }}

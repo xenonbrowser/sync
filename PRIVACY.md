@@ -1,6 +1,6 @@
 # Xenon Sync Privacy Policy
 
-_Last updated: 2026-12-16_
+_Last updated: 2026-12-23_
 
 Xenon Sync runs in two ways, and this policy covers both:
 
@@ -28,8 +28,10 @@ read, plus the metadata each section below lists.
 | `storage`, `unlimitedStorage` | Store your settings and a local sync cache/queue on-device.  |
 | `alarms`               | Schedule periodic background sync checks.                            |
 | `contextMenus`         | Add the "Send to device" right-click menu.                           |
+| `favicon` (not in Firefox) | Show the site icons this browser already has beside your bookmarks in the Xenon Account portal. Nothing is downloaded for it. |
 | `notifications` (optional) | Show a notification when a tab is sent or arrives, only if you turn it on. |
-| Host permission (optional, requested per-site) | Only for the exact server address you enter when connecting a device — requested once, for that origin only, never for "all sites." |
+| Host permission (optional, requested per-site) | For the exact server address you enter when connecting a device, requested once and for that origin only. |
+| Host permission for all sites (optional) | Only while you check your bookmarks for dead links from the Xenon Account portal, after you agree in the extension's own window. It is given back when the check ends. |
 
 ## Where your data goes
 
@@ -38,6 +40,12 @@ address of a self-hosted server you enter, or the managed Xenon Account
 service. It contacts neither before you connect it nor after you disconnect,
 never sends data to the developers or to any other third party,
 and it contains no analytics.
+
+One feature contacts other sites, and only when you start it: checking your
+bookmarks for dead links. The extension then asks the site of each bookmark
+whether the page still exists, without cookies or a referrer. Those sites see
+your IP address, as on any visit. The service is not told the addresses or the
+answers.
 
 With encryption enabled (the default for any real deployment, see
 [`docs/encryption.md`](docs/encryption.md)), your bookmarks, history, and tab
@@ -124,12 +132,13 @@ named as in [`hosted/convex/schema.ts`](hosted/convex/schema.ts):
 
 | Record | What it holds | Readable by the service | Kept until |
 | --- | --- | --- | --- |
-| `accounts` | A random account ID, usage counters, linked social sign-in provider names (never OAuth profile data or tokens), the encrypted account profile and recovery kit wrap, earlier keys sealed under the current one | Counters, IDs and provider names only | You delete the account. The sign-in component's `createdUserIds` keeps the account's internal record ID, which is random and not your account ID, and never removes it; after deletion it points to nothing |
-| `sessionProofs` | Session freshness metadata (sign-in method and proof timestamp) paired with `@convex-dev/auth` sessions | Yes | 15 minutes, or sign-out |
+| `accounts` | A random account ID, usage counters, linked social sign-in provider names (never OAuth profile data or tokens), the encrypted recovery kit wrap, earlier keys sealed under the current one | Counters, IDs and provider names only | You delete the account. The sign-in component's `createdUserIds` keeps the account's internal record ID, which is random and not your account ID, and never removes it; after deletion it points to nothing |
+| `profiles` | The account name and picture you chose, both optional. The picture is one small square image, made in your browser from an icon or a photo. The original file, its name and its metadata are never sent. They are **not** end-to-end encrypted, so that they can show which account you are signed in to while your data is locked | Yes | You remove them, reset or delete the account |
+| `sessionProofs` | Session freshness metadata (sign-in method and proof timestamp) paired with `@convex-dev/auth` sessions | Yes | 15 minutes after an email code or an app's own sign-in; otherwise 1 hour after the last renewal and 12 hours after the sign-in at most; or sign-out |
 | `passkeyCeremonies` | A hash of a one-time passkey challenge, or of the one-time secret of an installed app you opened from the portal, bound to the relying party. When you are signed in, also the account and session it belongs to | Yes | 2 minutes |
 | `emails` | A keyed fingerprint of your verified email address, never the address | Only whether an address matches | You remove email or delete the account |
 | `emailChallenges` | A hash of a one-time email code and the address's fingerprint | Yes | 10 minutes |
-| `devices` | Random device IDs, public keys, key verifiers, the collections each syncs, an encrypted device name | Everything but the name | You remove the device or delete the account. Its access ends 400 days after it joined |
+| `devices` | Random device IDs, public keys, key verifiers, the collections each syncs, how far each has synced, when it last sent a change and was last connected, an encrypted device name | Everything but the name | You remove the device or delete the account. Its access ends 400 days after it joined |
 | `pairings` | A pending device request: random IDs, public keys and the sealed grant | Not the grant | 5 minutes |
 | `listeners` | Which of your devices is connected now, and a sent tab waiting for it, encrypted | Not the tab | About 30 seconds after the device disconnects |
 | `operations`, `objects`, `snapshots`, `earlierLayers` | Your encrypted bookmarks, tabs, settings and rules, with each change's random IDs, type, order and the device that made it | Not the content | Replaced by newer changes, or you delete the account |
@@ -144,7 +153,8 @@ named as in [`hosted/convex/schema.ts`](hosted/convex/schema.ts):
 can see when each of your devices connects and writes, how many changes and
 bytes it sends, which device approved another, and the size and dates of
 restore points. It cannot read bookmark titles, web addresses, history, tab
-contents or device names. It processes an email address when you enter one.
+contents or device names. It can see the account name and picture
+if you set them, so choose ones you are comfortable sharing with it. It processes an email address when you enter one.
 
 **Optional social sign-in.** If you choose to sign in with Apple, Google or
 GitHub, that provider learns that you signed in to Xenon Account at that

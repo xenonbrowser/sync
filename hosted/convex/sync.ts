@@ -224,7 +224,7 @@ export const append = mutation({
     }
     if (accepted.length) {
       await db.patch(account._id, { head });
-      await db.patch(device._id, { sequence });
+      await db.patch(device._id, { sequence, sentAt: Date.now() });
     }
     for (const [name, by] of tally) await count(db, name, by);
     return { accepted, duplicate, rejected, serverCursor: head };

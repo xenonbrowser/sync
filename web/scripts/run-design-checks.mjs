@@ -16,6 +16,8 @@ import { fileURLToPath } from "node:url";
 import { launchPinnedBrowser, runDesignChecks, VIEWPORT_MATRIX } from "@xenonbrowser/design/check";
 import designCheckConfig from "../design-check.config.mjs";
 import { installHandoffReceiver } from "../design-check/handoff-receiver.ts";
+import { VAULT } from "../design-check/vault-fixture.ts";
+import { liveConnection } from "../design-check/live-service.mjs";
 import { vercelResponse } from "../design-check/vercel.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -388,9 +390,10 @@ async function attachOfflineAndSyntheticApi(context, serverPort, mode, blockedRe
   });
 }
 
-// The hosted portal's managed account service, answered at a fake HTTPS
-// origin. The build pins this origin in its connect-src policy.
+// The hosted portal's managed account service, answered at two fake HTTPS
+// origins. The build pins both in its connect-src policy.
 const HOSTED_ORIGIN = "https://accounts.design-check.test";
+const HOSTED_DEPLOYMENT = "https://deployment.design-check.test";
 const HOSTED_ACCOUNT = "A".repeat(43);
 
 const HOSTED_STATES = {
@@ -403,6 +406,16 @@ const HOSTED_STATES = {
     email: true,
     passkeys: 2,
     providers: ["github"],
+  },
+  // More devices than Overview has places for.
+  busy: {
+    vault: "ready",
+    kit: "unconfirmed",
+    enrolled: ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"],
+    restorePoints: 4,
+    email: false,
+    passkeys: 1,
+    providers: [],
   },
   lost: {
     vault: "ready",
@@ -417,10 +430,19 @@ const HOSTED_STATES = {
 
 function hostedInventory(state) {
   const { passkeys, ...rest } = HOSTED_STATES[state];
+  const now = Date.now();
   return {
     accountId: HOSTED_ACCOUNT,
     devices: rest.enrolled.length,
     deviceLimit: 10,
+    // Every third device is away, and the first one sent the last change.
+    activity: rest.enrolled.map((_, i) => ({
+      online: i % 3 !== 2,
+      sync: i % 3 === 2 ? "behind" : "current",
+      sentAt: now - (i + 2) * 60_000,
+      seenAt: i % 3 === 2 ? now - (i + 1) * 86_400_000 : null,
+    })),
+    lastPoint: rest.restorePoints ? { createdAt: now - 3 * 3_600_000, bookmarkCount: 1248 } : null,
     remainingBytes: 58 * 1024 * 1024,
     remainingPointBytes: 44 * 1024 * 1024,
     passkeys: Array.from({ length: passkeys }, (_, i) => ({ id: `pk-${i}`, createdAt: Date.UTC(2026, 0, 3 + i) })),
@@ -428,9 +450,24 @@ function hostedInventory(state) {
   };
 }
 
-/** Fulfills the accounts service for `state` ("unavailable" fails the
- * inventory) and blocks every other request off the local build server. */
+/** Fulfills the accounts service for `state` ("unavailable" drops every live
+ * connection) and blocks every other request off the local build server. */
 async function attachHostedApi(context, serverPort, state, blockedRequests) {
+  let profile = { name: null, image: null };
+  await context.routeWebSocket(`${HOSTED_DEPLOYMENT.replace("https", "wss")}/**`, (socket) => {
+    if (state === "unavailable") return void socket.close();
+    const live = liveConnection(
+      (name, args) => {
+        if (name === "accounts:inventory") return hostedInventory(state);
+        if (name === "profile:mine") return profile;
+        const { accountId: _, ...change } = args;
+        profile = { ...profile, ...change };
+        return "saved";
+      },
+      (message) => socket.send(message),
+    );
+    socket.onMessage((message) => live.receive(message));
+  });
   await context.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -456,8 +493,6 @@ async function attachHostedApi(context, serverPort, state, blockedRequests) {
       if (path === "methods") await reply(200, { email: true, providers: ["apple", "google", "github"] });
       else if (path === "email/begin") await reply(200, { challenge: "synthetic", expiresAt: Date.now() + 600_000 });
       else if (path === "email/finish") await reply(200, session);
-      else if (path === "inventory")
-        await (state === "unavailable" ? reply(503, { error: "unavailable" }) : reply(200, hostedInventory(state)));
       else if (path === "logout") await reply(200, {});
       else await reply(404, {});
       return;
@@ -494,16 +529,22 @@ async function hostedSignIn(page, lang, path) {
       history.pushState(history.state, "", to);
       dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
     }, path);
-    const title = path === "/privacy" ? "hosted.privacy.title" : `hosted.nav.${path.slice(1)}`;
+    const titles = { "/privacy": "hosted.privacy.title", "/account": "layout.account" };
+    const title = titles[path] ?? `hosted.nav.${path.slice(1)}`;
     await page.getByRole("heading", { level: 1, name: t(title) }).waitFor({ timeout: 10_000 });
   }
   await page.waitForLoadState("networkidle");
-  // Let the sidebar's active-item transition finish before the screenshot.
-  await page.evaluate(() =>
+  // The account arrives over the live connection, which "networkidle" does not count.
+  await page.locator('[data-slot="skeleton"]').first().waitFor({ state: "detached", timeout: 15_000 });
+  await transitionsEnd(page);
+}
+
+/** Lets running transitions, such as the sidebar's active item, finish before the screenshot. */
+const transitionsEnd = (page) =>
+  page.evaluate(() =>
     // A cancelled transition rejects `finished`; it has stopped either way.
     Promise.allSettled(document.getAnimations().flatMap((a) => (a instanceof CSSTransition ? [a.finished] : []))),
   );
-}
 
 async function verifyPageRuntime(page, { expectedPathPrefix = "/", expectNotice = true, checkTouch = false } = {}) {
   const issues = await page.evaluate(
@@ -544,6 +585,15 @@ async function verifyPageRuntime(page, { expectedPathPrefix = "/", expectNotice 
         if (cs.display === "none" || cs.visibility === "hidden") continue;
         if (!img.complete || img.naturalWidth === 0) {
           errs.push(`Broken image: ${img.getAttribute("src")}`);
+        }
+      }
+
+      const TEXT = "input:not([type=checkbox], [type=radio], [type=file]), textarea";
+      for (const field of document.querySelectorAll(TEXT)) {
+        const purpose = field.getAttribute("autocomplete") ?? "";
+        const claimed = ["username", "email", "current-password", "new-password", "one-time-code"].includes(purpose);
+        if (!claimed && !(purpose === "off" && field.dataset["1pIgnore"])) {
+          errs.push(`Password managers may fill a field that is no login: ${field.outerHTML.slice(0, 160)}`);
         }
       }
 
@@ -769,12 +819,16 @@ async function run() {
             if (initialTheme !== "dark") {
               failures.push(`[theme-toggle] Expected initial theme "dark", got "${initialTheme}"`);
             }
-            await page.getByRole("button", { name: "Switch to light theme" }).click();
+            const switchTheme = async (name) => {
+              await page.getByRole("button", { name: "Account" }).click();
+              await page.getByRole("menuitem", { name }).click();
+            };
+            await switchTheme("Switch to light theme");
             const switchedTheme = await page.evaluate(() => document.documentElement.dataset.xnTheme);
             if (switchedTheme !== "light") {
               failures.push(`[theme-toggle] Expected switched theme "light", got "${switchedTheme}"`);
             }
-            await page.getByRole("button", { name: "Switch to dark theme" }).click();
+            await switchTheme("Switch to dark theme");
             const restoredTheme = await page.evaluate(() => {
               if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
               return document.documentElement.dataset.xnTheme;
@@ -993,16 +1047,20 @@ async function run() {
         try {
           execFileSync("pnpm", ["exec", "vite", "build", "--mode", "hosted", "--outDir", hostedTmp], {
             cwd: WEB_DIR,
-            env: { ...process.env, VITE_XENON_ACCOUNTS_URL: HOSTED_ORIGIN },
+            env: {
+              ...process.env,
+              VITE_XENON_ACCOUNTS_URL: HOSTED_ORIGIN,
+              VITE_XENON_DEPLOYMENT_URL: HOSTED_DEPLOYMENT,
+            },
             stdio: "pipe",
           });
           const html = readFileSync(join(hostedTmp, "index.html"), "utf8");
           if (
             !html.includes(
-              `<meta http-equiv="Content-Security-Policy" content="connect-src 'self' ${HOSTED_ORIGIN}" />`,
+              `<meta http-equiv="Content-Security-Policy" content="connect-src 'self' ${HOSTED_ORIGIN} ${HOSTED_DEPLOYMENT.replace("https", "wss")}" />`,
             )
           )
-            failures.push("[hosted-build] index.html lacks the connect-src policy for the accounts origin");
+            failures.push("[hosted-build] index.html lacks the connect-src policy for the accounts service");
           if (!html.includes("<title>Xenon Account</title>") || html.includes('rel="manifest"'))
             failures.push("[hosted-build] index.html is not the Xenon Account page");
           const chunks = readdirSync(join(hostedTmp, "assets"));
@@ -1025,26 +1083,50 @@ async function run() {
                 },
                 ...rest,
               });
-            const t = (key) => translate("en", key);
+            const t = (key, values = {}) =>
+              Object.entries(values).reduce(
+                (s, [name, value]) => s.replace(`{{${name}}}`, value),
+                translate("en", key),
+              );
 
             await portal("sign-in-desktop-light", { page: null });
             await portal("sign-in-desktop-dark", { page: null, colorScheme: "dark" });
             await portal("sign-in-rtl-ar-desktop-light", { page: null, lang: "ar" });
             await portal("setup-desktop-dark", { state: "setup", colorScheme: "dark" });
             await portal("overview-desktop-light", { state: "ready" });
+            for (const { id } of VIEWPORT_MATRIX)
+              await portal(`overview-full-${id}`, {
+                state: "busy",
+                colorScheme: id === "desktop" ? "light" : "dark",
+                viewportId: id,
+              });
             await portal("recovery-desktop-light", { state: "lost" });
-            await portal("unavailable-desktop-light", { state: "unavailable" });
+            await portal("unavailable-desktop-light", {
+              state: "unavailable",
+              afterSignIn: async (p) => {
+                await p.getByText(t("hosted.errors.offline")).waitFor({ timeout: 15_000 });
+              },
+            });
+            for (const [viewportId, colorScheme] of [
+              ["desktop", "light"],
+              ["desktop", "dark"],
+              ...VIEWPORT_MATRIX.filter(({ id }) => id !== "desktop").map(({ id }) => [id, "dark"]),
+            ])
+              await portal(`account-${viewportId}-${colorScheme}`, {
+                page: "/account",
+                colorScheme,
+                viewportId,
+                afterSignIn: async (p) => {
+                  await p.getByRole("textbox", { name: t("hosted.account.name") }).fill("Weekend projects");
+                  await p.keyboard.press("Enter");
+                  await p.getByRole("button", { name: t("hosted.picture.change") }).click();
+                  await p.getByRole("button", { name: t("hosted.picture.icon.cat"), exact: true }).click();
+                  await p.getByRole("button", { name: t("hosted.picture.remove") }).waitFor({ timeout: 10_000 });
+                },
+              });
             await portal("devices-desktop-dark", {
               page: "/devices",
               colorScheme: "dark",
-              initScript: [
-                installHandoffReceiver,
-                { actions: ["setup", "pair", "recover", "restore"], answer: "opened" },
-              ],
-              afterSignIn: async (p) => {
-                await p.getByRole("button", { name: t("hosted.handoff.pair") }).click();
-                await p.getByText(t("hosted.handoff.opened")).waitFor({ timeout: 10_000 });
-              },
             });
             await portal("devices-no-client-desktop-light", {
               page: "/devices",
@@ -1055,53 +1137,46 @@ async function run() {
             });
             await portal("security-desktop-light", { page: "/security" });
             await portal("security-desktop-dark", { page: "/security", colorScheme: "dark" });
-            await portal("vault-desktop-dark", {
-              page: "/vault",
-              colorScheme: "dark",
+            const unlocked = (page, then) => ({
+              page,
               initScript: [
                 installHandoffReceiver,
-                {
-                  actions: ["setup", "pair", "recover", "restore", "vault"],
-                  answer: "opened",
-                  vault: {
-                    unlock: "approved",
-                    state: {
-                      folders: [{ id: "f-1", title: "Reading", parent: null, position: "000000" }],
-                      bookmarks: [
-                        {
-                          id: "bm-1",
-                          title: "Xenon Browser",
-                          url: "https://xenonbrowser.com",
-                          parent: "f-1",
-                          position: "000000",
-                        },
-                      ],
-                      tabs: [
-                        {
-                          id: "t-1",
-                          deviceId: "d1",
-                          windowId: "w-1",
-                          groupId: null,
-                          url: "https://xenonbrowser.com",
-                          title: "Xenon Browser",
-                          pinned: true,
-                          index: 0,
-                          active: true,
-                        },
-                      ],
-                      windows: [{ id: "w-1", deviceId: "d1", focused: true, incognito: false }],
-                      tabGroups: [],
-                      devices: [{ id: "d1", name: "MacBook Pro" }],
-                    },
-                  },
-                },
+                { actions: ["setup", "pair", "recover", "restore", "vault"], answer: "opened", vault: VAULT },
               ],
               afterSignIn: async (p) => {
                 await p.getByRole("button", { name: t("hosted.vaultBridge.unlock") }).click();
-                await p.getByRole("link", { name: "Xenon Browser" }).waitFor({ timeout: 10_000 });
+                await then(p);
+                await transitionsEnd(p);
               },
             });
-            await portal("backups-desktop-light", { page: "/backups" });
+            const name = (key, options) => ({ name: t(`hosted.${key}`, options), exact: true });
+            const bookmarks = unlocked("/vault", async (p) => {
+              await p.getByRole("button", { name: /^Reading/ }).click();
+              await p.getByText("Hacker News").click({ button: "right" });
+              await p.getByRole("menu").waitFor({ timeout: 10_000 });
+            });
+            const choosing = unlocked("/vault", async (p) => {
+              await p.getByRole("button", { name: t("hosted.vaultBridge.allBookmarks") }).click();
+              await p.getByRole("checkbox", name("vaultBridge.select", { title: "Hacker News" })).click();
+            });
+            const cleanUp = unlocked("/vault", async (p) => {
+              await p.getByRole("button", { name: t("hosted.cleanUp.links") }).click();
+              await p.getByRole("button", name("cleanUp.check")).click();
+              await p.getByText(t("hosted.cleanUp.unreachable")).waitFor({ timeout: 10_000 });
+            });
+            const duplicates = unlocked("/vault", async (p) => {
+              await p.getByRole("button", { name: t("hosted.cleanUp.duplicates") }).click();
+              await p.getByRole("radio").first().waitFor({ timeout: 10_000 });
+            });
+            const timeline = unlocked("/backups", async (p) => {
+              await p.getByRole("link", { name: "Slow cooker chilli" }).waitFor({ timeout: 10_000 });
+            });
+            await portal("vault-desktop-dark", { ...bookmarks, colorScheme: "dark" });
+            await portal("vault-choosing-desktop-light", choosing);
+            await portal("duplicates-desktop-light", duplicates);
+            await portal("clean-up-desktop-dark", { ...cleanUp, colorScheme: "dark" });
+            await portal("backups-locked-desktop-light", { page: "/backups" });
+            await portal("backups-desktop-light", timeline);
             await portal("privacy-desktop-light", { page: "/privacy" });
             await portal("privacy-desktop-dark", { page: "/privacy", colorScheme: "dark" });
             await portal("privacy-rtl-ar-desktop-dark", { page: "/privacy", lang: "ar", colorScheme: "dark" });
@@ -1112,6 +1187,14 @@ async function run() {
               await portal(`sign-in-${vp.id}-light`, { page: null, viewportId: vp.id });
               await portal(`overview-${vp.id}-dark`, { state: "lost", colorScheme: "dark", viewportId: vp.id });
               await portal(`privacy-${vp.id}-light`, { page: "/privacy", viewportId: vp.id });
+              await portal(`vault-choosing-${vp.id}-dark`, { ...choosing, colorScheme: "dark", viewportId: vp.id });
+              await portal(`vault-library-${vp.id}-light`, {
+                ...unlocked("/vault", async () => {}),
+                viewportId: vp.id,
+              });
+              await portal(`duplicates-${vp.id}-dark`, { ...duplicates, colorScheme: "dark", viewportId: vp.id });
+              await portal(`clean-up-${vp.id}-light`, { ...cleanUp, viewportId: vp.id });
+              await portal(`backups-${vp.id}-dark`, { ...timeline, colorScheme: "dark", viewportId: vp.id });
             }
           } finally {
             await hostedServer.close();

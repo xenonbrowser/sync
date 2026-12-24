@@ -711,7 +711,7 @@
     "message": "¿Desbloquear la bóveda para esta pestaña?"
   },
   "approve_unlockBody": {
-    "message": "Esta página podrá ver y editar tus marcadores, pestañas y nombres de dispositivos sincronizados hasta que la bloquees. Tus claves permanecen en Xenon Sync."
+    "message": "Esta página podrá ver y editar tus marcadores, pestañas y nombres de dispositivos sincronizados, y ver tus copias de marcadores, hasta que la bloquees. Tus claves permanecen en Xenon Sync."
   },
   "approve_unlock": {
     "message": "Desbloquear"
@@ -727,6 +727,24 @@
   },
   "approve_delete": {
     "message": "Eliminar carpeta"
+  },
+  "approve_deleteItemsTitle": {
+    "message": "¿Eliminar {items} elementos?"
+  },
+  "approve_deleteItemsBody": {
+    "message": "Se eliminarán aquí y en tus dispositivos conectados, con todo lo que haya en las carpetas."
+  },
+  "approve_deleteItems": {
+    "message": "Eliminar"
+  },
+  "approve_linksTitle": {
+    "message": "¿Comprobar tus enlaces?"
+  },
+  "approve_linksBody": {
+    "message": "Este navegador pregunta a cada sitio si la página aún existe (marcadores: {items}). Los sitios ven tu dirección IP, como en cualquier visita. Xenon no se entera de nada. Puede que el navegador pida acceso a todos los sitios: se devuelve al terminar."
+  },
+  "approve_links": {
+    "message": "Comprobar enlaces"
   },
   "hosted_title": {
     "message": "Xenon Account"

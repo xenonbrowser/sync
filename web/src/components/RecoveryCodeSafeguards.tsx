@@ -60,7 +60,6 @@ export function ConfirmRecoveryCodeForm() {
           id="confirm-recovery-code"
           variant="code"
           required
-          autoComplete="off"
           spellCheck={false}
           placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
           aria-invalid={error ? "true" : undefined}
@@ -174,7 +173,6 @@ export function PasskeySection() {
             id="passkey-current-code"
             variant="code"
             required
-            autoComplete="off"
             spellCheck={false}
             value={typed}
             onChange={(e) => setTyped(e.target.value)}

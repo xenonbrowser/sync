@@ -79,6 +79,7 @@ jobs:
       extension: ${{ steps.suites.outputs.extension || steps.given.outputs.extension }}
       hosted: ${{ steps.suites.outputs.hosted || steps.given.outputs.hosted }}
       web: ${{ steps.suites.outputs.web || steps.given.outputs.web }}
+      e2e: ${{ steps.suites.outputs.e2e || steps.given.outputs.e2e }}
       js: ${{ steps.suites.outputs.js || steps.given.outputs.js }}
       conformance: ${{ steps.suites.outputs.conformance || steps.given.outputs.conformance }}
     steps:
@@ -384,6 +385,41 @@ jobs:
       - *vitest-checks
       - *upload-conformance
 
+  # The built extension, the built account portal and the account service together, in Chromium profiles, with a local
+  # Convex backend the run starts and removes itself (CONTRIBUTING.md). Nothing outside the runner is contacted once
+  # the backend is downloaded.
+  e2e:
+    name: e2e / test (Xenon Accounts in Chromium)
+    env:
+      PLAYWRIGHT_BROWSERS: chromium
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - *checkout-suite
+      - *setup-pnpm
+      - *setup-node
+      - run: pnpm install --frozen-lockfile
+      - *playwright-cache
+      - *playwright-install
+      - name: Run the hosted end-to-end test
+        run: |
+          XENON_SYNC_E2E_BROWSER="$(cd ../web && node -p "require('playwright-core').chromium.executablePath()")"
+          export XENON_SYNC_E2E_BROWSER
+          pnpm run test:e2e:hosted
+      # Every page as it was when the run failed.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-screenshots
+          path: /tmp/xenonsync-hosted-e2e-*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
   # One scenario definition, seven configurations: the server job publishes the six self-hosted outcomes and the
   # hosted job the Convex ones. The gate fails on a missing configuration, an unrun step or a mismatch outside the
   # differences conformance/profiles.json declares (docs/testing.md).
@@ -458,7 +494,7 @@ jobs:
 
   gate:
     name: CI Gate
-    needs: [changes, server, server-rules, server-audit, extension, web, hosted, conformance, lint, pnpm-audit]
+    needs: [changes, server, server-rules, server-audit, extension, web, hosted, e2e, conformance, lint, pnpm-audit]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -469,5 +505,5 @@ jobs:
           selected: ${{ needs.changes.outputs.suites }}
           jobs: >-
             {"server": ["server"], "server-rules": ["server"],
-            "extension": ["extension"], "web": ["web"], "hosted": ["hosted"],
+            "extension": ["extension"], "web": ["web"], "hosted": ["hosted"], "e2e": ["e2e"],
             "conformance": ["conformance"], "lint": ["js"]}

@@ -711,7 +711,7 @@
     "message": "Unlock Vault for this tab?"
   },
   "approve_unlockBody": {
-    "message": "This page can then view and edit your synced bookmarks, tabs and device names until you lock it. Your keys stay in Xenon Sync."
+    "message": "This page can then view and edit your synced bookmarks, tabs and device names, and view your bookmark backups, until you lock it. Your keys stay in Xenon Sync."
   },
   "approve_unlock": {
     "message": "Unlock"
@@ -727,6 +727,24 @@
   },
   "approve_delete": {
     "message": "Delete folder"
+  },
+  "approve_deleteItemsTitle": {
+    "message": "Delete {items} items?"
+  },
+  "approve_deleteItemsBody": {
+    "message": "They are deleted here and on your connected devices, with everything inside the folders."
+  },
+  "approve_deleteItems": {
+    "message": "Delete"
+  },
+  "approve_linksTitle": {
+    "message": "Check your links?"
+  },
+  "approve_linksBody": {
+    "message": "This browser asks each site if the page still exists (bookmarks: {items}). The sites see your IP address, as on any visit. Xenon learns nothing. Your browser may ask for access to all sites: it is given back afterwards."
+  },
+  "approve_links": {
+    "message": "Check links"
   },
   "hosted_title": {
     "message": "Xenon Account"

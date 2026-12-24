@@ -113,7 +113,6 @@ export default function RecoveryCodeNotice({
           id="recovery-code-confirm"
           variant="code"
           data-xn-state={matches ? "valid" : undefined}
-          autoComplete="off"
           spellCheck={false}
           placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
           value={typed}

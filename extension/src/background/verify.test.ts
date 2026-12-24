@@ -17,7 +17,7 @@ let alarmListener: ((alarm: { name: string }) => void) | undefined;
 let messageListener:
   | ((message: { type: string }, sender: unknown, sendResponse: (r: unknown) => void) => boolean)
   | undefined;
-let changesListener: (() => void) | undefined;
+let changesListener: ((head?: number) => void) | undefined;
 
 const flushMicrotasks = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
@@ -155,7 +155,7 @@ vi.mock("../api/client", () => ({
 vi.mock("../api/websocket", () => ({
   disconnect: vi.fn(),
   ensureConnected: vi.fn(),
-  onChangesAvailable: vi.fn((cb: () => void) => {
+  onChangesAvailable: vi.fn((cb: (head?: number) => void) => {
     changesListener = cb;
   }),
   onAuthRequest: vi.fn(),
@@ -223,6 +223,7 @@ vi.mock("../sync/engine", () => ({
   clearSyncBlockedState: vi.fn(),
   downloadEverything: vi.fn(async () => {}),
   getPendingCount: vi.fn(async () => 0),
+  isAppliedUpTo: vi.fn(async (head: number) => head <= 4),
   notifyPeerChanges: vi.fn(() => {
     notifyPeerChangesCalls++;
   }),
@@ -442,6 +443,18 @@ describe("alarm and push wiring (unchanged behavior)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("starts no sync for an announcement of what this browser already holds, its own upload included", async () => {
+    const before = scheduleLocalSyncCalls;
+    // A second cycle would also send tabs that are being held back.
+    changesListener!(4);
+    await flushMicrotasks();
+    expect(scheduleLocalSyncCalls).toBe(before);
+
+    changesListener!(5);
+    await flushMicrotasks();
+    expect(scheduleLocalSyncCalls).toBe(before + 1);
   });
 
   it("turns capture on at the next alarm when the settings could not be read before", async () => {

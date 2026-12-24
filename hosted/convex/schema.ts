@@ -134,7 +134,6 @@ export default defineSchema({
     kit: v.optional(v.object({ ...kit, confirmed: v.boolean() })),
     // Earlier roots, sealed under the current one by the rotating client.
     keyring: v.optional(v.string()),
-    profile: v.optional(labelled),
     // Connected social sign-in providers (provider names only, never PII or tokens).
     providers: v.optional(v.array(oauthProvider)),
     // A revocation blocks new writes until a fresh root replaces the one the removed device held.
@@ -153,6 +152,11 @@ export default defineSchema({
   })
     .index("by_account", ["accountId"])
     .index("by_erasing", ["erasing"]),
+  // What people call the account, readable and apart from its row because every sync call reads that one.
+  profiles: defineTable({ ...account, name: v.optional(v.string()), image: v.optional(v.bytes()) }).index(
+    "by_account",
+    ["accountId"],
+  ),
   pairings: defineTable({
     ...account,
     requestId: v.string(),
@@ -178,6 +182,8 @@ export default defineSchema({
     sessionId: v.string(),
     method: authMethod,
     provedAt: v.number(),
+    // The session a renewed one goes back to, so signing out ends them all.
+    root: v.optional(v.string()),
     ...expiry,
   })
     .index("by_session", ["sessionId"])
@@ -234,6 +240,9 @@ export default defineSchema({
     ...expiry,
     sequence: v.optional(v.number()),
     ack: v.optional(v.number()),
+    // When it last had a change accepted, and when its last connection ended.
+    sentAt: v.optional(v.number()),
+    seenAt: v.optional(v.number()),
     collections: v.optional(v.array(collection)),
     // The device's static P-256 key, so a rotating client can wrap a new root to it.
     publicKey: v.optional(v.string()),

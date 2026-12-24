@@ -197,7 +197,7 @@ export default function Login() {
             id="login-email"
             type="email"
             required
-            autoComplete="email"
+            autoComplete="username"
             aria-invalid={errorField === "email" || undefined}
             aria-describedby={error && errorField === "email" ? "login-form-error" : undefined}
             value={email}

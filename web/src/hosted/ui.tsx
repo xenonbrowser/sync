@@ -1,21 +1,26 @@
-import { useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { AppWindow, Eraser, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Eraser, Plus, RotateCcw, SquareArrowOutUpRight, Trash2, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { PageHeader } from "@/components/PageHeader";
 import { Alert } from "@/components/ui/alert";
 import { Button, IconActionButton } from "@/components/ui/button";
+import { FilterChips, type FilterConfig } from "@/components/ui/filter-popover";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { LoadingSkeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { INSTALL_GUIDE_URL } from "@/design";
 import { errorText } from "@/i18n/errors";
 import { formatDateTime } from "@/i18n/format";
 import type { Inventory } from "./api";
-import { openInClient, type HandoffAction, type HandoffResult } from "./handoff";
-import { useHostedSession, useInventory } from "./session";
+import { openInClient, type HandoffAction, type RestorePreset } from "./handoff";
+import { useHostedSession } from "./session";
+
+/** The one column every portal page uses. */
+export const PAGE = "mx-auto w-full max-w-3xl";
 
 /** An open section heading with optional trailing icon actions. */
 export function Section({
@@ -33,9 +38,9 @@ export function Section({
     <h2 className={`m-0 text-base font-semibold ${danger ? "text-xn-danger" : "text-xn-text"}`}>{title}</h2>
   );
   return (
-    <section data-xn-section="" className="max-w-3xl">
+    <section data-xn-section="" className="mb-8 gap-3 border-0 p-0">
       {actions ? (
-        <div data-xn-section-header="">
+        <div data-xn-section-header="" className="items-center">
           {heading}
           <div data-xn-actions="">{actions}</div>
         </div>
@@ -47,9 +52,73 @@ export function Section({
   );
 }
 
+/** One view beside the Vault's folders, which are a step back on a narrow page. */
+export function Pane({
+  title,
+  onBack,
+  actions,
+  filters,
+  children,
+}: {
+  title: ReactNode;
+  /** Left out while something else ends first. */
+  onBack?: () => void;
+  actions?: ReactNode;
+  /** The active ones have a line of their own, so a narrow page keeps its title. */
+  filters?: FilterConfig;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-14 shrink-0 items-center gap-1 border-b border-xn-border px-2 @xl:px-4">
+        {onBack && (
+          <IconActionButton
+            label={t("hosted.vaultBridge.back")}
+            tone="ghost"
+            tooltipAlign="start"
+            className="@xl:hidden"
+            onClick={onBack}
+          >
+            <ArrowLeft aria-hidden="true" className="rtl:rotate-180" />
+          </IconActionButton>
+        )}
+        <div className="min-w-0 flex-1">
+          {typeof title === "string" ? (
+            <h2 className="m-0 truncate font-sans text-base font-semibold text-xn-text">{title}</h2>
+          ) : (
+            title
+          )}
+        </div>
+        {actions}
+      </div>
+      {filters && <FilterChips config={filters} className="shrink-0 border-b border-xn-border px-4 py-2" />}
+      {children}
+    </section>
+  );
+}
+
+/** A folder with the ones it is in, which give way first: the folder's own name says the most. */
+export function FolderPath({ path }: { path: string[] }) {
+  const { t } = useTranslation();
+  const names = path.map((name) => name || t("vault.untitled"));
+  const last = names.pop() ?? t("hosted.vaultBridge.topLevel");
+  return (
+    <span className="flex min-w-0" title={[...names, last].join(" / ")}>
+      {names.length > 0 && <span className="min-w-0 shrink-[99] truncate whitespace-pre">{names.join(" / ")} / </span>}
+      <span className="min-w-0 truncate">{last}</span>
+    </span>
+  );
+}
+
+/** The part of a pane below its header that scrolls. */
+export function PaneBody({ children }: { children: ReactNode }) {
+  return <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-4">{children}</div>;
+}
+
 export function Rows({ children, label }: { children: ReactNode; label?: string }) {
   return (
-    <div className="xn-glass-panel max-w-3xl px-5">
+    <div className="xn-glass-panel px-5">
       <ul data-xn-list="" aria-label={label}>
         {children}
       </ul>
@@ -71,103 +140,138 @@ export function Row({
   actions?: ReactNode;
 }) {
   return (
-    <li data-xn-row="" className="px-0">
+    <li data-xn-row="" className="min-h-14 px-0">
       {Icon && <Icon aria-hidden="true" className="h-5 w-5 shrink-0 text-xn-accent" />}
-      <div data-xn-row-main="">
-        <div data-xn-row-title="" className="flex flex-wrap items-center gap-2">
-          {title}
-          {status && <span className="font-normal text-xn-text-secondary">{status}</span>}
-        </div>
+      <div data-xn-row-main="" className="basis-16">
+        <div data-xn-row-title="">{title}</div>
         {meta && <div data-xn-row-meta="">{meta}</div>}
       </div>
-      {actions && <div data-xn-row-actions="">{actions}</div>}
+      {status && <div className="max-w-1/2 text-end text-sm text-xn-text-secondary">{status}</div>}
+      {actions && (
+        <div data-xn-row-actions="" className="ms-auto">
+          {actions}
+        </div>
+      )}
     </li>
   );
 }
 
-/** Renders the page header with a refresh action and the account inventory,
- * showing loading, unavailable, or stale state honestly. */
-export function InventoryView({ title, children }: { title: string; children: (inventory: Inventory) => ReactNode }) {
+/** Renders the page header and the account inventory, showing loading,
+ * unavailable, or stale state honestly. */
+export function InventoryView({
+  title,
+  hideTitle = false,
+  children,
+}: {
+  title: string;
+  /** For a page whose content says what it is. */
+  hideTitle?: boolean;
+  children: (inventory: Inventory) => ReactNode;
+}) {
   const { t } = useTranslation();
-  const query = useInventory();
-  const refresh = (
-    <IconActionButton
-      label={t("hosted.state.refresh")}
-      tone="ghost"
-      size="icon-sm"
-      tooltipAlign="end"
-      disabled={query.isFetching}
-      aria-busy={query.isFetching || undefined}
-      onClick={() => void query.refetch()}
-    >
-      <RefreshCw aria-hidden="true" className={query.isFetching ? "animate-spin" : undefined} />
-    </IconActionButton>
-  );
-  const header = (
-    <section data-xn-section="" className="max-w-3xl">
-      <PageHeader title={title} actions={refresh} />
-    </section>
-  );
-  if (!query.data) {
-    if (query.error)
+  const { inventory, at, error } = useHostedSession().account;
+  // Stays up while the page may be out of date, without moving the page.
+  const stale =
+    inventory && error
+      ? t("hosted.state.stale", { time: formatDateTime(new Date(at)), reason: errorText(error) })
+      : null;
+  useEffect(() => {
+    if (!stale) return;
+    toast.warning(stale, { id: "stale", duration: Infinity });
+    return () => void toast.dismiss("stale");
+  }, [stale]);
+  const header = hideTitle ? <h1 className="sr-only">{title}</h1> : <PageHeader title={title} className="mb-6" />;
+  if (!inventory) {
+    if (error)
       return (
-        <div>
+        <div className={PAGE}>
           {header}
-          <Alert role="alert" tone="error" className="max-w-3xl">
-            {t("hosted.state.unavailable", { reason: errorText(query.error) })}
+          <Alert role="alert" tone="error">
+            {errorText(error)}
           </Alert>
         </div>
       );
     return (
-      <div>
+      <div className={PAGE}>
         {header}
-        <LoadingSkeleton label={t("common.loading")} rows={3} className="max-w-3xl" />
+        <LoadingSkeleton label={t("common.loading")} rows={3} />
       </div>
     );
   }
-  const updated = formatDateTime(new Date(query.dataUpdatedAt));
   return (
-    <div>
+    <div className={PAGE}>
       {header}
-      {query.error && (
-        <Alert as="output" tone="warning" className="max-w-3xl">
-          {t("hosted.state.stale", { time: updated, reason: errorText(query.error) })}
-        </Alert>
-      )}
-      {children(query.data)}
+      {children(inventory)}
     </div>
   );
 }
 
+/** The way forward when no installed app answered. */
+export function InstallGuideLink() {
+  const { t } = useTranslation();
+  return (
+    <a
+      href={INSTALL_GUIDE_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-xn-link=""
+      className="inline-block py-1 text-sm"
+    >
+      {t("hosted.handoff.installGuide")}
+    </a>
+  );
+}
+
+/** What the app will do; the others only say that it opens elsewhere. */
+const HANDOFF_ICON: Partial<Record<HandoffAction, LucideIcon>> = { pair: Plus, restore: RotateCcw };
+
 /** Opens an installed Xenon app for work this site must not do: creating
  * keys, pairing, recovery and restoring content. */
-export function HandoffButton({ action, label }: { action: HandoffAction; label: string }) {
+export function HandoffButton({
+  action,
+  label,
+  tone,
+  className,
+  size,
+  preset,
+}: {
+  action: HandoffAction;
+  label: string;
+  size?: "icon-sm";
+  /** For the restore screen: where it starts. */
+  preset?: RestorePreset;
+  tone?: "primary";
+  className?: string;
+}) {
+  const Icon = HANDOFF_ICON[action] ?? SquareArrowOutUpRight;
   const { t } = useTranslation();
   const { authorizeClient } = useHostedSession();
-  const [result, setResult] = useState<HandoffResult | "waiting" | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The app's own window says that it opened. One notice, however often the button is pressed.
+  const notify = (message: string, description?: ReactNode) =>
+    toast.error(message, { id: "handoff", description, duration: description ? 15_000 : undefined });
   return (
-    <span className="inline-flex flex-col items-end gap-2">
-      <IconActionButton
-        label={label}
-        tooltipAlign="end"
-        disabled={result === "waiting"}
-        aria-busy={result === "waiting" || undefined}
-        onClick={() => {
-          setError(null);
-          setResult("waiting");
-          void openInClient(action, authorizeClient).then(setResult, (err: unknown) => {
-            setResult(null);
-            setError(errorText(err));
-          });
-        }}
-      >
-        <AppWindow aria-hidden="true" />
-      </IconActionButton>
-      <span aria-live="polite" className="max-w-xs text-start text-xs text-xn-text-secondary">
-        {error ?? (result && result !== "waiting" && t(`hosted.handoff.${result}`))}
-      </span>
-    </span>
+    <IconActionButton
+      label={label}
+      tone={tone}
+      size={size}
+      className={className}
+      tooltipAlign="end"
+      disabled={busy}
+      aria-busy={busy || undefined}
+      onClick={() => {
+        setBusy(true);
+        void openInClient(action, authorizeClient, preset)
+          .then((result) => {
+            if (result === "opened") toast.dismiss("handoff");
+            else notify(t(`hosted.handoff.${result}`), result === "unavailable" && <InstallGuideLink />);
+          })
+          .catch((err: unknown) => notify(errorText(err)))
+          .finally(() => setBusy(false));
+      }}
+    >
+      <Icon aria-hidden="true" />
+    </IconActionButton>
   );
 }
 
@@ -178,6 +282,9 @@ export function EmailCodeForm({
   requestLabel,
   request,
   verify,
+  focusOnOpen = false,
+  hint,
+  sent,
   className = "max-w-sm",
   fullWidth = false,
 }: {
@@ -185,26 +292,36 @@ export function EmailCodeForm({
   requestLabel: string;
   request: (email: string) => Promise<string>;
   verify: (challenge: string, code: string) => Promise<void>;
+  /** For a form the person just opened with a button. */
+  focusOnOpen?: boolean;
+  /** Who the form is for, under the address. */
+  hint?: string;
+  /** Replaces the note shown once a code was requested. */
+  sent?: string;
   className?: string;
   fullWidth?: boolean;
 }) {
   const { t } = useTranslation();
   const [email, setEmail] = useState("");
   const [challenge, setChallenge] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
 
   async function run(work: () => Promise<void>) {
-    setError(null);
     setBusy(true);
     try {
       await work();
     } catch (err) {
-      setError(errorText(err));
+      toast.error(errorText(err));
     } finally {
       setBusy(false);
     }
   }
+
+  // The step's one field, once the person asked for it.
+  useEffect(() => {
+    if (challenge || focusOnOpen) field.current?.focus();
+  }, [challenge, focusOnOpen]);
 
   return (
     <form
@@ -227,23 +344,31 @@ export function EmailCodeForm({
         <div data-xn-field="">
           <Label htmlFor={`${idPrefix}-email`}>{t("hosted.email.address")}</Label>
           <Input
+            ref={field}
             id={`${idPrefix}-email`}
             type="email"
             required
             autoComplete="email"
+            aria-describedby={hint ? `${idPrefix}-hint` : undefined}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
+          {hint && (
+            <p id={`${idPrefix}-hint`} className="m-0 text-xs text-xn-text-muted">
+              {hint}
+            </p>
+          )}
         </div>
       ) : (
         <>
           <Alert as="output" tone="info">
-            {t("hosted.email.sent")}
+            {sent ?? t("hosted.email.sent")}
           </Alert>
           <div data-xn-field="">
             <Label htmlFor={`${idPrefix}-code`}>{t("hosted.email.code")}</Label>
             {/* Uncontrolled: a phone that fills the code need not send an event, and React would then clear it. */}
             <Input
+              ref={field}
               id={`${idPrefix}-code`}
               name="code"
               required
@@ -253,11 +378,6 @@ export function EmailCodeForm({
             />
           </div>
         </>
-      )}
-      {error && (
-        <Alert role="alert" tone="error">
-          {error}
-        </Alert>
       )}
       <div data-xn-form-actions={fullWidth ? undefined : ""} className={fullWidth ? "flex flex-col gap-2" : undefined}>
         <Button
@@ -275,10 +395,7 @@ export function EmailCodeForm({
             variant="ghost"
             disabled={busy}
             className={fullWidth ? "w-full" : undefined}
-            onClick={() => {
-              setChallenge(null);
-              setError(null);
-            }}
+            onClick={() => setChallenge(null)}
           >
             {t("hosted.email.otherAddress")}
           </Button>
@@ -293,7 +410,7 @@ export function LinkIconButton({ to, label, children }: { to: string; label: str
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button asChild variant="icon-subtle" size="icon">
+        <Button asChild variant="icon-ghost" size="icon-sm">
           <Link to={to as never} aria-label={label}>
             {children}
           </Link>

@@ -711,7 +711,7 @@
     "message": "Tresor für diesen Tab entsperren?"
   },
   "approve_unlockBody": {
-    "message": "Diese Seite kann dann deine synchronisierten Lesezeichen, Tabs und Gerätenamen ansehen und bearbeiten, bis du sie sperrst. Deine Schlüssel bleiben in Xenon Sync."
+    "message": "Diese Seite kann dann deine synchronisierten Lesezeichen, Tabs und Gerätenamen ansehen und bearbeiten und deine Lesezeichen-Sicherungen ansehen, bis du sie sperrst. Deine Schlüssel bleiben in Xenon Sync."
   },
   "approve_unlock": {
     "message": "Entsperren"
@@ -727,6 +727,24 @@
   },
   "approve_delete": {
     "message": "Ordner löschen"
+  },
+  "approve_deleteItemsTitle": {
+    "message": "{items} Einträge löschen?"
+  },
+  "approve_deleteItemsBody": {
+    "message": "Sie werden hier und auf deinen verbundenen Geräten gelöscht, samt allem in den Ordnern."
+  },
+  "approve_deleteItems": {
+    "message": "Löschen"
+  },
+  "approve_linksTitle": {
+    "message": "Links prüfen?"
+  },
+  "approve_linksBody": {
+    "message": "Dieser Browser fragt jede Website, ob die Seite noch existiert (Lesezeichen: {items}). Die Websites sehen deine IP-Adresse, wie bei jedem Besuch. Xenon erfährt nichts. Dein Browser fragt eventuell nach Zugriff auf alle Websites: Er wird danach wieder zurückgegeben."
+  },
+  "approve_links": {
+    "message": "Links prüfen"
   },
   "hosted_title": {
     "message": "Xenon Account"

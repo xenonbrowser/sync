@@ -5,7 +5,7 @@
 
 export interface SyntheticVaultState {
   bookmarks: Array<{ id: string; title: string; url: string; parent: string | null; position: string }>;
-  folders: Array<{ id: string; title: string; parent: string | null; position: string }>;
+  folders: Array<{ id: string; title: string; parent: string | null; position: string; builtIn?: boolean }>;
   tabs: Array<{
     id: string;
     deviceId: string;
@@ -25,20 +25,29 @@ export interface SyntheticVaultState {
 export interface ReceiverOptions {
   /** Actions the client offers in its `ready` reply. */
   actions: string[];
-  /** How the client answers an `open` request. */
-  answer: "opened" | "declined";
+  /** How the client answers an `open` request; "none" for one that stopped. */
+  answer: "opened" | "declined" | "none";
   /** The hash of its secret, when the client needs a session of its own. */
   verifier?: string;
   /** Optional extension-backed Vault bridge simulation. */
   vault?: {
     unlock?: "approved" | "declined" | "unconfigured";
     capabilities?: string[];
+    /** How long the session lasts without anything the person does. */
+    idleMs?: number;
+    /** Of the sites that have one, by host. */
+    icons?: Record<string, string>;
     state?: SyntheticVaultState;
+    /** What a link check finds by address; any other one works. */
+    links?: Record<string, "gone" | "unreachable" | "skipped">;
+    /** Restore points, newest first, each with what changed after it. */
+    points?: Array<Record<string, unknown> & { id: string; changed?: Record<string, unknown> }>;
   };
 }
 
 /** Answers the portal's handoff and Vault bridge messages in this window.
- * Returns every message it received, for checking what the portal sent, and `stop`. */
+ * Returns every message it received, for checking what the portal sent, `change`
+ * to alter the Vault as another browser would, and `stop`. */
 export function installHandoffReceiver({ actions, answer, verifier, vault }: ReceiverOptions) {
   const received: Record<string, unknown>[] = [];
   let activeSessionId: string | null = null;
@@ -73,6 +82,10 @@ export function installHandoffReceiver({ actions, answer, verifier, vault }: Rec
       type !== "vault.unlock" &&
       type !== "vault.read" &&
       type !== "vault.mutate" &&
+      type !== "vault.check" &&
+      type !== "vault.icons" &&
+      type !== "vault.points" &&
+      type !== "vault.compare" &&
       type !== "vault.lock"
     )
       return;
@@ -88,6 +101,7 @@ export function installHandoffReceiver({ actions, answer, verifier, vault }: Rec
       return;
     }
     if (type === "open") {
+      if (answer === "none") return;
       reply({ type: answer, action: message.action, ...(answer === "opened" && verifier && { verifier }) });
       return;
     }
@@ -102,8 +116,9 @@ export function installHandoffReceiver({ actions, answer, verifier, vault }: Rec
       reply({
         type: "vault.unlocked",
         sessionId: activeSessionId,
-        capabilities: vault?.capabilities ?? ["bookmarks", "tabs", "devices", "edit"],
-        expiresAt: Date.now() + 15 * 60_000,
+        capabilities: vault?.capabilities ?? ["bookmarks", "tabs", "devices", "edit", "points", "icons"],
+        expiresAt: Date.now() + (vault?.idleMs ?? 15 * 60_000),
+        endsAt: Date.now() + 60 * 60_000,
       });
       return;
     }
@@ -118,6 +133,32 @@ export function installHandoffReceiver({ actions, answer, verifier, vault }: Rec
     }
     if (type === "vault.read") {
       reply({ type: "vault.snapshot", snapshot: snapshot() });
+      return;
+    }
+    if (type === "vault.check") {
+      const links = (message.ids as string[]).map((id) => {
+        const url = state.bookmarks.find((item) => item.id === id)?.url ?? "";
+        return { id, state: vault?.links?.[url] ?? "ok" };
+      });
+      reply({ type: "vault.checked", links });
+      return;
+    }
+    if (type === "vault.icons") {
+      const icons = (message.ids as string[]).map((id) => {
+        const url = state.bookmarks.find((item) => item.id === id)?.url;
+        return { id, icon: (url && vault?.icons?.[new URL(url).host]) || null };
+      });
+      reply({ type: "vault.iconSet", icons });
+      return;
+    }
+    if (type === "vault.points") {
+      const points = (vault?.points ?? []).map((point) => ({ ...point, changed: undefined }));
+      reply({ type: "vault.pointList", points });
+      return;
+    }
+    if (type === "vault.compare") {
+      const none = { counts: { added: 0, removed: 0, edited: 0, moved: 0 }, changes: [] };
+      reply({ type: "vault.compared", ...none, ...vault?.points?.find(({ id }) => id === message.point)?.changed });
       return;
     }
     if (type === "vault.mutate") {
@@ -136,8 +177,6 @@ export function installHandoffReceiver({ actions, answer, verifier, vault }: Rec
           bm.title = String(m.title ?? bm.title);
           bm.url = String(m.url ?? bm.url);
         }
-      } else if (m.op === "bookmark.delete") {
-        state.bookmarks = state.bookmarks.filter((item) => item.id !== m.id);
       } else if (m.op === "folder.create") {
         state.folders.push({
           id: `folder-${seq++}`,
@@ -148,20 +187,30 @@ export function installHandoffReceiver({ actions, answer, verifier, vault }: Rec
       } else if (m.op === "folder.rename") {
         const folder = state.folders.find((item) => item.id === m.id);
         if (folder) folder.title = String(m.title ?? folder.title);
-      } else if (m.op === "folder.delete") {
-        const removed = new Set<string>([String(m.id)]);
-        let grew = true;
-        while (grew) {
-          grew = false;
-          for (const f of state.folders) {
-            if (f.parent && removed.has(f.parent) && !removed.has(f.id)) {
-              removed.add(f.id);
-              grew = true;
-            }
-          }
+      } else if (m.op === "items.move") {
+        const ids = m.ids as string[];
+        const parent = String(m.parentId);
+        const items = [...state.folders, ...state.bookmarks];
+        const order = items
+          .filter((item) => item.parent === parent && !ids.includes(item.id))
+          .sort((x, y) => (x.position < y.position ? -1 : 1))
+          .map((item) => item.id);
+        order.splice(m.beforeId === null ? order.length : order.indexOf(String(m.beforeId)), 0, ...ids);
+        order.forEach((id, i) => {
+          const item = items.find((candidate) => candidate.id === id)!;
+          item.parent = parent;
+          item.position = String(i).padStart(6, "0");
+        });
+      } else if (m.op === "items.delete") {
+        const removed = new Set(m.ids as string[]);
+        for (let size = 0; size !== removed.size;) {
+          size = removed.size;
+          for (const f of state.folders) if (f.parent && removed.has(f.parent)) removed.add(f.id);
         }
-        state.folders = state.folders.filter((item) => !removed.has(item.id));
-        state.bookmarks = state.bookmarks.filter((item) => !item.parent || !removed.has(item.parent));
+        const kept = (item: { id: string; parent: string | null }) =>
+          !removed.has(item.id) && !(item.parent && removed.has(item.parent));
+        state.folders = state.folders.filter(kept);
+        state.bookmarks = state.bookmarks.filter(kept);
       } else if (m.op === "device.rename") {
         const existing = state.devices.find((d) => d.id === m.deviceId);
         if (existing) existing.name = String(m.name ?? existing.name);
@@ -171,5 +220,19 @@ export function installHandoffReceiver({ actions, answer, verifier, vault }: Rec
     }
   };
   window.addEventListener("message", listen);
-  return { received, stop: () => window.removeEventListener("message", listen) };
+  const change = (edit: (vault: SyntheticVaultState) => void) => {
+    edit(state);
+    window.postMessage(
+      {
+        channel: "xenon-account-handoff",
+        v: 1,
+        nonce: crypto.randomUUID(),
+        type: "vault.changed",
+        sessionId: activeSessionId,
+        snapshot: snapshot(),
+      },
+      window.location.origin,
+    );
+  };
+  return { received, change, stop: () => window.removeEventListener("message", listen) };
 }

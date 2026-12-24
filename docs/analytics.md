@@ -171,7 +171,7 @@ clear text. Object content, titles and URLs stay encrypted.
 | `requests.limited_minutes` | counter | minutes | Rate windows that filled. Requests refused in a full window are not counted individually. |
 | `service.heartbeat_minutes` | counter | minutes | Minutes in which the scheduled account sweep ran. |
 
-`<route>` is one of `begin`, `finish`, `inventory`, `logout`, `email_begin`,
+`<route>` is one of `begin`, `finish`, `inventory`, `logout`, `renew`, `email_begin`,
 `email_finish`, `email_remove`, `passkeys_begin`, `passkeys_remove`, `oauth_begin`,
 `oauth_finish`, `oauth_remove`, `handoff_begin`, `handoff_finish`, `vault_initialize`, `recovery_begin`,
 `recovery_finish`, `pairing_begin`, `devices_revoke`, `reset_begin`,
@@ -214,7 +214,7 @@ project has no people, sessions or event sequences to build them from.
   several accounts and passkeys.
 - **Anything inside the encryption.** Bookmark, tab, setting and ruleset
   content, which features a ruleset uses, restore point contents and
-  bookmark counts, account nicknames and device labels.
+  bookmark counts, account names and device labels.
 - **Send Tab.** [Encryption §10.4](encryption.md#hosted-account-implementation)
   rules out analytics for live Send Tab, so frames are not counted at all.
 - **Queries.** Convex queries cannot write, so reads are not counted: change

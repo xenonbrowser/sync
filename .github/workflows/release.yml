@@ -41,6 +41,7 @@ jobs:
             ci.yml: server / *
             ci.yml: extension / *
             ci.yml: web / *
+            ci.yml: e2e / *
             ci.yml: js / *
             ci.yml: conformance / *
 

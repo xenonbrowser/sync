@@ -275,7 +275,7 @@ test("a passkey session older than five minutes cannot change the address", asyn
   const box = mailbox();
   const owner = await signup(t);
   const { challenge } = await ok(begin(t, alice, owner));
-  vi.setSystemTime(owner.expiresAt - 900_000 + 300_000);
+  vi.setSystemTime(Date.now() + 300_000);
   expect((await finish(t, challenge, last(box), owner)).status).toBe(401);
   expect((await begin(t, alice, owner)).status).toBe(401);
   expect(await ok(attach(t, box, await passkeyLogin(t, owner)))).toEqual({});

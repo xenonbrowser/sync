@@ -1405,7 +1405,7 @@ never blocks sync or capture; an upload the server refuses for good
 The extension plans a restore as the difference between the point and the
 browser's bookmarks now, in `merge` mode (re-add and revert, never delete) or
 `exact` mode (also remove bookmarks that are not in the point), for the whole
-tree or one folder's subtree. Per node of the point:
+tree or one folder's subtree, a built-in folder's included. Per node of the point:
 
 | State | Operation |
 |-------|-----------|
@@ -1698,18 +1698,19 @@ Every path takes `POST` except `methods`, a `GET` with no session.
 
 | Path | Request | Success (200) |
 | --- | --- | --- |
-| `methods` | None | `email` (whether email codes work) and `providers` (the configured social providers). It reads the deployment's configuration only, stores and counts nothing, and passkeys are always available. The portal offers only these methods, or every method when this request fails. |
+| `methods` | None | `email` (whether email codes work) and `providers` (the configured social providers). It reads the deployment's configuration only, stores and counts nothing, and passkeys are always available. The portal offers only these methods, or every method until this request answers and when it fails. |
 | `begin` | Only `purpose`, either `register` or `login` | WebAuthn creation or request options via `@convex-dev/auth`'s passkey component. Registration uses a random 64-byte user handle. Login has no account hint. |
 | `passkeys/begin` | Only `accountId`, with a fresh strong session (passkey or social login from the last five minutes; a social login proves a new round trip with the linked provider, not that a credential was entered again, see [encryption §10.1](encryption.md#hosted-account-implementation)) | WebAuthn creation options for another passkey on this account. 409 `passkey_limit` at 10 passkeys. |
 | `passkeys/remove` | `accountId` and `passkeyId`, with a fresh strong session | Empty object. Ends every other session of the account and keeps the caller's. 409 `last` if removing it would leave zero strong sign-in methods (passkeys + social providers), and no session ends. Another account's passkey is refused with 401. |
-| `finish` | The WebAuthn public-key credential JSON, including client data | `accountId`, ES256 JWT `token`, `expiresAt`, `method`, `scope: "manage"`. No refresh token: a session ends at `expiresAt` and the client signs in again. Store the token in memory only. Finishing a `passkeys/begin` ceremony opens no session and returns an empty object. |
+| `finish` | The WebAuthn public-key credential JSON, including client data | `accountId`, ES256 JWT `token`, `expiresAt`, `method`, `scope: "manage"`, and `renewAt` for a passkey or social sign-in. No refresh token: a session ends at `expiresAt` unless `renew` replaced it, and the client signs in again. A web client keeps the token in memory and may keep it in the tab's `sessionStorage` so a refresh stays signed in; never in `localStorage`, a cookie or a URL. Finishing a `passkeys/begin` ceremony opens no session and returns an empty object. |
 | `oauth/begin` | `provider` (`apple`, `google`, or `github`), `redirectTo` (must match the configured RP origin), and optional `reauth` | `redirect` URL and ephemeral `state` for PKCE authorization against `/oauth/<provider>/callback`. With `reauth`, Google's URL carries `prompt=login`, a request the provider may ignore: the provider can answer from its existing browser session, so a social re-authentication does not prove a credential was entered again. 503 `unavailable` when that provider is not configured. |
 | `oauth/finish` | `provider`, one-time `code` (returned as `convexAuthCode` on `redirectTo`; errors arrive as `convexAuthError`), `state`, optional `mode` (`signIn`, `link`, or `reauth`), and `accountId` with a live session for `link` (fresh) or `reauth` | Sign-in or re-auth returns the `finish` session fields (`method` set to the provider). Linking returns an empty object. 403 `closed` on new signup when registration is off; 409 `conflict` if already linked to another account. |
 | `oauth/remove` | `accountId` and `provider`, with a fresh strong session | Empty object. Ends every other session of the account and keeps the caller's. 409 `last` if removing it would leave zero strong sign-in methods, and no session ends. |
 | `handoff/begin` | `accountId` and `verifier`, the lowercase hex SHA-256 of an installed client's secret, with any live session except one opened by a handoff | Empty object. The holder of that secret can open one session within two minutes, while this session is live. A `verifier` already waiting is refused with 401. |
 | `handoff/finish` | Only `secret`, 32 random bytes in unpadded base64url. No session | The `finish` session fields (`method: "handoff"`). Works once. 409 `capacity` at the session limit spends the secret too. |
-| `inventory` | Only `accountId` and an HTTP `Authorization: Bearer <token>` header | `accountId`, enrolled `devices` count, `enrolled` device IDs in enrollment order, `vault` (`empty`, `ready`, `rotate` after a removal or `erasing` after a reset), `kit` (`none`, `unconfirmed` or `confirmed`), `deviceLimit`, `remainingBytes` under the account limit, `restorePoints` (how many are stored), `remainingPointBytes` under the restore point budget, `email` (whether a verified address is attached), `passkeys` (`id` and `createdAt` in creation order), and `providers` (linked social provider names). No grant, key, label, OAuth profile or credential data. Show each device under a generic alias. This is the web half of a user export. |
-| `logout` | Same as inventory | Empty object. This session is invalid immediately. |
+| `inventory` | Only `accountId` and an HTTP `Authorization: Bearer <token>` header | `accountId`, enrolled `devices` count, `enrolled` device IDs in enrollment order, `activity` for each of them in the same order (`online`: connected now; `sync`: `off` without a chosen collection, else `behind` or `current` by its acknowledged cursor; `sentAt`: its last accepted change; `seenAt`: the end of its last connection; both null when unknown), `vault` (`empty`, `ready`, `rotate` after a removal or `erasing` after a reset), `kit` (`none`, `unconfirmed` or `confirmed`), `deviceLimit`, `remainingBytes` under the account limit, `restorePoints` (how many are stored), `lastPoint` (`createdAt` and `bookmarkCount` of the newest, or null), `remainingPointBytes` under the restore point budget, `email` (whether a verified address is attached), `passkeys` (`id` and `createdAt` in creation order), and `providers` (linked social provider names). No grant, key, label, OAuth profile or credential data. Show each device under a generic alias. This is the web half of a user export. |
+| `renew` | Same as inventory, with a strong session | The `finish` session fields for a session that replaces this one, for another hour and at most 12 hours after the sign-in. `renewAt` says from when to ask again and is absent once renewing gains nothing. It proves nothing new: the five-minute freshness still counts from the sign-in. The old session ends within two minutes, so a lost reply can be asked for again. An `email` or `handoff` session is refused with 401. 409 `capacity` while more than eight sessions are live, or three from the same sign-in. The portal renews only while its page is visible. |
+| `logout` | Same as inventory | Empty object. This session and every one renewed from the same sign-in are invalid immediately. |
 | `email/begin` | `email` alone to sign in, or `accountId` and `email` with a fresh strong session to attach or change the address | `challenge` and `expiresAt`. The same reply for known and unknown addresses. Only a known address, or the one being attached, receives a six-digit code. |
 | `email/finish` | `challenge` and `code`, plus `accountId` with the same session when attaching | Sign-in returns the `finish` session fields (`method: "email"`). Attaching returns an empty object and replaces any previous address. |
 | `email/remove` | Only `accountId` with a fresh strong session | Empty object. Other sign-in methods are unaffected. |
@@ -1741,6 +1742,32 @@ challenge or a rejected proof, restart the ceremony. If a registration
 response was lost, try discoverable sign-in first. Never replay an
 enrollment with an unknown outcome or assume it created a vault.
 
+#### Live account state, name and picture
+
+A signed-in portal keeps one connection to the Convex deployment, with its
+session token as the identity. It subscribes to `accounts:inventory` and
+`profile:mine`, so a change made anywhere shows at once and nothing polls or
+needs a refresh. Both take only `accountId`, recheck the live session on every
+run and never answer for another account. An installed client keeps using the
+`inventory` path.
+
+| Function | Kind | Arguments | Result |
+| --- | --- | --- | --- |
+| `accounts:inventory` | Query | `accountId` | The `inventory` reply, or null once the session has ended. The portal then signs out. |
+| `profile:mine` | Query | `accountId` | `name` and `image` (bytes), each null when not set, or null once the session has ended |
+| `profile:set` | Mutation | `accountId` and `name`, `image` or both, with any live session. Null removes one, and one left out stays. | `saved`, `denied`, `invalid`, or the rate limit reply of the vault API |
+| `profile:forDevice` | Query | A device's proof | The same as `profile:mine`, or null for a refused grant |
+
+A name has 1 to 40 characters, no space at either end, and no control or
+text-direction characters. A picture is a JPEG of at most 64 KiB. The service
+checks its size and signature and stores it as it came. Both are readable by the
+service
+([encryption §10.2](encryption.md#102-changes-of-trust)). The portal accepts an
+image file of at most 1 MB or one of its icons, crops it to a square and
+encodes it as 256 × 256. A picture made of an icon carries that icon and the
+name of its color in a comment of the JPEG, so that it can be painted anew.
+Clients show it only as a `data:` image.
+
 #### Operator recovery transport
 
 Only the separate [deletion ledger](deployment.md#independent-deletion-ledger)
@@ -1771,26 +1798,38 @@ repeats the request's `nonce`.
 | ---------------- | ------ | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | `hello`          | Portal | None                                                                               | Is a client listening?                                                              |
 | `ready`          | Client | `actions`, the subset of `setup`, `pair`, `recover`, `restore`, and `vault`        | A client listens and advertises supported actions.                                  |
-| `open`           | Portal | `action`                                                                           | Open the client's screen for `action`.                                              |
+| `open`           | Portal | `action`; for `restore` also an optional `point` and `folder`                      | Open the client's screen for `action`.                                              |
 | `opened`         | Client | `action`, optional `verifier`                                                      | The client shows that screen. `verifier` asks for a session of its own.             |
 | `authorized`     | Portal | `action`, with the `nonce` of `open`                                               | The service accepted `verifier`. The client can redeem its secret now.              |
 | `declined`       | Client | `action`                                                                           | The client will not open it.                                                        |
 | `vault.unlock`   | Portal | None                                                                               | Request an explicit extension-approved Vault bridge session for this tab.           |
-| `vault.unlocked` | Client | `sessionId`, `capabilities` (`bookmarks`, `tabs`, `devices`, `edit`), `expiresAt`  | User approved in the client's own UI; ephemeral session opened in client memory.    |
+| `vault.unlocked` | Client | `sessionId`, `capabilities` (`bookmarks`, `tabs`, `devices`, `edit`, `points`, `icons`), `expiresAt`, `endsAt` | User approved in the client's own UI; ephemeral session opened in client memory.    |
 | `vault.denied`   | Client | `reason` (`declined`, `unconfigured`, or `timeout`)                                | Unlock was declined, timed out, or the client has no connected Vault.               |
 | `vault.read`     | Portal | `sessionId`                                                                        | Read current decrypted bookmarks, folders, tabs, windows, groups, and device names. |
 | `vault.snapshot` | Client | `snapshot` (`bookmarks`, `folders`, `tabs`, `windows`, `tabGroups`, `devices`, `loadedAt`) | Decrypted view assembled inside the client (no keys, tokens, history, or incognito).|
-| `vault.mutate`   | Portal | `sessionId`, `mutation`                                                            | Apply one validated edit (`bookmark.*`, `folder.*`, or `device.rename`) in client.  |
+| `vault.mutate`   | Portal | `sessionId`, `mutation`                                                            | Apply one validated edit in the client: see below.                                  |
 | `vault.mutated`  | Client | `snapshot`                                                                         | Mutation applied and queued for encrypted sync; returns the updated snapshot.       |
+| `vault.changed`  | Client | `sessionId`, `snapshot`                                                            | Sent without a request: what an unlocked page shows has changed.                    |
+| `vault.check`    | Portal | `sessionId`, `ids` of at most 25 bookmarks                                         | Ask each site whether the page still exists. No `ids` ends the check.               |
+| `vault.checked`  | Client | `links`, each an `id` and a `state` (`ok`, `gone`, `unreachable`, or `skipped`)    | What the sites answered.                                                            |
+| `vault.icons`    | Portal | `sessionId`, `ids` of at most 100 bookmarks                                        | Get the icons of the bookmarks' sites.                                              |
+| `vault.iconSet`  | Client | `icons`, each an `id` and an `icon` (a PNG `data:` URL, or null)                   | The icons this browser has.                                                         |
+| `vault.points`   | Portal | `sessionId`                                                                        | List the account's restore points.                                                  |
+| `vault.pointList` | Client | `points`, each with `id`, `kind`, `createdAt`, `deviceId`, `bookmarkCount`, `pinned` | The restore points, newest first.                                                  |
+| `vault.compare`  | Portal | `sessionId`, `point`, optional `until`                                             | What changed after `point`, up to the point `until` or up to now.                   |
+| `vault.compared` | Client | `counts` and `changes`                                                             | The number of items `added`, `removed`, `edited` and `moved`, and at most 500 of them. |
 | `vault.lock`     | Portal | `sessionId`                                                                        | Close the ephemeral bridge session immediately.                                     |
 | `vault.locked`   | Client | None                                                                               | Bridge session closed.                                                              |
 | `vault.error`    | Client | `code` (`locked`, `invalid`, `unsupported`, `declined`, or `failed`)               | Session expired/locked, invalid URL/input, unsupported op, declined, or failed.     |
 
 No message carries an account ID, auth token, account key, wrap, or recovery
-kit. A client performs all encryption and decryption inside its own process. For `open`, the portal waits 800 ms for
-`ready` and five seconds for `opened` or `declined`; without a reply, or
-without the action in `ready`, it tells the user that no compatible app
-answered. `opened` means only that the client's screen is showing: the portal
+kit. A client performs all encryption and decryption inside its own process. For `open`, the portal waits three seconds for
+`ready`. Without it, the portal tells the user that no app answered and how to
+install one; without the action in it, that the app in this browser can't do
+this now. A client that sent `ready` answers `open` with
+`opened` or `declined` once its window exists, however long the browser takes to
+create it. It declines when the screen then doesn't show itself within ten
+seconds. The portal treats 30 seconds without an answer as `declined`. `opened` means only that the client's screen is showing: the portal
 shows a result only once `inventory` reports it.
 
 An extension cannot run the portal's passkey or social sign-in, because both
@@ -1814,7 +1853,9 @@ authorize another client.
 
 A client answers `hello` only once the user chose a Xenon Account in the
 client itself. Until it is enrolled it offers `setup`, `pair` and `recover`,
-and forgets the choice on cancelling or when the browser closes. An enrolled
+and forgets the choice on cancelling or when the browser closes. A client that
+was removed from the account offers the same three. For it they open its
+settings, where it leaves the account before it can join again. An enrolled
 client offers `setup` (its settings, to confirm the kit or rotate), `pair`
 (requests waiting for approval), `restore` (its restore points) and `vault`.
 Self-hosted and unconfigured clients stay silent on every message, including
@@ -1833,18 +1874,77 @@ while cancelling works immediately. Approved sessions live only in
 client memory, are bound to the requesting tab and exact portal origin, expire
 after 15 minutes of inactivity or 60 minutes total, and are revoked immediately
 on `vault.lock`, tab close, off-origin navigation, or portal sign-out.
-`vault.read` and `vault.mutate` enforce the device's sync switches
+Only a request sent while the page has transient user activation counts as
+activity: what the page asks by itself keeps no session open. `expiresAt` is
+when the session ends without activity and `endsAt` when it ends in any case.
+The client announces neither, so the portal keeps the same two times and then
+locks itself and drops everything decrypted. A person who only reads or searches
+asks the client for nothing, so the portal sends a `vault.read` for a click or
+key at most once per tenth of the inactivity limit. A reply that arrives after
+the portal locked is dropped.
+After the first `vault.read` a client sends `vault.changed` when a sync or a
+local edit changes the data, at most four times a second. It answers no
+request, so the portal accepts it only for the session it has open and keeps the
+snapshot with the newest `loadedAt`. It never extends the inactivity limit.
+`vault.read`, `vault.changed` and `vault.mutate` enforce the device's sync switches
 (`syncBookmarks`, `syncTabs`, `syncTabGroups`) and effective rulesets
 (`excludeFolder`, `includeFolder`, `blockDomain`, `blockPattern`, `blockLocal`):
 disabled collections and excluded or blocked items are omitted and rejected.
-`vault.mutate` accepts only `http:` and `https:` URLs for bookmarks, accepts
-only IDs and parents present in the session's last returned snapshot, and opens
-a dedicated confirmation prompt in the client's own UI before deleting any
-folder that has children. That prompt names the folder by the title it had
-before the session first renamed it, so it never shows a name the page chose.
+
+A `mutation` has an `op` and that operation's fields:
+
+| `op` | Fields | Meaning |
+| --- | --- | --- |
+| `bookmark.create` | `title`, `url`, `parentId` or null | Add a bookmark. |
+| `bookmark.update` | `id`, `title`, `url` | Change one. |
+| `folder.create` | `title`, `parentId` or null | Add a folder. |
+| `folder.rename` | `id`, `title` | Rename one. |
+| `items.move` | `ids`, `parentId`, `beforeId` or null | Move bookmarks and folders, in the order of `ids`, before the sibling `beforeId` or to the end of `parentId`. |
+| `items.delete` | `ids` | Delete bookmarks and folders with everything inside them. |
+| `device.rename` | `deviceId`, `name` | Rename a device. |
+
+`vault.mutate` accepts only `http:` and `https:` URLs for bookmarks and only IDs
+and parents present in the session's last returned snapshot. A folder in that
+snapshot with `builtIn` set, such as the bookmarks bar, belongs to the browser:
+it can be moved into but not renamed, moved or deleted. A folder never moves
+into itself. The client opens a confirmation prompt in its own UI before
+deleting more than 10 items or any folder that has children. A prompt for one
+folder names it by the title it had before the session first renamed it, so it
+never shows a name the page chose; one for several says how many.
+
+`vault.check` never tells Xenon an address: the client asks each site directly,
+without cookies or a referrer. The first one of a session opens a prompt in the
+client's own UI, only right after a click on the page, and that prompt asks the
+browser for access to all sites. The client gives the access back once the
+portal sends no `ids`, the session ends, or its worker starts again, so the next
+check asks again. No `ids` also closes a prompt that is still open, and access
+granted after that is given back at once. An ID that is no longer in the
+session's last snapshot is `skipped`. A link is `gone` only for a 404 or 410 answer to a `GET` and
+`unreachable` when no answer comes. Addresses that are not on the public web
+(private and local hosts, IPv6 literals, and any with a username or password)
+are `skipped` without a request. This looks at the bookmarked address only: the
+browser follows a site's redirects, wherever they lead, as it would for a click
+on the link, because many sites answer the old address with one.
+
+`vault.icons` needs the capability `icons`, which clients in Firefox lack. The
+client takes the icons out of the browser's own store and asks no site and no
+service for them. The browser has icons only of pages it was on, so an address
+the portal itself put into a bookmark gets null until the client's worker starts
+again; otherwise the page could find out which sites are in the history. An ID
+that is not in the session's last snapshot gets null too.
+
+`vault.points` and `vault.compare` need the capability `points`. The client
+downloads and opens the points itself and leaves out what the device's rulesets
+exclude. A change carries `id`, `change`, `kind`, `title`, `url`, `inside` (how
+many more items went with a folder), `folder` (its `id`, `path` and whether it is
+`restorable`), `movedTo` and `was`. The bridge cannot restore: the portal sends
+`open` with `restore` and the `point` and `folder` to start from, and the client
+shows its own preview and confirmation. `folder` may be a built-in one.
+
 Hosted clients never expose browsing history or incognito tabs over the bridge.
 A device whose label the client cannot open comes with an empty `name`; the
-portal then keeps its generic alias.
+portal then keeps its generic alias. While the service is out of reach, the
+client sends the names it read last.
 
 #### Hosted vault API
 
@@ -1882,13 +1982,13 @@ false or `denied`.
 | `vault:approve` | Proof, `requestId`, the compared requester `publicKey`, `approverKey` and sealed `grant` | `approved`. `expired` for a decided, expired or voided request. `denied` for a different key. |
 | `vault:deny` | Proof and `requestId` | True if the request was undecided. |
 | `vault:collect` | `accountId`, `requestId`, `generation` and the requester's device `token`, no proof | `pending`, `denied`, `expired`, `quota`, or once `{deviceId, approverKey, grant, keyring?}`. A stale generation returns `denied`. Another account or a wrong token returns `expired`, the same as an unknown `requestId`. Only the requester sees `denied` for a denied request. |
-| `vault:state` (query) | Proof | `kit` (`kitId`, `confirmed`) or null, `rotate`, sealed `profile`, and each device's `deviceId`, `active`, `publicKey` and sealed `label`. |
+| `vault:state` (query) | Proof | `kit` (`kitId`, `confirmed`) or null, `rotate`, and each device's `deviceId`, `active`, `publicKey` and sealed `label`. |
 | `vault:confirmKit` | Proof, `kitId` and `proof` | True when the proof matches the current kit. |
 | `vault:replaceKit` | Proof and a `kit` with a new `kitId` | True. The new kit starts unconfirmed. |
 | `vault:revoke` | Proof and `target` device ID | True if it existed. Requires rotation before new writes. |
 | `vault:rotate` | Proof, `wraps` (`deviceId`, `wrap`) for exactly the active devices, a new `kit` and optional `keyring` | The new generation, or null if the set, kit or generation is wrong. |
 | `vault:rekey` (query) | `accountId`, `deviceId` and `token`, no generation | `generation`, this device's `wrap` and any `keyring`, after a rotation. |
-| `vault:describe` | Proof, optional `target` device, `sealed` and `revision` | `accepted`, `conflict` unless `revision` is exactly one more, `rotation_required`, or `denied`. Without `target`, sets the account profile. |
+| `vault:describe` | Proof, `target` device, `sealed` and `revision` | `accepted`, `conflict` unless `revision` is exactly one more, `rotation_required`, or `denied`. Sets the label of `target`. |
 
 A client that asks to join shows the approval phrase and a QR code of
 `xenon-pair:1:<requestId>:<deviceId>:<publicKey>`, the three values as
@@ -2171,8 +2271,8 @@ hour later, retried until gone. Unpinned points older than the retention
 period are removed, never an account's newest. Deleting or revoking a device
 keeps its points. Reset and deletion remove them.
 
-A user export is the `inventory` reply for a web session. An installed
-client adds `vault:state`, `points:list`, every chunk through `points:read`
+A user export is the `inventory` reply and the account's name and picture for a
+web session. An installed client adds `vault:state`, `points:list`, every chunk through `points:read`
 and every page of `archive:read`, and decrypts locally. An export holds no
 verifier, wrap or grant.
 

@@ -53,7 +53,8 @@ describe("materializeTab via restoreTab (EXT-02)", () => {
     getFieldStateMock.mockResolvedValueOnce({ value: { url: "https://xenonsync.test", pinned: false } });
     lookupChromiumLocalIdMock.mockResolvedValueOnce("43");
     chromeTabsUpdateMock.mockRejectedValueOnce(new Error("No tab with id: 43."));
-    chromeTabsGetMock.mockRejectedValueOnce(new Error("No tab with id: 43."));
+    const gone = new Error("No tab with id: 43.");
+    chromeTabsGetMock.mockRejectedValueOnce(gone).mockRejectedValueOnce(gone);
 
     await expect(restoreTab("remote-tab-43")).resolves.toBeUndefined();
 
@@ -85,6 +86,20 @@ describe("materializeTab via restoreTab (EXT-02)", () => {
     expect(typeof tabIdArg).toBe("number");
     expect(tabIdArg).toBe(42);
     expect(updateProps).toEqual({ url: "https://xenonsync.test", pinned: true });
+  });
+
+  it("leaves the page of a tab alone that is at the address already", async () => {
+    const at = { url: "https://xenonsync.test/form", pinned: false };
+    getFieldStateMock.mockResolvedValue({ value: { ...at, title: "A new title" } });
+    lookupChromiumLocalIdMock.mockResolvedValue("45");
+
+    chromeTabsGetMock.mockResolvedValueOnce({ id: 45, ...at } as chrome.tabs.Tab);
+    await restoreTab("remote-tab-45");
+    expect(chromeTabsUpdateMock).not.toHaveBeenCalled();
+
+    chromeTabsGetMock.mockResolvedValueOnce({ id: 45, ...at, pinned: true } as chrome.tabs.Tab);
+    await restoreTab("remote-tab-45");
+    expect(chromeTabsUpdateMock).toHaveBeenCalledExactlyOnceWith(45, { pinned: false });
   });
 
   it("throws an error if existingChromiumId cannot be parsed to a safe integer", async () => {

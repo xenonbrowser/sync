@@ -18,10 +18,11 @@ export interface LiveChannel {
   close(): void;
 }
 
-export interface LiveHandlers {
+interface LiveHandlers {
   /** The service accepted this device; pull what was missed. */
   connected(): void;
-  changesAvailable(): void;
+  /** Without `head` just after connecting, when what was held back goes out too. */
+  changesAvailable(head?: number): void;
   pairingRequestsChanged(): void;
   tabSent(frame: TabSendFrame): void;
   /** Called once, for any end but `close()`. */
@@ -102,7 +103,7 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
           state = WebSocket.OPEN;
           on.connected();
         }
-        if (hint.head !== head) on.changesAvailable();
+        if (hint.head !== head) on.changesAvailable(head === undefined ? undefined : hint.head);
         head = hint.head;
         if (hint.tab && hint.tab !== sentTab) void take();
         sentTab = hint.tab;

@@ -711,7 +711,7 @@
     "message": "Déverrouiller le coffre pour cet onglet ?"
   },
   "approve_unlockBody": {
-    "message": "Cette page pourra consulter et modifier vos favoris, onglets et noms d’appareils synchronisés jusqu’à ce que vous la verrouilliez. Vos clés restent dans Xenon Sync."
+    "message": "Cette page pourra consulter et modifier vos favoris, onglets et noms d’appareils synchronisés, et consulter vos sauvegardes de favoris, jusqu’à ce que vous la verrouilliez. Vos clés restent dans Xenon Sync."
   },
   "approve_unlock": {
     "message": "Déverrouiller"
@@ -727,6 +727,24 @@
   },
   "approve_delete": {
     "message": "Supprimer le dossier"
+  },
+  "approve_deleteItemsTitle": {
+    "message": "Supprimer {items} éléments ?"
+  },
+  "approve_deleteItemsBody": {
+    "message": "Ils seront supprimés ici et sur vos appareils connectés, avec tout le contenu des dossiers."
+  },
+  "approve_deleteItems": {
+    "message": "Supprimer"
+  },
+  "approve_linksTitle": {
+    "message": "Vérifier vos liens ?"
+  },
+  "approve_linksBody": {
+    "message": "Ce navigateur demande à chaque site si la page existe encore (favoris : {items}). Les sites voient votre adresse IP, comme à chaque visite. Xenon n’apprend rien. Votre navigateur peut demander l’accès à tous les sites : il est rendu ensuite."
+  },
+  "approve_links": {
+    "message": "Vérifier les liens"
   },
   "hosted_title": {
     "message": "Xenon Account"

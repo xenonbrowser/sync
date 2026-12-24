@@ -102,6 +102,11 @@ const hostedReplies = {
   "vault:describe": "accepted",
   "vault:pending": [],
   "vault:collect": "pending",
+  "profile:forDevice": {
+    name: "Weekend projects",
+    image:
+      "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDACgcHiMeGSgjISMtKygwPGRBPDc3PHtYXUlkkYCZlo+AjIqgtObDoKrarYqMyP/L2u71////m8H////6/+b9//j/2wBDASstLTw1PHZBQXb4pYyl+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj4+Pj/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAL/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQT/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCQFpf/2Q==",
+  },
 };
 
 /** The same browser with bookmarks and tabs turned on. */
@@ -192,6 +197,7 @@ const replies = {
     ok: true,
     bookmarkCount: 1428,
     folders: [
+      { id: "1", title: "Bookmarks bar", parent: "" },
       { id: "folder-1", title: "Reading", parent: "1" },
       { id: "folder-2", title: "Articles saved for a long train journey", parent: "folder-1" },
       { id: "folder-3", title: "Recipes", parent: "1" },
@@ -368,10 +374,16 @@ export const PAGES = {
         await page.locator("#open-restore-points").click();
         await page.locator(".restore-points button").first().click();
         await page.locator("input[name=scope]").last().check();
-        await page.locator(".folder [aria-expanded]").click();
-        await page.locator(".folder .name").nth(1).click();
+        await page.locator(".folder [aria-expanded]").nth(1).click();
+        await page.locator(".folder .name").nth(2).click();
         await page.locator("[data-xn-button=secondary]").click();
       },
+    },
+    {
+      name: "restore-folder",
+      path: `${handoff("restore")}&point=point-1&folder=folder-3`,
+      device,
+      ready: ".status-message strong",
     },
     { name: "account-wait", session: { hostedOptIn: true }, ready: "#open-portal" },
     { name: "account-setup", path: handoff("setup"), ready: "#join-form" },
@@ -533,6 +545,18 @@ export const PAGES = {
     {
       name: "vault-delete",
       path: `portal-approve.html?req=1&kind=folder.delete&items=214&folder=${encodeURIComponent("Articles saved for a long train journey through the mountains")}`,
+      ready: "#approve:enabled",
+      size: { width: 420, height: 252 },
+    },
+    {
+      name: "vault-delete-items",
+      path: "portal-approve.html?req=1&kind=items.delete&items=214",
+      ready: "#approve:enabled",
+      size: { width: 420, height: 252 },
+    },
+    {
+      name: "vault-check-links",
+      path: "portal-approve.html?req=1&kind=links.check&items=1428",
       ready: "#approve:enabled",
       size: { width: 420, height: 252 },
     },
