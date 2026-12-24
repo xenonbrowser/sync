@@ -1,9 +1,9 @@
 name: Promote Production
 run-name: Promote Production ${{ inputs.sha }}
 
-# "Hosted staging and production deployments" in RELEASES.md of MaudeCode/.github: a commit staging already runs goes to
-# the managed service's production environment, only when someone dispatches it. Pipeline reads the file
-# name, the run title and the `sha` input. docs/deployment.md, "Automated deployments", covers the setup.
+# "Deployed by Vercel" in RELEASES.md of MaudeCode/.github: Vercel rebuilds a commit staging already runs for the
+# managed service's production environment, only when someone dispatches it. Pipeline reads the file name, the run title
+# and the `sha` input. docs/deployment.md, "Automated deployments", covers the setup.
 on:
   workflow_dispatch:
     inputs:
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: read # to look up the staging deployment
+      actions: read # to look up CI and the staging deployment
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,7 +32,7 @@ jobs:
           SHA: ${{ inputs.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/check-deploy-commit.sh --staged
+        run: .github/scripts/check-deploy-commit.sh --promote
 
   deploy:
     name: Promote Production
@@ -44,20 +44,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-      - run: pnpm install --frozen-lockfile
+      - run: npm install --global vercel@69.8.0
       - env:
-          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-          CONVEX_LEDGER_DEPLOY_KEY: ${{ secrets.CONVEX_LEDGER_DEPLOY_KEY }}
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ACCOUNT_BYPASS_SECRET: ${{ secrets.VERCEL_ACCOUNT_BYPASS_SECRET }}
+          SHA: ${{ inputs.sha }}
+          SITE_URL: ${{ vars.SITE_URL }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
-          VERCEL_ACCOUNT_PROJECT_ID: ${{ vars.VERCEL_ACCOUNT_PROJECT_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: .github/scripts/promote-vercel.sh
+      - env:
           CONVEX_CLOUD_URL: ${{ vars.CONVEX_CLOUD_URL }}
-          ACCOUNT_PORTAL_URL: ${{ vars.ACCOUNT_PORTAL_URL }}
-        run: .github/scripts/deploy-hosted.sh
+          SITE_URL: ${{ vars.SITE_URL }}
+          VERCEL_ACCOUNT_BYPASS_SECRET: ${{ secrets.VERCEL_ACCOUNT_BYPASS_SECRET }}
+        run: .github/scripts/smoke-hosted.sh

@@ -35,7 +35,8 @@
         ".github/workflows/deploy-staging.yml",
         ".github/workflows/promote-production.yml",
         ".github/scripts/check-deploy-commit.sh",
-        ".github/scripts/deploy-hosted.sh"
+        ".github/scripts/promote-vercel.sh",
+        ".github/scripts/smoke-hosted.sh"
       ],
       "suites": ["server", "hosted", "conformance"]
     },
@@ -86,6 +87,10 @@
     { "paths": [".oxlintrc.json", ".oxfmtrc.json"], "suites": ["js"] },
     { "paths": ["extension/**", "extension/**/.*"], "suites": ["extension", "js"] },
     { "paths": ["web/scripts/build-design-static.mjs"], "suites": ["extension", "web", "js"] },
+    {
+      "paths": ["web/vercel.json", "web/scripts/deploy-vercel.sh"],
+      "suites": ["server", "hosted", "web", "conformance", "js"]
+    },
     { "paths": ["web/**", "web/**/.*"], "suites": ["web", "js"] },
     { "paths": ["standalone/*.mjs"], "suites": ["js"] }
   ]

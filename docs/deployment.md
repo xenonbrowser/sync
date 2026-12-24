@@ -210,25 +210,51 @@ deletion. It never creates, holds or asks for a key or a recovery kit; it
 hands that work to an installed client
 ([protocol §18.2](protocol.md#hosted-portal-handoff)). Its Vault page shows
 the synced data and that browser's own bookmarks and tabs, which the client
-sends only after the user approves there. Update the account service before
-the portal: a portal newer than its service offers every sign-in method,
-configured or not. Serve it from Vercel
-at `https://account.xenonbrowser.com`:
+sends only after the user approves there.
 
-1. Create a Vercel project for the repository with `web` as its root
-   directory. [`web/vercel.json`](../web/vercel.json) sets the install and
-   build commands (`pnpm run build:hosted`), the app route fallback, the
-   security headers and the caching: no caching for pages, a year for
-   fingerprinted `/assets/`.
-2. Set `VITE_XENON_ACCOUNTS_URL` to the Convex deployment's HTTP actions
-   origin, for example `https://<deployment>.convex.site`, with no path. The
-   build fails without a valid HTTPS origin and pins it in the page's
-   `connect-src` policy, which narrows the header's `https:`.
-3. Set the deployment's `XENON_RP_ID` to the portal's host. A preview
-   deployment builds against its own isolated Convex deployment and relying
-   party, as above.
-4. Leave Vercel Web Analytics, Speed Insights and toolbar injection off.
+One Vercel project, connected to this repository, serves the portal at
+`https://account.xenonbrowser.com` and its staging copy at
+`https://account-staging.xenonbrowser.com`. Its build also deploys the
+environment's Convex backend. [`web/vercel.json`](../web/vercel.json) sets the
+install and build commands, the app route fallback, the security headers, the
+caching (none for pages, a year for fingerprinted `/assets/`) and that Git
+deploys only `main`.
+
+The build runs [`deploy-vercel.sh`](../web/scripts/deploy-vercel.sh), which
+stops at the first failure:
+
+1. Type-check `hosted/`, and `hosted/ledger/` if its key is set.
+2. Build the portal (`pnpm run build:hosted`), without any deploy key.
+3. Deploy the [deletion ledger](#independent-deletion-ledger) if its key is set.
+4. Deploy the account service.
+
+Vercel publishes the portal once the build has succeeded, so the service is
+never older than its portal, and a portal that does not build changes nothing.
+
+To set up the project, finish these settings before you connect the repository:
+
+1. Set the root directory to `web`, include source files outside it, and turn
+   off the skipping of unaffected projects. A change in `hosted/` alone is
+   outside the portal's dependencies and would otherwise deploy nothing.
+2. Create a custom environment named `staging` whose branch tracking follows
+   `main`, and give it the staging domain.
+3. Set the production branch to a name nobody pushes to. While it is `main`,
+   every merge deploys to production.
+4. Set these variables separately for `staging` and Production:
+
+   | Name | Value |
+   | --- | --- |
+   | `CONVEX_DEPLOY_KEY` | Deploy key of the environment's account deployment. |
+   | `CONVEX_LEDGER_DEPLOY_KEY` | Optional. Deployment-scoped key of its [deletion ledger](#independent-deletion-ledger). Unset skips the ledger. A project key or one of the account deployment is refused. |
+   | `VITE_XENON_ACCOUNTS_URL` | The account deployment's HTTP actions origin, for example `https://<deployment>.convex.site`, with no path. The build fails without a valid HTTPS origin and pins it in the page's `connect-src` policy, which narrows the header's `https:`. |
+
+   Save both keys as Sensitive variables.
+5. Set each account deployment's `XENON_RP_ID` to its portal's host.
+6. Leave Vercel Web Analytics, Speed Insights and toolbar injection off.
    The portal sends nothing to a third party.
+
+Pull requests get no preview. One would need its own Convex deployment and
+relying party.
 
 The production backup schedule is daily with File Storage and 7-day
 retention. The 35-day deletion fence is independent of the provider
@@ -264,25 +290,18 @@ builds or deploys it.
 
 ### Automated deployments
 
-Two workflows deploy the managed service from GitHub Actions. They follow
-[Hosted staging and production deployments](https://github.com/MaudeCode/.github/blob/main/RELEASES.md#hosted-staging-and-production-deployments)
-and share [`deploy-hosted.sh`](../.github/scripts/deploy-hosted.sh).
+Vercel deploys each commit of `main` to staging. Production changes only when
+someone promotes a commit. Two workflows record and check this; they follow
+[Deployed by Vercel](https://github.com/MaudeCode/.github/blob/main/RELEASES.md#deployed-by-vercel).
 
-| Workflow | Starts | Deploys |
+| Workflow | Starts | Does |
 | --- | --- | --- |
-| [`deploy-staging.yml`](../.github/workflows/deploy-staging.yml) | when CI passes on `main`, or dispatched with a `sha` | that commit to staging |
-| [`promote-production.yml`](../.github/workflows/promote-production.yml) | only dispatched with a `sha` | a commit staging already deployed to production |
+| [`deploy-staging.yml`](../.github/workflows/deploy-staging.yml) | when Vercel announces a deployment, or dispatched with a `sha` | records the commit Vercel deployed to staging, or has Vercel deploy that `sha` there |
+| [`promote-production.yml`](../.github/workflows/promote-production.yml) | only dispatched with a `sha` | has Vercel build the commit's staging deployment again for production |
 
-Both run the same steps and stop at the first failure:
-
-1. Type-check and deploy `hosted/`, then `hosted/ledger/` if its key is set.
-2. Ask the Convex deployment for `version:version` until it answers.
-3. Build and deploy the account portal, and check that `ACCOUNT_PORTAL_URL`
-   serves that build.
-
-A failure after step 1 leaves the new Convex functions running under the
-earlier portal. Fix the cause and dispatch the same commit again; every step is
-safe to repeat.
+Both end with a smoke check: Convex answers `version:version`, and `SITE_URL`
+serves the portal's page. Promotion first waits until the new deployment is the
+one that address serves.
 
 To promote a commit, dispatch `promote-production.yml` with its full SHA, from
 Pipeline or the command line:
@@ -291,36 +310,39 @@ Pipeline or the command line:
 gh workflow run promote-production.yml --repo xenonbrowser/sync --ref main -f sha=<full commit SHA>
 ```
 
-It refuses a commit that is not on `main` or that no `Deploy Staging` job has
-deployed. Dispatch `deploy-staging.yml` the same way to deploy a commit to
-staging again.
+It refuses a commit that is not on `main`, that CI has not passed there, or that
+no `Deploy Staging` job has recorded. Vercel deploys to staging without waiting
+for CI, so a commit on staging can still be refused. Dispatch
+`deploy-staging.yml` the same way to deploy a commit to staging again. Do not
+promote in Vercel's dashboard: that skips these checks.
+
+Production's Convex deployment changes during the promotion's build, not
+before it. A failed build before the last step leaves both sites and both
+account deployments as they were. Fix the cause and dispatch the same commit
+again; every step is safe to repeat. Vercel's Instant Rollback restores the
+portal and not Convex; [Rolling back](https://github.com/MaudeCode/.github/blob/main/RELEASES.md#rolling-back)
+says what follows from that.
 
 #### GitHub Environments
 
-Create `hosted-staging` and `hosted-production` in the repository settings and
-limit both to deployments from `main`. Each holds its own values:
+Two repository variables name the Vercel project: `VERCEL_PROJECT_ID`, and
+`VERCEL_ORG_ID` for the team that owns it. Until `VERCEL_PROJECT_ID` is set, the
+workflow skips every deployment Vercel announces.
+
+Create the environments `hosted-staging` and `hosted-production` in the
+repository settings and limit both to deployments from `main`. Each holds its
+own values:
 
 | Name | Kind | Value |
 | --- | --- | --- |
-| `CONVEX_DEPLOY_KEY` | secret | Deploy key of the environment's account deployment. |
-| `CONVEX_LEDGER_DEPLOY_KEY` | secret, optional | Deployment-scoped key of its [deletion ledger](#independent-deletion-ledger). Unset skips the ledger. A project key or one of the account deployment is refused. |
-| `VERCEL_TOKEN` | secret | Vercel access token of the team that owns the portal's project. |
+| `VERCEL_TOKEN` | secret | Vercel access token limited to the portal's project. Vercel cannot limit it to one environment. |
 | `VERCEL_ACCOUNT_BYPASS_SECRET` | secret, optional | Vercel Deployment Protection bypass secret for the account portal while Vercel Authentication is enabled pre-launch; remove once public. |
-| `VERCEL_ORG_ID` | variable | Vercel team ID. |
-| `VERCEL_ACCOUNT_PROJECT_ID` | variable | Project ID of the [account portal](#account-portal), whose Root Directory is `web`. |
 | `CONVEX_CLOUD_URL` | variable | Convex deployment URL, `https://<deployment>.convex.cloud` or its custom domain. |
-| `ACCOUNT_PORTAL_URL` | variable | Public origin of the account portal. |
+| `SITE_URL` | variable | Public origin of the account portal. |
 
-- Without `CONVEX_DEPLOY_KEY` or `VERCEL_TOKEN`, a staging run ends with a
-  notice and deploys nothing. Promotion fails instead. Any
-  other missing value fails both workflows.
-- Give `hosted-staging` no required reviewers: it deploys every green commit.
-- `VITE_XENON_ACCOUNTS_URL` stays in the Vercel project, for its Production
-  environment. The build runs on the GitHub runner and reads it through
-  `vercel pull`, so do not save it as a Secret (Sensitive) variable, whose
-  value Vercel does not show again.
-- Leave the Vercel project unconnected to Git. A deployment of Vercel's own
-  would skip the order above.
+- Give `hosted-staging` no required reviewers: every deployment Vercel
+  announces from `main` runs in it.
+- The deploy keys belong to Vercel's environments, not to these.
 
 ### Independent deletion ledger
 
@@ -340,8 +362,8 @@ ledger. Only authenticated writes are available over HTTP.
    ledger only. A project default would target the account service. The
    separate type check uses the parent workspace's TypeScript installation.
    Revoke a one-use deployment key immediately after the push.
-   [Automated deployments](#automated-deployments) then repeat both steps
-   with the environment's `CONVEX_LEDGER_DEPLOY_KEY`.
+   [The portal's build](#account-portal) then repeats both steps with the
+   environment's `CONVEX_LEDGER_DEPLOY_KEY`.
 3. Generate a fresh 32-byte unpadded base64url secret per pair. Set
    `XENON_LEDGER_KEY` on both via secret input. Set `XENON_LEDGER_ORIGIN`
    on the account deployment to the verified ledger HTTP actions origin

@@ -1,8 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "git": { "deploymentEnabled": { "**": false, "main": true } },
   "installCommand": "pnpm install --frozen-lockfile",
-  "buildCommand": "pnpm run build:hosted",
+  "buildCommand": "bash scripts/deploy-vercel.sh",
   "outputDirectory": "dist",
   "trailingSlash": false,
   "rewrites": [{ "source": "/((?!assets/).*)", "destination": "/index.html" }],
