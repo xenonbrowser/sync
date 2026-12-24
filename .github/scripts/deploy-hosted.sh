@@ -19,16 +19,32 @@ if [[ "$target" == all ]]; then
   : "${CONVEX_DEPLOY_KEY:?}" "${CONVEX_CLOUD_URL:?}" "${VERCEL_ACCOUNT_PROJECT_ID:?}" "${ACCOUNT_PORTAL_URL:?}"
 fi
 ledger_key="${CONVEX_LEDGER_DEPLOY_KEY:-}"
+account_bypass="${VERCEL_ACCOUNT_BYPASS_SECRET:-}"
+status_bypass="${VERCEL_STATUS_BYPASS_SECRET:-}"
 # Only the provider commands below get a credential, never a build or a type check.
-export -n CONVEX_DEPLOY_KEY CONVEX_LEDGER_DEPLOY_KEY VERCEL_TOKEN
+export -n CONVEX_DEPLOY_KEY CONVEX_LEDGER_DEPLOY_KEY VERCEL_TOKEN VERCEL_ACCOUNT_BYPASS_SECRET VERCEL_STATUS_BYPASS_SECRET
 
 fail() {
   echo "::error::$1"
   exit 1
 }
 
+for bypass in "$account_bypass" "$status_bypass"; do
+  if [[ -n "$bypass" && ! "$bypass" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    fail "Vercel protection bypass secret contains unsupported characters."
+  fi
+done
+
 fetch() {
   curl --fail --silent --show-error --proto '=https' --max-time 20 "$@"
+}
+
+fetch_site() { # URL, optional Vercel Deployment Protection bypass secret
+  if [[ -n "${2:-}" ]]; then
+    printf 'header = "x-vercel-protection-bypass: %s"\n' "$2" | fetch --config - "$1"
+  else
+    fetch "$1"
+  fi
 }
 
 # A new deployment can take a moment to answer at its public address.
@@ -51,7 +67,7 @@ convex_answers() {
 portal_serves_build() {
   local entry page
   entry="$(grep -o '/assets/index-[^"]*\.js' .vercel/output/static/index.html)" || return 1
-  page="$(fetch "${ACCOUNT_PORTAL_URL%/}/")" || return 1
+  page="$(fetch_site "${ACCOUNT_PORTAL_URL%/}/" "$account_bypass")" || return 1
   [[ "$page" == *"$entry"* ]]
 }
 
@@ -59,7 +75,7 @@ portal_serves_build() {
 status_serves_build() {
   local built served
   built="$(jq -er .generatedAt .vercel/output/static/status.json)" || return 1
-  served="$(fetch "${STATUS_PAGE_URL%/}/status.json" | jq -er .generatedAt)" || return 1
+  served="$(fetch_site "${STATUS_PAGE_URL%/}/status.json" "$status_bypass" | jq -er .generatedAt)" || return 1
   [[ ! "$served" < "$built" ]]
 }
 

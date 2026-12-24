@@ -353,6 +353,8 @@ limit both to deployments from `main`. Each holds its own values:
 | `CONVEX_DEPLOY_KEY` | secret | Deploy key of the environment's account deployment. |
 | `CONVEX_LEDGER_DEPLOY_KEY` | secret, optional | Deployment-scoped key of its [deletion ledger](#independent-deletion-ledger). Unset skips the ledger. A project key or one of the account deployment is refused. |
 | `VERCEL_TOKEN` | secret | Vercel access token of the team that owns both projects. |
+| `VERCEL_ACCOUNT_BYPASS_SECRET` | secret, optional | Vercel Deployment Protection bypass secret for the account portal while Vercel Authentication is enabled pre-launch; remove once public. |
+| `VERCEL_STATUS_BYPASS_SECRET` | secret, optional | Vercel Deployment Protection bypass secret for the status page while Vercel Authentication is enabled pre-launch; remove once public. |
 | `VERCEL_ORG_ID` | variable | Vercel team ID. |
 | `VERCEL_ACCOUNT_PROJECT_ID` | variable | Project ID of the [account portal](#account-portal), whose Root Directory is `web`. |
 | `VERCEL_STATUS_PROJECT_ID` | variable | Project ID of the [status page](#status-page), whose Root Directory is `web/status`. |

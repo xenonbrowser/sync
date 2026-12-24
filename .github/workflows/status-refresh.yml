@@ -37,6 +37,7 @@ jobs:
       # The build installs the workspace itself (web/status/vercel.json).
       - env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_STATUS_BYPASS_SECRET: ${{ secrets.VERCEL_STATUS_BYPASS_SECRET }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_STATUS_PROJECT_ID: ${{ vars.VERCEL_STATUS_PROJECT_ID }}
           STATUS_PAGE_URL: ${{ vars.STATUS_PAGE_URL }}
