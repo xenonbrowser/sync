@@ -56,7 +56,8 @@ enabling email, verify the sending domain and its live privacy settings:
 open and click tracking off, no marketing audience or contact sync, and the
 provider's log and retention periods recorded in the published inventory.
 Messages have a text and an HTML version with no links or remote content; the
-logo is attached. Never reuse the sender for feedback,
+logo is attached. A request for a code answers the same whether or not it was
+sent; the deployment log names a refusal by its status. Never reuse the sender for feedback,
 payments or newsletters. Disabling email (unsetting the transport) keeps
 stored fingerprints. Rotate lookup keys as in
 [encryption §10.1](encryption.md#hosted-account-implementation): add the

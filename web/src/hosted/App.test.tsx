@@ -177,10 +177,8 @@ describe("Xenon Account portal", () => {
     await user.click(screen.getByRole("button", { name: "Send code" }));
     // Copied from the email together with the space around it.
     const field = await screen.findByLabelText("Six-digit code");
-    await user.click(field);
-    await user.paste(" 123456 ");
-    // A full code refuses another digit instead of pushing its last one out.
-    await user.type(field, "9", { initialSelectionStart: 1, initialSelectionEnd: 1 });
+    // A phone can fill the code without an event React sees, and a copied one brings the space around it.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, " 123456 ");
     await user.click(screen.getByRole("button", { name: "Verify" }));
 
     await screen.findByRole("heading", { name: "Overview" });

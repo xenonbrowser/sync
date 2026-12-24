@@ -229,8 +229,9 @@ test("a code works once and expires after ten minutes", async () => {
 });
 
 test.each(["throw", "status"] as const)(
-  "ambiguous delivery (%s) keeps the response and both delivered codes usable",
+  "ambiguous delivery (%s) is logged and keeps the response and both delivered codes usable",
   async (failure) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const t = backend();
     const box = mailbox();
     const owner = await signup(t);
@@ -239,6 +240,7 @@ test.each(["throw", "status"] as const)(
     const first = await ok(begin(t, alice));
     const firstCode = last(box);
     const retry = await ok(begin(t, alice));
+    expect(log.mock.calls).toEqual(Array(2).fill([expect.stringContaining("account code")]));
     expect(Object.keys(retry).sort()).toEqual(["challenge", "expiresAt"]);
     expect((await ok(finish(t, retry.challenge, last(box)))).accountId).toBe(owner.accountId);
     expect((await ok(finish(t, first.challenge, firstCode))).accountId).toBe(owner.accountId);

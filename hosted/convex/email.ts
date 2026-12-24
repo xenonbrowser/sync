@@ -93,6 +93,8 @@ async function deliver(mail: NonNullable<ReturnType<typeof sender>>, to: string,
     headers: { Authorization: "Bearer " + mail.apiKey, "Content-Type": "application/json", "Idempotency-Key": key },
     body: JSON.stringify({ from: mail.from, to: [to], ...codeMessage(secret, relyingParty()!.id) }),
   });
+  // The reply is the same either way, so the log is the only sign of a message that was not accepted.
+  if (!response.ok) console.error("Resend refused an account code with status " + response.status);
   await response.body?.cancel();
 }
 
@@ -301,7 +303,10 @@ export async function emailRoute(ctx: ActionCtx, path: string, body: Record<stri
     if (result === "denied") return null;
     if (result === "limited") return status("limited", 429);
     // An unknown or failed delivery keeps the same response. The issued code stays valid until expiry.
-    if (result.deliver) await deliver(mail, address.deliver, secret, digested).catch(() => undefined);
+    if (result.deliver)
+      await deliver(mail, address.deliver, secret, digested).catch(() =>
+        console.error("Resend did not answer for an account code"),
+      );
     return Response.json({ challenge: handle, expiresAt: result.expiresAt });
   }
   if (typeof challenge !== "string" || !id.test(challenge) || typeof entered !== "string" || !/^\d{6}$/.test(entered))
