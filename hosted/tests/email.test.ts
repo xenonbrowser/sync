@@ -69,7 +69,7 @@ async function passkeyLogin(t: Backend, account: Awaited<ReturnType<typeof signu
 
 const rows = (t: Backend) => t.run(({ db }) => db.query("emails").collect());
 
-test("a code arrives as text and HTML with an attached logo and nothing to follow, load or track", async () => {
+test("a code arrives as text, HTML and a machine-readable header, with nothing to follow, load or track", async () => {
   const t = backend();
   const box = mailbox();
   await ok(attach(t, box, await signup(t)));
@@ -78,6 +78,7 @@ test("a code arrives as text and HTML with an attached logo and nothing to follo
     from: "Xenon Account <account@example.test>",
     to: [alice],
     subject: "Your Xenon Account code",
+    headers: { "One-Time-Code": `code=${code}; origin=${rp}` },
     text: expect.stringContaining(`code is ${code}.`),
     html: expect.stringContaining(`>${code}</p>`),
     attachments: [

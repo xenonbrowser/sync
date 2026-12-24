@@ -5,7 +5,7 @@ import { internalMutation, type ActionCtx, type DatabaseReader, type DatabaseWri
 import { findAccount, signedIn } from "./access";
 import { codeMessage } from "./message";
 import { count } from "./metrics";
-import { digest, random } from "./policy";
+import { digest, random, relyingParty } from "./policy";
 import { lookup } from "./schema";
 
 // Encryption §10.1 and §10.4: the address exists only in the HTTP action that
@@ -91,7 +91,7 @@ async function deliver(mail: NonNullable<ReturnType<typeof sender>>, to: string,
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
     headers: { Authorization: "Bearer " + mail.apiKey, "Content-Type": "application/json", "Idempotency-Key": key },
-    body: JSON.stringify({ from: mail.from, to: [to], ...codeMessage(secret) }),
+    body: JSON.stringify({ from: mail.from, to: [to], ...codeMessage(secret, relyingParty()!.id) }),
   });
   await response.body?.cancel();
 }

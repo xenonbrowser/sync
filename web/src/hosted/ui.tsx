@@ -247,10 +247,9 @@ export function EmailCodeForm({
               required
               inputMode="numeric"
               pattern="[0-9]{6}"
-              maxLength={6}
               autoComplete="one-time-code"
               value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
             />
           </div>
         </>

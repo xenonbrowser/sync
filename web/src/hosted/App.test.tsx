@@ -175,7 +175,9 @@ describe("Xenon Account portal", () => {
     await user.click(await screen.findByRole("button", { name: "Sign in with an email code" }));
     await user.type(screen.getByLabelText("Email address"), "alex@example.test");
     await user.click(screen.getByRole("button", { name: "Send code" }));
-    await user.type(await screen.findByLabelText("Six-digit code"), "123456");
+    // Copied from the email together with the space around it.
+    await user.click(await screen.findByLabelText("Six-digit code"));
+    await user.paste(" 123456 ");
     await user.click(screen.getByRole("button", { name: "Verify" }));
 
     await screen.findByRole("heading", { name: "Overview" });

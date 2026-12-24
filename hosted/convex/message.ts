@@ -11,10 +11,13 @@ const expiry = "It expires in 10 minutes.";
 const unexpected = "If you did not ask for it, ignore this message. The code cannot read your synced data.";
 const font = "font-family:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
-export function codeMessage(code: string) {
+// The header is Apple's proposal for finding codes in email and naming the site they are for
+// (draft-wells-origin-bound-one-time-codes). Mail apps that do not know it find the code by its sentence.
+export function codeMessage(code: string, site: string) {
   const { light, dark } = colors;
   return {
     subject: "Your Xenon Account code",
+    headers: { "One-Time-Code": `code=${code}; origin=${site}` },
     text: `${intro} ${code}. ${expiry}
 
 ${unexpected}`,
@@ -24,7 +27,6 @@ ${unexpected}`,
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <meta name="color-scheme" content="light dark">
-<meta name="format-detection" content="telephone=no">
 <title>Your Xenon Account code</title>
 <style>
 @media (prefers-color-scheme: dark) {
@@ -43,7 +45,7 @@ ${unexpected}`,
 <td class="text" style="color:${light.text};${font};font-size:20px;font-weight:600">Xenon Account</td>
 </tr></table>
 <p class="text" style="margin:32px 0 12px;color:${light.text}">${intro}</p>
-<p class="code text" style="margin:0;padding:20px 12px;border-radius:10px;background:${light["accent-subtle"]};color:${light.text};font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:40px;line-height:48px;font-weight:600;letter-spacing:6px;text-align:center">${code}</p>
+<p class="code text" style="margin:0;padding:20px 12px;border-radius:10px;background:${light["accent-subtle"]};color:${light.text};font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:40px;line-height:48px;font-weight:600;letter-spacing:6px;text-align:center;-webkit-user-select:all;user-select:all">${code}</p>
 <p class="text" style="margin:12px 0 32px;color:${light.text}">${expiry}</p>
 <p class="muted" style="margin:0;color:${light["text-muted"]};font-size:14px;line-height:21px">${unexpected}</p>
 </td></tr></table>
