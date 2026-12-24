@@ -997,7 +997,9 @@ not check when the person authenticated at the provider. The session core
 stores a SHA-256-hashed refresh token for each session internally, and no
 client receives one: only a session that is still live can be renewed. The
 portal keeps its session in the tab's `sessionStorage`, so a refresh stays
-signed in. Signing out, the expiry or closing the tab ends it there. A browser
+signed in, and beside it what the service last reported about the account (the
+inventory, the account name and picture), so a refresh shows the page at once.
+Signing out, the expiry or closing the tab ends both there. A browser
 may write that storage to its profile to restore a closed tab. Someone who can
 read the profile within the hour could use the session, and renew it up to the
 12-hour limit unless the owner signs out. It opens no encrypted data and allows

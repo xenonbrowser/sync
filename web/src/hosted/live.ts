@@ -29,18 +29,22 @@ export interface LiveAccount {
 // A dropped connection is usually back at once. Only one that fails again is worth telling.
 const FAILED_ATTEMPTS = 2;
 
+/** Connects before anyone signed in, so the account is one question away once someone does. */
+export function connect(deployment: string | null): ConvexClient {
+  if (!deployment) throw new AccountError("unavailable", 0);
+  return new ConvexClient(deployment, { logger: false });
+}
+
 export function openLiveAccount(
-  deployment: string | null,
+  client: ConvexClient,
   { accountId, token }: { accountId: string; token: string },
   on: LiveHandlers,
 ): LiveAccount {
-  if (!deployment) throw new AccountError("unavailable", 0);
   let closed = false;
   let offline = false;
   let end = () => undefined as void;
   const ended = new Promise<never>((_, reject) => (end = () => reject(new AccountError("offline", 0))));
   ended.catch(() => undefined);
-  const client = new ConvexClient(deployment, { logger: false });
   client.setAuth(async () => token);
   const failed = () => !closed && on.trouble(new AccountError("unavailable", 0));
   client.onUpdate(

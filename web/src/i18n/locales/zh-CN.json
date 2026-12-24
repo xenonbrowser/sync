@@ -583,7 +583,6 @@
       "declined": "Xenon 未启动此操作。",
       "notOffered": "此浏览器中的 Xenon Sync 目前无法执行此操作。请打开它查看需要什么。",
       "unavailable": "此设备上没有 Xenon 应用响应。请安装 Xenon Sync，或打开它并选择“使用 Xenon Account”。",
-      "installGuide": "如何安装 Xenon Sync",
       "turnOn": "在 Xenon 中开启同步"
     },
     "devices": {

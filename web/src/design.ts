@@ -4,8 +4,6 @@ import unboundedLicenseUrl from "@xenonbrowser/design/assets/fonts/Unbounded-LIC
 import designNoticeUrl from "@xenonbrowser/design/NOTICE.md?url";
 
 export const SOURCE_REPOSITORY_URL = "https://github.com/xenonbrowser/sync";
-/** How to install the extension. Point it at the store listings once they are public. */
-export const INSTALL_GUIDE_URL = `${SOURCE_REPOSITORY_URL}/blob/main/docs/installation.md#3-install-the-extension`;
 
 /** Packaged Xenon Design identity and redistribution assets retained in the build output. */
 export const DESIGN_PACKAGE = {

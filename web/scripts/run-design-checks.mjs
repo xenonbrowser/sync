@@ -1093,7 +1093,19 @@ async function run() {
             await portal("sign-in-desktop-dark", { page: null, colorScheme: "dark" });
             await portal("sign-in-rtl-ar-desktop-light", { page: null, lang: "ar" });
             await portal("setup-desktop-dark", { state: "setup", colorScheme: "dark" });
-            await portal("overview-desktop-light", { state: "ready" });
+            await portal("overview-desktop-light", {
+              state: "ready",
+              // The browser keeps the old page until the first frame. An empty one is a flash.
+              afterSignIn: async (p) => {
+                await p.addInitScript(() =>
+                  requestAnimationFrame(() => (window.firstFrame = !!document.querySelector("#sync-state"))),
+                );
+                await p.reload();
+                await p.locator("#sync-state").waitFor({ timeout: 15_000 });
+                if (!(await p.evaluate(() => window.firstFrame)))
+                  failures.push("[hosted-reload] the first frame after a reload is empty");
+              },
+            });
             for (const { id } of VIEWPORT_MATRIX)
               await portal(`overview-full-${id}`, {
                 state: "busy",

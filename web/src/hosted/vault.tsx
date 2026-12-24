@@ -20,7 +20,6 @@ import {
   type VaultUnlockReason,
 } from "./handoff";
 import { useHostedSession } from "./session";
-import { InstallGuideLink } from "./ui";
 
 /** `unavailable`: no client answered. `unconfigured`: one did, but it has no Vault yet. */
 export type HostedVaultStatus = "idle" | "unavailable" | "unconfigured" | "locked" | "unlocking" | "unlocked";
@@ -120,9 +119,7 @@ function HostedVaultScope({ children }: { children: ReactNode }) {
     if (!unlocked.ok) {
       const { reason } = unlocked;
       setStatus(reason === "unavailable" || reason === "unconfigured" ? reason : "locked");
-      toast.error(errorText(unlockError(unlocked.reason)), {
-        description: reason === "unavailable" && <InstallGuideLink />,
-      });
+      toast.error(errorText(unlockError(reason)));
       return null;
     }
     // Signed out while the client asked.
@@ -238,10 +235,11 @@ function HostedVaultScope({ children }: { children: ReactNode }) {
 }
 
 export function HostedVaultProvider({ children }: { children: ReactNode }) {
-  const { session } = useHostedSession();
+  const { session, known } = useHostedSession();
   // Remounting on sign-out or account switch clears all decrypted memory
   // state and revokes any active extension bridge session via effect cleanup.
-  return <HostedVaultScope key={session?.accountId ?? "signed-out"}>{children}</HostedVaultScope>;
+  // A sign-in page waiting for its account is not remounted: it stays busy.
+  return <HostedVaultScope key={(known && session?.accountId) || "signed-out"}>{children}</HostedVaultScope>;
 }
 
 export function useHostedVault(): HostedVaultState {

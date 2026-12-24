@@ -10,9 +10,7 @@ import { Button, IconActionButton } from "@/components/ui/button";
 import { FilterChips, type FilterConfig } from "@/components/ui/filter-popover";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { LoadingSkeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { INSTALL_GUIDE_URL } from "@/design";
 import { errorText } from "@/i18n/errors";
 import { formatDateTime } from "@/i18n/format";
 import type { Inventory } from "./api";
@@ -156,8 +154,8 @@ export function Row({
   );
 }
 
-/** Renders the page header and the account inventory, showing loading,
- * unavailable, or stale state honestly. */
+/** Renders the page header and the account inventory, or says that it is
+ * unavailable or out of date. */
 export function InventoryView({
   title,
   hideTitle = false,
@@ -181,44 +179,17 @@ export function InventoryView({
     return () => void toast.dismiss("stale");
   }, [stale]);
   const header = hideTitle ? <h1 className="sr-only">{title}</h1> : <PageHeader title={title} className="mb-6" />;
-  if (!inventory) {
-    if (error)
-      return (
-        <div className={PAGE}>
-          {header}
-          <Alert role="alert" tone="error">
-            {errorText(error)}
-          </Alert>
-        </div>
-      );
-    return (
-      <div className={PAGE}>
-        {header}
-        <LoadingSkeleton label={t("common.loading")} rows={3} />
-      </div>
-    );
-  }
   return (
     <div className={PAGE}>
       {header}
-      {children(inventory)}
+      {inventory ? (
+        children(inventory)
+      ) : (
+        <Alert role="alert" tone="error">
+          {errorText(error)}
+        </Alert>
+      )}
     </div>
-  );
-}
-
-/** The way forward when no installed app answered. */
-export function InstallGuideLink() {
-  const { t } = useTranslation();
-  return (
-    <a
-      href={INSTALL_GUIDE_URL}
-      target="_blank"
-      rel="noopener noreferrer"
-      data-xn-link=""
-      className="inline-block py-1 text-sm"
-    >
-      {t("hosted.handoff.installGuide")}
-    </a>
   );
 }
 
@@ -248,8 +219,7 @@ export function HandoffButton({
   const { authorizeClient } = useHostedSession();
   const [busy, setBusy] = useState(false);
   // The app's own window says that it opened. One notice, however often the button is pressed.
-  const notify = (message: string, description?: ReactNode) =>
-    toast.error(message, { id: "handoff", description, duration: description ? 15_000 : undefined });
+  const notify = (message: string, duration?: number) => toast.error(message, { id: "handoff", duration });
   return (
     <IconActionButton
       label={label}
@@ -264,7 +234,8 @@ export function HandoffButton({
         void openInClient(action, authorizeClient, preset)
           .then((result) => {
             if (result === "opened") toast.dismiss("handoff");
-            else notify(t(`hosted.handoff.${result}`), result === "unavailable" && <InstallGuideLink />);
+            // What to do about a missing app takes longer to read.
+            else notify(t(`hosted.handoff.${result}`), result === "unavailable" ? 15_000 : undefined);
           })
           .catch((err: unknown) => notify(errorText(err)))
           .finally(() => setBusy(false));

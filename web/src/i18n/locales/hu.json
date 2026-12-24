@@ -583,7 +583,6 @@
       "declined": "A Xenon nem indította el ezt.",
       "notOffered": "A Xenon Sync most nem tudja ezt megtenni ebben a böngészőben. Nyisd meg, hogy lásd, mire van szüksége.",
       "unavailable": "Nem válaszolt Xenon alkalmazás ezen az eszközön. Telepítsd a Xenon Syncet, vagy nyisd meg, és válaszd a „Xenon Account használata” lehetőséget.",
-      "installGuide": "A Xenon Sync telepítése",
       "turnOn": "Szinkronizálás bekapcsolása a Xenonban"
     },
     "devices": {
