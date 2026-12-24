@@ -583,7 +583,6 @@
       "declined": "لم يبدأ Xenon هذا الإجراء.",
       "notOffered": "لا يستطيع Xenon Sync القيام بذلك الآن في هذا المتصفح. افتحه لمعرفة ما يحتاج إليه.",
       "unavailable": "لم يستجب أي تطبيق Xenon على هذا الجهاز. ثبّت Xenon Sync، أو افتحه واختر «استخدام Xenon Account».",
-      "installGuide": "طريقة تثبيت Xenon Sync",
       "turnOn": "تشغيل المزامنة في Xenon"
     },
     "devices": {

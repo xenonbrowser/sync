@@ -41,6 +41,16 @@ function hostedPortal(mode: string): Plugin | null {
   };
 }
 
+/** Nothing paints before the app does, so a reload keeps the old page on screen
+ * until the new one is there. Vite drops the attribute from index.html itself. */
+const firstPaintIsTheApp: Plugin = {
+  name: "xenon-first-paint",
+  transformIndexHtml: {
+    order: "post",
+    handler: (html) => html.replace('<script type="module"', '<script type="module" blocking="render"'),
+  },
+};
+
 export default defineConfig(({ mode }) => ({
   base: resolveBasePath(process.env.VITE_BASE_PATH),
   resolve: {
@@ -53,6 +63,7 @@ export default defineConfig(({ mode }) => ({
     tailwindcss(),
     thirdPartyLicenses(mode === "hosted" ? "The Xenon Account portal" : "The Xenon Sync web dashboard"),
     hostedPortal(mode),
+    firstPaintIsTheApp,
   ],
   server: {
     port: 5173,

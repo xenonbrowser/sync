@@ -506,7 +506,6 @@ describe("Xenon Account portal", () => {
 
     // A notice over the page: inside it, the message would push the content down.
     expect(screen.getByText(/No Xenon app answered on this device/).closest("[data-sonner-toast]")).not.toBeNull();
-    expect(screen.getByRole("link", { name: "How to install Xenon Sync" })).toBeInTheDocument();
   });
 
   it("says the installed client didn't start when it declines the handoff", async () => {
@@ -742,6 +741,34 @@ describe("Xenon Account portal", () => {
 
     renderPortal("/devices");
     expect(await screen.findByRole("button", { name: "Sign in with a passkey" })).toBeInTheDocument();
+  });
+
+  it("shows the account at once: sign-in waits for it, and a refresh starts from what was last known", async () => {
+    const answer = live.inventory;
+    live.inventory = () => undefined;
+    const first = renderPortal();
+    const signIn = await screen.findByRole("button", { name: "Sign in with a passkey" });
+    await userEvent.click(signIn);
+    await waitFor(() => expect(FakeConvexClient.all.at(-1)?.token).toBe(TOKEN));
+    await push();
+    expect(signIn).toBeInTheDocument();
+    expect(signIn).toBeDisabled();
+
+    live.inventory = answer;
+    live.profile = { name: "Work", image: jpeg(1) };
+    await push();
+    expect(screen.getByText("Everything is in sync")).toBeInTheDocument();
+    first.unmount();
+
+    live.inventory = () => undefined;
+    const second = renderPortal("/");
+    expect(await screen.findByText("Everything is in sync")).toBeInTheDocument();
+    expect(screen.getAllByText("Work").length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole("button", { name: /^Account/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Log out" }));
+    await screen.findByText("You signed out.");
+    second.unmount();
+    expect({ ...sessionStorage }).toEqual({});
   });
 
   it("ends a session that expired while the page was closed", async () => {

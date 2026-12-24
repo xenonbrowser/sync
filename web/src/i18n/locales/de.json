@@ -583,7 +583,6 @@
       "declined": "Xenon hat das nicht gestartet.",
       "notOffered": "Xenon Sync kann das in diesem Browser gerade nicht. Öffne es, um zu sehen, was fehlt.",
       "unavailable": "Keine Xenon-App hat auf diesem Gerät geantwortet. Installiere Xenon Sync oder öffne es und wähle „Xenon Account verwenden“.",
-      "installGuide": "Xenon Sync installieren",
       "turnOn": "Synchronisierung in Xenon einschalten"
     },
     "devices": {

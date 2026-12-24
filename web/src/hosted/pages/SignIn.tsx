@@ -12,6 +12,16 @@ import { EmailCodeForm } from "../ui";
 
 const METHOD_BUTTON = "h-12 flex-1 text-xn-text [&_svg]:h-5 [&_svg]:w-5";
 
+/** The sign-in needs nothing more from the person. */
+export function FinishingSignIn() {
+  const { t } = useTranslation();
+  return (
+    <Layout variant="auth" title={t("hosted.signIn.finishing")}>
+      <LoaderCircle aria-hidden="true" className="mx-auto h-8 w-8 animate-spin text-xn-accent" />
+    </Layout>
+  );
+}
+
 /** Sign-in and account creation: a passkey first, then the other methods as
  * icons. An email code only signs in to an account that already has the
  * address, so creating an account does not offer it. */
@@ -45,13 +55,8 @@ export default function SignIn() {
     }
   }
 
-  // Back from Apple, Google or GitHub: the sign-in finishes on its own.
-  if (oauthBusy)
-    return (
-      <Layout variant="auth" title={t("hosted.signIn.finishing")}>
-        <LoaderCircle aria-hidden="true" className="mx-auto h-8 w-8 animate-spin text-xn-accent" />
-      </Layout>
-    );
+  // Back from Apple, Google or GitHub.
+  if (oauthBusy) return <FinishingSignIn />;
 
   return (
     <Layout variant="auth" title={t(creating ? "hosted.signIn.createHeading" : "hosted.signIn.signInHeading")}>

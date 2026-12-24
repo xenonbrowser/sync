@@ -105,3 +105,8 @@ export function pictureUrl(image: ArrayBuffer): string {
   for (const byte of new Uint8Array(image)) binary += String.fromCharCode(byte);
   return `data:image/jpeg;base64,${btoa(binary)}`;
 }
+
+/** The picture `pictureUrl` made an address of. */
+export function pictureFromUrl(url: string): ArrayBuffer {
+  return Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (char) => char.charCodeAt(0)).buffer;
+}

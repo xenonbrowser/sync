@@ -9,7 +9,7 @@ import Devices from "./pages/Devices";
 import Overview from "./pages/Overview";
 import Privacy from "./pages/Privacy";
 import Security from "./pages/Security";
-import SignIn from "./pages/SignIn";
+import SignIn, { FinishingSignIn } from "./pages/SignIn";
 import HostedVault from "./pages/Vault";
 import { useHostedSession } from "./session";
 
@@ -29,8 +29,8 @@ const signInRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/sign-in",
   component: function SignInRoute() {
-    const { session } = useHostedSession();
-    return session ? <Navigate to="/" replace /> : <SignIn />;
+    const { session, known } = useHostedSession();
+    return session && known ? <Navigate to="/" replace /> : <SignIn />;
   },
 });
 
@@ -38,8 +38,10 @@ const accountRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: "_account",
   component: function AccountLayout() {
-    const { session } = useHostedSession();
-    return session ? <Layout /> : <Navigate to={"/sign-in" as never} replace />;
+    const { session, known } = useHostedSession();
+    if (!session) return <Navigate to={"/sign-in" as never} replace />;
+    // Only a refresh before the account first arrived finds nothing to start from.
+    return known ? <Layout /> : <FinishingSignIn />;
   },
 });
 

@@ -3,7 +3,8 @@
 // or `expiresAt` ends it. No token, account ID or email address is written to
 // localStorage, a cookie, the URL or a log. Only the service decides what the
 // account holds; what it reports over the live connection is the single source
-// for every page.
+// for every page. The tab keeps the last report beside the session, so a
+// refresh starts from it instead of an empty page.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
@@ -13,6 +14,7 @@ import {
   challengeSchema,
   confirmationSchema,
   createAccountClient,
+  inventorySchema,
   isStrongMethod,
   OAUTH_PROVIDERS,
   oauthBeginSchema,
@@ -36,9 +38,10 @@ import {
   takeCallbackParams,
   takePendingSignIn,
 } from "./oauth";
-import { openLiveAccount, type AccountProfile, type LiveAccount } from "./live";
+import { connect, openLiveAccount, type AccountProfile, type LiveAccount } from "./live";
 import { serviceOrigin } from "./origin";
 import { createPasskey, getPasskey } from "./passkey";
+import { pictureFromUrl, pictureUrl } from "./picture";
 
 // The service treats a strong session (passkey or social login) as fresh for
 // five minutes; ask again a little early so a slow request does not straddle
@@ -49,11 +52,15 @@ const storedSchema = sessionSchema.required({ method: true }).omit({ scope: true
 export type Session = z.infer<typeof storedSchema>;
 
 const SESSION_KEY = "xenon.session";
+const ACCOUNT_KEY = "xenon.account";
 
 function storeSession(session: Session | null): void {
   try {
     if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    else sessionStorage.removeItem(SESSION_KEY);
+    else {
+      sessionStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(ACCOUNT_KEY);
+    }
   } catch {
     // Storage is unavailable: the session lasts until the next refresh.
   }
@@ -79,12 +86,43 @@ export interface AccountState {
 }
 const NOTHING_YET: AccountState = { inventory: null, at: 0, error: null, profile: { name: null, image: null } };
 
+const storedAccountSchema = z.object({
+  inventory: inventorySchema,
+  at: z.number(),
+  profile: z.object({ name: z.string().nullable(), image: z.string().transform(pictureFromUrl).nullable() }),
+});
+
+function storeAccount(inventory: Inventory, { at, profile: { name, image } }: AccountState): void {
+  const kept: z.input<typeof storedAccountSchema> = {
+    inventory,
+    at,
+    profile: { name, image: image && pictureUrl(image) },
+  };
+  try {
+    sessionStorage.setItem(ACCOUNT_KEY, JSON.stringify(kept));
+  } catch {
+    // Storage is unavailable: a refresh waits for the service.
+  }
+}
+
+function storedAccount(accountId: string): AccountState {
+  try {
+    const kept = storedAccountSchema.parse(JSON.parse(sessionStorage.getItem(ACCOUNT_KEY) ?? "null"));
+    if (kept.inventory.accountId === accountId) return { ...kept, error: null };
+  } catch {
+    // Nothing kept, or by another version of the portal.
+  }
+  return NOTHING_YET;
+}
+
 /** Why the last session ended, for the sign-in page. */
 export type Ended = "signedOut" | "expired" | "deleted";
 
 interface HostedSessionState {
   client: AccountClient;
   session: Session | null;
+  /** Whether there is an account to show, or a reason why not. */
+  known: boolean;
   ended: Ended | null;
   /** True while redeeming a returning OAuth callback ticket. */
   oauthBusy: boolean;
@@ -150,21 +188,26 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
   const [emailPending, setEmailPending] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(() => initialOAuth.redeem !== null);
   const [oauthError, setOauthError] = useState<unknown>(() => initialOAuth.error);
-  const [account, setLive] = useState(NOTHING_YET);
+  const [account, setLive] = useState(() => (session ? storedAccount(session.accountId) : NOTHING_YET));
   const current = useRef(session);
   const shown = useRef<Inventory | null>(null);
   const connection = useRef<LiveAccount | null>(null);
   useEffect(() => {
     shown.current = account.inventory;
   }, [account.inventory]);
+  useEffect(() => {
+    if (account.inventory) storeAccount(account.inventory, account);
+  }, [account]);
   const callbackHandled = useRef(false);
 
   const replace = useCallback((next: Session | null, why: Ended | null = null) => {
     current.current = next;
     storeSession(next);
     setSession(next);
-    setEnded(why);
+    // The sign-in page keeps its messages, and so its size, until it gives way.
     if (!next) {
+      setEnded(why);
+      setOauthError(null);
       setEmailPending(false);
       setLive(NOTHING_YET);
     }
@@ -182,7 +225,6 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
         method: parsed.method ?? fallbackMethod,
         issuedAt: Date.now(),
       };
-      setOauthError(null);
       replace(next);
       // A replacement session for the same account retires the old handle.
       if (previous && previous.token !== next.token)
@@ -190,6 +232,21 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
       return next;
     },
     [client, replace],
+  );
+
+  // A sign-in is done once its account can be shown: the sign-in page stays,
+  // busy, until the service answered or can't be reached.
+  const known = !!account.inventory || !!account.error;
+  const arrived = useRef<() => void>(undefined);
+  useEffect(() => {
+    if (known || !session) arrived.current?.();
+  }, [known, session]);
+  const signIn = useCallback(
+    (reply: unknown, method: AuthMethod) => {
+      open(reply, method);
+      return new Promise<void>((resolve) => (arrived.current = resolve));
+    },
+    [open],
   );
 
   // Complete an in-flight OAuth redirect or popup delivery once on mount.
@@ -205,16 +262,14 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     if (!redeem) return;
     void client
       .post("oauth/finish", { provider: redeem.provider, code: redeem.code, state: redeem.state })
-      .then((reply) => {
-        open(reply, redeem.provider);
-      })
+      .then((reply) => signIn(reply, redeem.provider))
       .catch((err: unknown) => {
         setOauthError(err);
       })
       .finally(() => {
         setOauthBusy(false);
       });
-  }, [client, initialOAuth, open]);
+  }, [client, initialOAuth, signIn]);
 
   // A session ends on the server at expiresAt; end it here at the same moment.
   useEffect(() => {
@@ -250,11 +305,19 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
   }, [session, renew]);
 
   // One connection per session token: a replaced session's last answers belong to nobody.
+  // The next session's is made while the sign-in page shows.
+  const spare = useRef<ReturnType<typeof connect>>(undefined);
   const { accountId, token } = session ?? {};
   useEffect(() => {
-    if (!accountId || !token) return;
+    const deployment = serviceOrigin(import.meta.env.VITE_XENON_DEPLOYMENT_URL);
+    if (!accountId || !token) {
+      if (deployment && !initialOAuth.popup) spare.current ??= connect(deployment);
+      return;
+    }
+    const connected = spare.current ?? connect(deployment);
+    spare.current = undefined;
     const live = openLiveAccount(
-      serviceOrigin(import.meta.env.VITE_XENON_DEPLOYMENT_URL),
+      connected,
       { accountId, token },
       {
         inventory: (inventory) => setLive((last) => ({ ...last, inventory, at: Date.now() })),
@@ -265,7 +328,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     );
     connection.current = live;
     return () => live.close();
-  }, [accountId, token, replace]);
+  }, [accountId, token, initialOAuth, replace]);
 
   const setProfile = useCallback(async (change: Partial<AccountProfile>) => {
     if (!connection.current) throw new AccountError("denied", 401);
@@ -309,15 +372,16 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback(async () => {
     const options = await client.post<Record<string, unknown>>("begin", { purpose: "register" });
-    open(await client.post("finish", await createPasskey(options)), "passkey");
+    const done = signIn(await client.post("finish", await createPasskey(options)), "passkey");
     setEmailPending(true);
-  }, [client, open]);
+    await done;
+  }, [client, signIn]);
 
   const skipEmail = useCallback(() => setEmailPending(false), []);
 
   const signInWithPasskey = useCallback(async () => {
-    open(await passkeySession(), "passkey");
-  }, [open, passkeySession]);
+    await signIn(await passkeySession(), "passkey");
+  }, [passkeySession, signIn]);
 
   const signInWithProvider = useCallback(
     async (provider: OAuthProvider) => {
@@ -339,9 +403,9 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
 
   const signInWithEmailCode = useCallback(
     async (challenge: string, code: string) => {
-      open(await client.post("email/finish", { challenge, code }), "email");
+      await signIn(await client.post("email/finish", { challenge, code }), "email");
     },
-    [client, open],
+    [client, signIn],
   );
 
   const fresh = useCallback(async () => {
@@ -466,6 +530,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     () => ({
       client,
       session,
+      known,
       ended,
       oauthBusy,
       oauthError,
@@ -491,6 +556,7 @@ export function HostedSessionProvider({ children }: { children: ReactNode }) {
     [
       client,
       session,
+      known,
       ended,
       oauthBusy,
       oauthError,

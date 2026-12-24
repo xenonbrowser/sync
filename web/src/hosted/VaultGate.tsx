@@ -5,7 +5,6 @@ import { IconActionButton } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyMedia } from "@/components/ui/empty";
 import type { HostedVaultSnapshot } from "./handoff";
 import { SiteIcons } from "./SiteIcon";
-import { InstallGuideLink } from "./ui";
 import { useVaultClient, type HostedVaultStatus } from "./vault";
 
 type Missing = "unavailable" | "unconfigured";
@@ -15,12 +14,7 @@ export const isMissing = (status: HostedVaultStatus): status is Missing =>
 /** What this browser needs before it can unlock the Vault. */
 export function MissingClient({ status }: { status: Missing }) {
   const { t } = useTranslation();
-  if (status === "unconfigured") return t("hosted.vaultBridge.errors.unconfigured");
-  return (
-    <>
-      {t("hosted.vaultBridge.unavailable")} <InstallGuideLink />
-    </>
-  );
+  return t(status === "unconfigured" ? "hosted.vaultBridge.errors.unconfigured" : "hosted.vaultBridge.unavailable");
 }
 
 /** What needs the unlocked Vault, or how to unlock it. */

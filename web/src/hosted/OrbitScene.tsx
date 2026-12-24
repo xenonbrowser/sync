@@ -33,7 +33,6 @@ const DEVICE = 1.5;
 const ACCOUNT = { small: 2.25, wide: 2.75 };
 /** The canvases reach this far above and below the stage. */
 const BLEED = 2;
-const ENTER_MS = 1400;
 const IN_MS = 750;
 const OUT_MS = 850;
 const WAVE_MS = 1500;
@@ -51,6 +50,11 @@ const rgbOf = (color: string): Rgb => {
   return [red, green, blue];
 };
 /** Fading to this color without alpha, unlike to "transparent", leaves no dark edge. */
+/** The same numbers every time, so a page loaded again draws the same picture. */
+function numbers() {
+  let last = 1;
+  return () => (last = (last * 16807) % 2147483647) / 2147483647;
+}
 const tint = ([red, green, blue]: Rgb, alpha: number) => `rgb(${red} ${green} ${blue} / ${alpha})`;
 
 /** A soft dot of light, painted once per color. */
@@ -86,7 +90,6 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
   let dust: Array<{ angle: number; r: number; size: number; speed: number; second: boolean; phase: number }> = [];
   let runs: Run[] = [];
   let frame = 0;
-  let began = 0;
   let hovered: string | null = null;
   const pointer = { x: 0, y: 0, toX: 0, toY: 0 };
 
@@ -126,19 +129,21 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
     }
     under!.setTransform(scale, 0, 0, scale, 0, 0);
     over!.setTransform(scale, 0, 0, scale, 0, 0);
+    const random = numbers();
     dust = Array.from({ length: Math.round(Math.min(900, 260 + width * 0.75)) }, (_, i) => {
-      const r = 0.32 + 0.92 * Math.sqrt(Math.random());
+      const r = 0.32 + 0.92 * Math.sqrt(random());
       return {
         r,
         // Two arms, blurred, that wind outwards.
-        angle: (i % 2) * Math.PI + r * 3 + (Math.random() + Math.random() + Math.random() - 1.5) * 1.5,
-        size: 1.1 + Math.random() ** 6 * 3.2,
-        speed: 0.05 + Math.random() * 0.015,
-        second: Math.random() < 0.4,
-        phase: Math.random() * 6.28,
+        angle: (i % 2) * Math.PI + r * 3 + (random() + random() + random() - 1.5) * 1.5,
+        size: 1.1 + random() ** 6 * 3.2,
+        speed: 0.05 + random() * 0.015,
+        second: random() < 0.4,
+        phase: random() * 6.28,
       };
     });
-    if (still) draw(performance.now());
+    // In the same frame: a canvas is empty once its size is set.
+    draw(performance.now());
   }
 
   const px = ({ x, y }: Point) => ({ x: (x / 100) * width, y: bleed + (y / 100) * stage() });
@@ -185,16 +190,15 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
   function play(sent: string[], arrived: string[], now = performance.now()) {
     if (still) return;
     const { links } = current();
-    const at = Math.max(now, began + ENTER_MS * 0.8);
     for (const link of links)
       if (sent.includes(link.id))
-        runs.push({ at, ms: IN_MS, draw: (p) => comet(way(link), 1 - easeIn(p), 0.5 * (1 - p * 0.3)) });
+        runs.push({ at: now, ms: IN_MS, draw: (p) => comet(way(link), 1 - easeIn(p), 0.5 * (1 - p * 0.3)) });
     if (sent.length > 0) {
-      landed = at + IN_MS;
+      landed = now + IN_MS;
       runs.push({ at: landed, ms: WAVE_MS, draw: (p) => (wave = p) });
     }
     // Confirmed sooner than the light gets there, which would look like it arrived before it was sent.
-    for (const link of links) if (arrived.includes(link.id)) send(link, Math.max(at, landed + 120));
+    for (const link of links) if (arrived.includes(link.id)) send(link, Math.max(now, landed + 120));
   }
 
   function send(link: OrbitLink, at: number) {
@@ -221,8 +225,8 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
 
   function draw(now: number) {
     const { links, center, reach } = current();
-    const time = now / 1000;
-    const enter = still ? 1 : easeOut(clamp((now - began) / ENTER_MS));
+    // By the clock, so a page loaded again goes on where it was.
+    const time = (performance.timeOrigin + now) / 1000;
     const middle = px(center);
     const radius = { x: (reach.x / 100) * width, y: (reach.y / 100) * stage() };
     if (frame % 20 === 0) readColors();
@@ -240,15 +244,15 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
     // The account's own light, breathing.
     const breath = 1 + 0.06 * Math.sin(time * 1.1);
     const quiet = palette.dark ? 1 : 0.45;
-    dot(under!, palette.soft, middle, core * 4.4 * breath * enter, (0.5 + flash * 0.4) * quiet);
-    dot(under!, palette.hot, middle, core * (2.6 + flash * 1) * breath * enter, (0.45 + flash * 0.55) * quiet);
+    dot(under!, palette.soft, middle, core * 4.4 * breath, (0.5 + flash * 0.4) * quiet);
+    dot(under!, palette.hot, middle, core * (2.6 + flash * 1) * breath, (0.45 + flash * 0.55) * quiet);
 
     // The disc: seen from above at a slant, nearer at the bottom.
     for (const { angle, r, size, speed, second, phase } of dust) {
-      const turn = angle + time * speed + (1 - enter) * 2.5;
+      const turn = angle + time * speed;
       const depth = (Math.sin(turn) + 1) / 2;
       const near = Math.max(0, 1 - Math.abs(r - front) / 0.16) * strength;
-      const far = r * (0.35 + 0.65 * enter) + near * 0.07;
+      const far = r + near * 0.07;
       const at = {
         x: middle.x + Math.cos(turn) * far * radius.x + pointer.x * (depth - 0.4) * 14,
         y: middle.y + Math.sin(turn) * far * radius.y + pointer.y * (depth - 0.4) * 9,
@@ -260,7 +264,7 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
         second ? palette.soft : palette.hot,
         at,
         size * (0.9 + depth * 0.7) * (1 + near * 0.8),
-        (0.25 + depth * 0.65) * twinkle * edge * enter * (palette.dark ? 1 : 0.7) + near * 0.8 * edge,
+        (0.25 + depth * 0.65) * twinkle * edge * (palette.dark ? 1 : 0.7) + near * 0.8 * edge,
       );
     }
 
@@ -277,10 +281,10 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
       depth.addColorStop(0, tint(palette.second, alpha * 0.3));
       depth.addColorStop(1, tint(palette.accent, alpha));
       under!.strokeStyle = depth;
-      under!.globalAlpha = enter;
+      under!.globalAlpha = 1;
       under!.lineWidth = 1;
       under!.beginPath();
-      under!.arc(0, 0, r * radius.x, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * enter);
+      under!.arc(0, 0, r * radius.x, 0, 2 * Math.PI);
       under!.stroke();
     }
     if (strength > 0 && front > 0.05) {
@@ -300,11 +304,10 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
 
     for (const link of links) {
       const path = way(link);
-      const reached = Math.max(0.01, enter);
       const strong = hovered === link.id;
       under!.beginPath();
       for (let i = 0; i <= 28; i++) {
-        const { x, y } = path((i / 28) * reached);
+        const { x, y } = path(i / 28);
         if (i === 0) under!.moveTo(x, y);
         else under!.lineTo(x, y);
       }
@@ -349,13 +352,13 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
       const trail = (((spin - a) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
       ctx.strokeStyle = tint(near > -0.2 ? palette.accent : palette.second, 1);
       ctx.lineWidth = 1 + (near + 1) * 0.9;
-      ctx.globalAlpha = clamp(0.32 + 0.2 * near + 0.6 * Math.exp(-trail * 1.6) + flash * 0.5) * enter;
+      ctx.globalAlpha = clamp(0.32 + 0.2 * near + 0.6 * Math.exp(-trail * 1.6) + flash * 0.5);
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
       ctx.lineTo(q.x, q.y);
       ctx.stroke();
     }
-    dot(Math.sin(spin) > 0 ? over! : under!, palette.hot, onRing(spin), 7 + 2 * Math.sin(spin), enter);
+    dot(Math.sin(spin) > 0 ? over! : under!, palette.hot, onRing(spin), 7 + 2 * Math.sin(spin), 1);
 
     under!.globalCompositeOperation = palette.dark ? "lighter" : "source-over";
     wave = null;
@@ -365,7 +368,6 @@ function start(back: HTMLCanvasElement, front: HTMLCanvasElement, current: () =>
 
   let handle = 0;
   const loop = (now: number) => {
-    began ||= now;
     if (width > 0) draw(now);
     frame++;
     handle = requestAnimationFrame(loop);
