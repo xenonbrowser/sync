@@ -275,7 +275,7 @@ export function LegalFooter({ container = false }: { container?: boolean }) {
         <p className="m-0 inline">
           {t("layout.copyright")} {t("layout.gplStatement")}
         </p>{" "}
-        <nav aria-label={t("layout.legalNavigation")} className="inline space-x-3 rtl:space-x-reverse">
+        <nav aria-label={t("layout.legalNavigation")} className="inline space-x-3">
           <a data-xn-link="muted" href={appAssetUrl("LICENSE")}>
             {t("layout.licenseLink")}
           </a>

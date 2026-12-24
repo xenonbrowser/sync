@@ -627,6 +627,13 @@ async function verifyPageRuntime(page, { expectedPathPrefix = "/", expectNotice 
           if (!licenseLink) errs.push(`Footer missing License link for ${prefix}LICENSE`);
           if (!noticesLink) errs.push(`Footer missing Notices link for ${prefix}NOTICE.md`);
           if (!sourceLink) errs.push("Footer missing Source code link");
+          // Where one link ends and the next begins. A link can wrap onto a second line.
+          const lines = [licenseLink, noticesLink, sourceLink].filter(Boolean).map((l) => [...l.getClientRects()]);
+          lines.slice(1).forEach(([box], i) => {
+            const before = lines[i].at(-1);
+            const gap = Math.max(box.left - before.right, before.left - box.right);
+            if (box.top === before.top && gap < 4) errs.push(`Footer links ${i + 1} and ${i + 2} are ${gap}px apart`);
+          });
         }
       }
 
@@ -1093,19 +1100,31 @@ async function run() {
             await portal("sign-in-desktop-dark", { page: null, colorScheme: "dark" });
             await portal("sign-in-rtl-ar-desktop-light", { page: null, lang: "ar" });
             await portal("setup-desktop-dark", { state: "setup", colorScheme: "dark" });
-            await portal("overview-desktop-light", {
-              state: "ready",
-              // The browser keeps the old page until the first frame. An empty one is a flash.
-              afterSignIn: async (p) => {
-                await p.addInitScript(() =>
-                  requestAnimationFrame(() => (window.firstFrame = !!document.querySelector("#sync-state"))),
-                );
-                await p.reload();
-                await p.locator("#sync-state").waitFor({ timeout: 15_000 });
-                if (!(await p.evaluate(() => window.firstFrame)))
-                  failures.push("[hosted-reload] the first frame after a reload is empty");
-              },
-            });
+            // The browser keeps the old page until the first frame. An empty one is a flash.
+            for (const lang of ["en", "ar"])
+              await portal(`overview-${lang === "en" ? "" : "rtl-ar-"}desktop-light`, {
+                lang,
+                afterSignIn: async (p) => {
+                  if (lang === "ar")
+                    // To another language and back, so the browser must keep the one in use, not the last fetched.
+                    for (const [from, to] of [
+                      ["ar", "de"],
+                      ["de", "ar"],
+                    ]) {
+                      await p.getByRole("button", { name: translate(from, "layout.account") }).click();
+                      await p.getByRole("menuitem", { name: translate(from, "common.language") }).click();
+                      await p.getByRole("menuitemradio", { name: { de: "Deutsch", ar: "العربية" }[to] }).click();
+                      await p.locator(`html[lang="${to}"]`).waitFor({ timeout: 10_000 });
+                    }
+                  await p.addInitScript(() =>
+                    requestAnimationFrame(() => (window.firstFrame = !!document.querySelector("#sync-state"))),
+                  );
+                  await p.reload();
+                  await p.locator("#sync-state").waitFor({ timeout: 15_000 });
+                  if (!(await p.evaluate(() => window.firstFrame)))
+                    failures.push(`[hosted-reload] the first frame after a reload is empty (${lang})`);
+                },
+              });
             for (const { id } of VIEWPORT_MATRIX)
               await portal(`overview-full-${id}`, {
                 state: "busy",
