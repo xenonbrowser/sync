@@ -226,7 +226,8 @@ project has no people, sessions or event sequences to build them from.
 - **Rate-limited requests.** Only full rate windows are counted, so a
   flood of refused requests cannot add writes.
 - **External availability.** The heartbeat shows the scheduler ran. Whether
-  clients could reach the service belongs to the public status page.
+  clients could reach the service belongs to the public status page. The
+  [self-checks](deployment.md#service-health) it reads are not counted here.
 - **Exact or small numbers.** Values are rounded down to tens, and nothing
   is sent while the deployment has fewer than 10 accounts.
 

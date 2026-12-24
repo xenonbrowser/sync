@@ -82,6 +82,13 @@ export const point = v.object({
   createdAt: v.number(),
   lastRestoredAt: v.optional(v.number()),
 });
+export const healthComponent = v.union(
+  v.literal("sign-in"),
+  v.literal("sync"),
+  v.literal("storage"),
+  v.literal("email"),
+);
+export const healthState = v.union(v.literal("up"), v.literal("degraded"), v.literal("down"));
 export default defineSchema({
   operations: defineTable({ ...account, entry: record }).index("by_cursor", ["accountId", "entry.serverCursor"]),
   receipts: defineTable({ ...account, identity: v.string(), fingerprint: v.string() }).index("by_operation", [
@@ -305,6 +312,14 @@ export default defineSchema({
   ]),
   // `accounts` is the population when the day was sealed, the export gate.
   reports: defineTable({ day: v.number(), accounts: v.number() }).index("by_day", ["day"]),
+  // The latest result of each self-check (health.ts), and how many account
+  // codes Resend refused or did not answer since the last one of email.
+  health: defineTable({
+    component: healthComponent,
+    state: healthState,
+    measuredAt: v.number(),
+    failures: v.optional(v.number()),
+  }).index("by_component", ["component"]),
   // Progress of the sweep's bounded passes over stored bytes and old points.
   scans: defineTable({ name: v.union(v.literal("orphans"), v.literal("retention")), after: v.number() }).index(
     "by_name",

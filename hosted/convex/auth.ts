@@ -486,6 +486,34 @@ export const finishPasskeyLogin = internalMutation({
   },
 });
 
+// Every step of a passkey sign-in that needs no account, for the self-check (health.ts): a challenge that is stored and
+// used up, a lookup of its passkey, and a session with its signed access token. It never commits. It throws the token.
+export const rehearse = internalMutation({
+  args: { rpId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { rpId }): Promise<null> => {
+    const begun = await ctx.runMutation(internal.auth.beginPasskey, { purpose: "login", rpId });
+    if (typeof begun === "string") throw Error("No challenge");
+    const challengeDigest = await sha256Hex(begun.challenge);
+    if (!(await ceremonyOf(ctx.db, challengeDigest))) throw Error("The challenge was not stored");
+    const unknown = { authenticatorData: "", clientDataJSON: "", signature: "" };
+    await ctx.runMutation(internal.auth.finishPasskeyLogin, {
+      challengeDigest,
+      rpId,
+      expectedOrigin: "https://" + rpId,
+      response: { id: "AA", rawId: "AA", type: "public-key", clientExtensionResults: {}, response: unknown },
+    });
+    if (await ceremonyOf(ctx.db, challengeDigest)) throw Error("The challenge was not used up");
+    const { accessToken } = await ctx.runMutation(components.auth.public._internal_dangerous_signIn, {
+      claims: { method: "passkey", profile: {} },
+      componentPath: "authPasskey",
+      userId: "health",
+      ...authTtl,
+    });
+    throw new ConvexError(accessToken);
+  },
+});
+
 export const removePasskey = internalMutation({
   args: { sessionId: v.string(), accountId: v.string(), passkeyId: v.string() },
   returns: v.union(v.literal("denied"), v.literal("last"), v.literal("removed")),

@@ -299,7 +299,40 @@ chooses Xenon Account.
 
 The public status page, `status.xenonbrowser.com`, has its own repository,
 [`xenonbrowser/status`](https://github.com/xenonbrowser/status). Nothing here
-builds or deploys it.
+builds or deploys it. It reads the [service's health](#service-health) every
+minute.
+
+### Service health
+
+The managed service checks itself on a schedule. `GET /health` on the HTTP
+actions origin, for example `https://<deployment>.convex.site/health`, answers
+with the latest results and starts no check:
+
+```json
+{ "sign-in": "up", "sync": "up", "storage": "up", "email": "up" }
+```
+
+It needs no credential or `Origin`, and always answers `200` while the
+deployment runs.
+
+| Part | Runs every | Does |
+| --- | --- | --- |
+| `sign-in` | minute | Stores and uses up a passkey challenge, opens a session, and has the deployment accept its access token. The challenge and session are rolled back. |
+| `sync` | minute | Writes a synthetic change, reads it back in a later transaction and removes it. |
+| `storage` | 5 minutes | Stores a 1 KiB file, reads it back, compares it and deletes it. |
+| `email` | hour | Sends a code message to `delivered@resend.dev`, Resend's test address. Runs again within 5 minutes while email is down or account codes are failing. |
+
+- `up`: the last check passed.
+- `degraded`, only for `email`: the check passed, but Resend refused or did not
+  answer at least two account codes since the check before it. A code that
+  Resend calls invalid, for example to an address that cannot exist, does not count.
+- `down`: the check failed twice in a row, or its last result is older than
+  three of its intervals. Unset email settings also count as `down`.
+
+The deployment log names the step that failed and never the provider's text.
+The checks use no account, count in no [total](analytics.md) and spend no
+request or storage allowance. Each deployment's check messages do count toward
+the Resend account's quota: 24 a day, of 100 on Resend's free plan.
 
 ### Automated deployments
 
