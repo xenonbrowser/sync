@@ -92,6 +92,8 @@ test("a code arrives as text, HTML and a machine-readable header, with nothing t
   });
   expect(message.text).not.toMatch(/https?:/);
   expect(message.html).not.toMatch(/\/\/|href|url\(|<script/i);
+  // Gmail drops the whole style attribute of a line that holds a color or property it does not know.
+  expect(message.html).not.toMatch(/style="[^"]*(rgb|user-select)/);
   expect(String(message.html).match(/src="[^"]*"/g)).toEqual(['src="cid:logo"']);
 });
 
@@ -99,7 +101,13 @@ test("the message's colors are the design package's", () => {
   const css = readFileSync(createRequire(import.meta.url).resolve("@xenonbrowser/design/styles/tokens.css"), "utf8");
   for (const [theme, tokens] of Object.entries({ "app-light": colors.light, "app-dark-auto": colors.dark })) {
     const block = css.split(`theme-block:${theme}:start`)[1].split(`theme-block:${theme}:end`)[0];
-    for (const [name, value] of Object.entries(tokens)) expect(block).toContain(`--xn-color-${name}: ${value};`);
+    const { tint, ...copied } = tokens;
+    for (const [name, value] of Object.entries(copied)) expect(block).toContain(`--xn-color-${name}: ${value};`);
+    // The tint is the translucent accent as it looks on the surface.
+    const [, rgb, alpha] = /--xn-color-accent-subtle: rgb\(([\d ]+) \/ ([\d.]+)\);/.exec(block)!;
+    const surface = tokens.surface.match(/\w\w/g)!.map((hex) => parseInt(hex, 16));
+    const mixed = rgb.split(" ").map((c, i) => Math.round(+c * +alpha + surface[i] * (1 - +alpha)));
+    expect(tint).toBe("#" + mixed.map((c) => c.toString(16).padStart(2, "0")).join(""));
   }
 });
 
