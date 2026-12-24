@@ -2,7 +2,7 @@ name: Deploy Staging
 run-name: Deploy Staging ${{ inputs.sha || github.event.workflow_run.head_sha }}
 
 # "Hosted staging and production deployments" in RELEASES.md of MaudeCode/.github: each commit of main goes to the
-# managed service's staging environment once CI passes on it. The GitHub Scheduler reads the file name, the run title,
+# managed service's staging environment once CI passes on it. Pipeline reads the file name, the run title,
 # the `sha` input and the deploying job's name. docs/deployment.md, "Automated deployments", covers the setup.
 on:
   workflow_run:

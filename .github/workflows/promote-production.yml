@@ -2,7 +2,7 @@ name: Promote Production
 run-name: Promote Production ${{ inputs.sha }}
 
 # "Hosted staging and production deployments" in RELEASES.md of MaudeCode/.github: a commit staging already runs goes to
-# the managed service's production environment, only when someone dispatches it. The GitHub Scheduler reads the file
+# the managed service's production environment, only when someone dispatches it. Pipeline reads the file
 # name, the run title and the `sha` input. docs/deployment.md, "Automated deployments", covers the setup.
 on:
   workflow_dispatch:

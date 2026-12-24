@@ -274,7 +274,7 @@ test("Vercel protection bypass secrets reach only their own smoke check via curl
   assert.match(bad.output, /unsupported characters/);
 });
 
-// --- The workflow files, as GitHub and the GitHub Scheduler read them ---
+// --- The workflow files, as GitHub and Pipeline read them ---
 
 const workflow = (name) =>
   readFileSync(join(root, ".github/workflows", name), "utf8")

@@ -18,10 +18,10 @@ nothing to the managed service, and a deployment needs no tag.
 1. `deploy-staging.yml` deploys each commit of `main` to staging once CI
    passes on it.
 2. Check that commit on staging.
-3. Promote it: dispatch `promote-production.yml` with its full SHA from GitHub
-   Scheduler. It refuses a commit staging has not deployed.
+3. Promote it: dispatch `promote-production.yml` with its full SHA from
+   Pipeline. It refuses a commit staging has not deployed.
 
-GitHub Scheduler also dispatches `status-refresh.yml` every 10 minutes to keep
+Pipeline also dispatches `status-refresh.yml` every 10 minutes to keep
 the public status page current. The `hosted-staging` and `hosted-production`
 environments hold the credentials; see
 [automated deployments](deployment.md#automated-deployments) for their secrets
