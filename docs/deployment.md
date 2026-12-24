@@ -231,15 +231,21 @@ stops at the first failure:
 Vercel publishes the portal once the build has succeeded, so the service is
 never older than its portal, and a portal that does not build changes nothing.
 
-To set up the project, finish these settings before you connect the repository:
+To set up the project:
 
 1. Set the root directory to `web`, include source files outside it, and turn
    off the skipping of unaffected projects. A change in `hosted/` alone is
    outside the portal's dependencies and would otherwise deploy nothing.
 2. Create a custom environment named `staging` whose branch tracking follows
    `main`, and give it the staging domain.
-3. Set the production branch to a name nobody pushes to. While it is `main`,
-   every merge deploys to production.
+3. Set the production branch to `vercel-production`, a name nobody pushes to.
+   While it is `main`, every merge deploys to production; promotions build
+   commits of `main` whatever this setting says. Vercel offers the setting only
+   for a connected repository and a branch that exists, so connect it before
+   you add Production's deploy keys, create the branch, save the setting and
+   delete the branch again.
+   In the same Git settings, turn on `repository_dispatch` events. Without them
+   Vercel deploys to staging and tells no one, so no commit can be promoted.
 4. Set these variables separately for `staging` and Production:
 
    | Name | Value |
