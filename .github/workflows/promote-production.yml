@@ -56,11 +56,8 @@ jobs:
           CONVEX_LEDGER_DEPLOY_KEY: ${{ secrets.CONVEX_LEDGER_DEPLOY_KEY }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ACCOUNT_BYPASS_SECRET: ${{ secrets.VERCEL_ACCOUNT_BYPASS_SECRET }}
-          VERCEL_STATUS_BYPASS_SECRET: ${{ secrets.VERCEL_STATUS_BYPASS_SECRET }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_ACCOUNT_PROJECT_ID: ${{ vars.VERCEL_ACCOUNT_PROJECT_ID }}
-          VERCEL_STATUS_PROJECT_ID: ${{ vars.VERCEL_STATUS_PROJECT_ID }}
           CONVEX_CLOUD_URL: ${{ vars.CONVEX_CLOUD_URL }}
           ACCOUNT_PORTAL_URL: ${{ vars.ACCOUNT_PORTAL_URL }}
-          STATUS_PAGE_URL: ${{ vars.STATUS_PAGE_URL }}
-        run: .github/scripts/deploy-hosted.sh all
+        run: .github/scripts/deploy-hosted.sh

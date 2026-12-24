@@ -21,8 +21,7 @@ nothing to the managed service, and a deployment needs no tag.
 3. Promote it: dispatch `promote-production.yml` with its full SHA from
    Pipeline. It refuses a commit staging has not deployed.
 
-Pipeline also dispatches `status-refresh.yml` every 10 minutes to keep
-the public status page current. The `hosted-staging` and `hosted-production`
+The `hosted-staging` and `hosted-production`
 environments hold the credentials; see
 [automated deployments](deployment.md#automated-deployments) for their secrets
 and variables, the deployment order and what to do after a failure.

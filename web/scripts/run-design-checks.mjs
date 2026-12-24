@@ -17,14 +17,10 @@ import { launchPinnedBrowser, runDesignChecks, VIEWPORT_MATRIX } from "@xenonbro
 import designCheckConfig from "../design-check.config.mjs";
 import { installHandoffReceiver } from "../design-check/handoff-receiver.ts";
 import { vercelResponse } from "../design-check/vercel.ts";
-import { NOW as NOW_ISO, STATES } from "../status/fixtures.ts";
-import statusVercel from "../status/vercel.json" with { type: "json" };
-import { buildStatus } from "./build-status.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = resolve(__dirname, "..");
 const REPORT_ROOT = join(WEB_DIR, "dist-design-check");
-const STATIC_ROOT = join(REPORT_ROOT, "static-fixture");
 const SCREENSHOT_DIR = join(REPORT_ROOT, "screenshots");
 
 const MIME_TYPES = {
@@ -188,9 +184,8 @@ function mimeType(filePath) {
   return MIME_TYPES[extname(filePath).toLowerCase()] ?? "application/octet-stream";
 }
 
-/** Serves a build as Vercel would under a vercel.json: web/vercel.json for the
- * hosted portal, web/status/vercel.json for the status page. */
-function vercelHandler(rootAbs, config) {
+/** Serves the hosted portal's build as Vercel would under web/vercel.json. */
+function vercelHandler(rootAbs) {
   const fileFor = (path) => {
     const candidate = resolve(rootAbs, `.${path}`);
     return candidate.startsWith(`${rootAbs}${sep}`) && existsSync(candidate) && statSync(candidate).isFile()
@@ -198,7 +193,7 @@ function vercelHandler(rootAbs, config) {
       : null;
   };
   return (rawPath, res) => {
-    const { file, headers } = vercelResponse(rawPath, (path) => fileFor(path) !== null, config);
+    const { file, headers } = vercelResponse(rawPath, (path) => fileFor(path) !== null);
     const filePath = file && fileFor(file);
     if (!filePath) {
       res.writeHead(404, { "content-type": "text/plain; charset=utf-8", ...headers });
@@ -213,7 +208,7 @@ function vercelHandler(rootAbs, config) {
 function startDashboardServer(distDir, basePath = "/", { vercel = false } = {}) {
   const rootAbs = resolve(distDir);
   const normalizedBase = basePath === "/" ? "/" : `${basePath.replace(/\/+$/, "")}/`;
-  const vercelServe = vercel && vercelHandler(rootAbs, vercel === true ? undefined : vercel);
+  const vercelServe = vercel && vercelHandler(rootAbs);
 
   const server = createServer((req, res) => {
     const rawPath = decodeURIComponent((req.url ?? "/").split("?")[0]);
@@ -623,15 +618,11 @@ async function run() {
   rmSync(SCREENSHOT_DIR, { recursive: true, force: true });
   mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
-  // 1. Build the status page in each public state (web/status/fixtures.ts) for @xenonbrowser/design/check
-  rmSync(STATIC_ROOT, { recursive: true, force: true });
-  for (const state of Object.keys(STATES)) await buildStatus({ outDir: join(STATIC_ROOT, "status", state), state });
-
   const sharedBrowser = await launchPinnedBrowser({ cwd: WEB_DIR });
   const failures = [];
 
   try {
-    // 2. Run @xenonbrowser/design/check on static status entry + web/src source audit
+    // 1. Audit the web/ sources with @xenonbrowser/design/check
     const designReport = await runDesignChecks(designCheckConfig, {
       cwd: WEB_DIR,
       sharedBrowser: { browser: sharedBrowser.browser, info: sharedBrowser.info },
@@ -645,60 +636,7 @@ async function run() {
       );
     }
 
-    // Each status state at every viewport, served under web/status/vercel.json with
-    // every other host unreachable, as when the account service and portal are down.
-    for (const state of Object.keys(STATES)) {
-      const statusServer = await startDashboardServer(join(STATIC_ROOT, "status", state), "/", {
-        vercel: statusVercel,
-      });
-      try {
-        for (const vp of VIEWPORT_MATRIX) {
-          for (const theme of vp.id === "desktop" || vp.id === "duo-cover-portrait" ? ["dark", "light"] : ["dark"]) {
-            const label = `status-${state}-${vp.id}-${theme}`;
-            const blocked = [];
-            const ctx = await sharedBrowser.browser.newContext({
-              viewport: { width: vp.width, height: vp.height },
-              deviceScaleFactor: vp.deviceScaleFactor,
-              hasTouch: vp.hasTouch,
-              isMobile: vp.isMobile,
-              colorScheme: theme,
-            });
-            await ctx.addInitScript((iso) => {
-              const fixed = Date.parse(iso);
-              Date.now = () => fixed;
-            }, NOW_ISO);
-            await attachOfflineAndSyntheticApi(ctx, statusServer.port, { signedIn: false }, blocked);
-            const page = await ctx.newPage();
-            const errors = [];
-            page.on("console", (msg) => msg.type() === "error" && errors.push(msg.text()));
-            page.on("pageerror", (err) => errors.push(err.message));
-            await page.goto(`${statusServer.origin}/`, { waitUntil: "networkidle" });
-            await page.evaluate(() => document.fonts.ready);
-            const seen = await page.evaluate(() => ({
-              unbounded: [...document.fonts].some(
-                (face) => face.family.replaceAll('"', "").toLowerCase() === "unbounded" && face.status === "loaded",
-              ),
-              styled: getComputedStyle(document.body).getPropertyValue("--xn-color-text").trim() !== "",
-              headline: document.getElementById("status-headline")?.textContent ?? "",
-              rows: document.querySelectorAll(".xn-status-row [data-xn-badge]").length,
-              stale: !document.getElementById("status-stale")?.hidden,
-            }));
-            if (!seen.unbounded) failures.push(`[${label}] Unbounded did not load`);
-            if (!seen.styled) failures.push(`[${label}] Xenon Design tokens did not apply`);
-            if (!seen.headline || seen.rows !== 4) failures.push(`[${label}] headline or service rows missing`);
-            if (seen.stale !== (state === "stale")) failures.push(`[${label}] out-of-date notice is wrong`);
-            if (blocked.length) failures.push(`[${label}] Blocked external requests: ${blocked.join(", ")}`);
-            for (const error of errors) failures.push(`[${label}] ${error}`);
-            await page.screenshot({ path: join(SCREENSHOT_DIR, `${label}.png`), fullPage: true });
-            await ctx.close();
-          }
-        }
-      } finally {
-        await statusServer.close();
-      }
-    }
-
-    // 3. Always build current dashboard source into an isolated temp directory, then audit under production CSP at `/`
+    // 2. Always build current dashboard source into an isolated temp directory, then audit under production CSP at `/`
     const rootTmp = mkdtempSync(join(tmpdir(), "xenon-sync-root-"));
     try {
       execFileSync("pnpm", ["exec", "vite", "build", "--outDir", rootTmp], {
@@ -1188,7 +1126,7 @@ async function run() {
       rmSync(rootTmp, { recursive: true, force: true });
     }
 
-    // 4. Subpath build & verification (/sync/) with network disabled
+    // 3. Subpath build & verification (/sync/) with network disabled
     const subpathTmp = mkdtempSync(join(tmpdir(), "xenon-sync-subpath-"));
     try {
       execFileSync("pnpm", ["exec", "vite", "build", "--outDir", subpathTmp], {

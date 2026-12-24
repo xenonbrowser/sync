@@ -18,5 +18,5 @@
     },
     "types": ["vite/client"]
   },
-  "include": ["src", "status"]
+  "include": ["src"]
 }

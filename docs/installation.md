@@ -19,7 +19,7 @@ them on its own ([protocol §18.6](protocol.md#186-switching-services)).
 | Where data lives | Your PostgreSQL or SQLite database and file store | Convex, with restore points in Convex File Storage |
 | Backups | Yours to take, copy and restore | Daily, including encrypted files, kept 7 days |
 | Analytics | None | Aggregate daily totals to PostHog ([details](analytics.md)) |
-| Other services | None | Convex, Vercel (account portal and status page), Resend (email codes), PostHog |
+| Other services | None | Convex, Vercel (account portal), Resend (email codes), PostHog |
 
 Either way your data is encrypted on your devices and the server stores
 only ciphertext ([privacy](../PRIVACY.md)). A self-hosted server needs no

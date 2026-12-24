@@ -1,7 +1,7 @@
 // `pnpm --dir web run design:update`: the one updater for the workspace's
 // @xenonbrowser/design pin (CONTRIBUTING.md, "Design updates"). Every workspace
 // package that uses the design package names `catalog:`, so one pin in
-// pnpm-workspace.yaml serves the dashboard, the account portal, the status page
+// pnpm-workspace.yaml serves the dashboard, the account portal
 // and both extension packages. It selects the newest stable design release with the
 // package's shared update-proposal check and reports it. With --write it pins
 // that release's full source commit, regenerates pnpm-lock.yaml with
@@ -103,13 +103,13 @@ ${changed.length ? changed.join("\n") : "None. The release ships the same files.
 
 ## Checks
 
-- CI runs the web, hosted, extension and js suites. \`pnpm --dir web run design:check\` covers the dashboard, the
-  account portal and the status page offline at every viewport. \`pnpm --dir extension run design:check\` covers the
+- CI runs the web, hosted, extension and js suites. \`pnpm --dir web run design:check\` covers the dashboard and
+  the account portal offline at every viewport. \`pnpm --dir extension run design:check\` covers the
   Chromium and Firefox extension packages offline.
 - Build the single-container image (\`docker buildx bake\`) and run \`standalone/check.sh <screenshot directory>\`: the
   dashboard's styles, fonts and images load with every other host unreachable, and the served design bundle matches
   the pin.
-- Attach the dashboard, account portal, status page and extension screenshots from these runs here before merging.
+- Attach the dashboard, account portal and extension screenshots from these runs here before merging.
 
 ## Hold or roll back
 
