@@ -85,17 +85,28 @@ function code() {
   return String(n[0] % 1_000_000).padStart(6, "0");
 }
 
-async function deliver(mail: NonNullable<ReturnType<typeof sender>>, to: string, secret: string, key: string) {
+// Resend answers 400 and 422 to a message it finds invalid, such as one to an address that cannot exist. Only
+// "failed" speaks against the service.
+export async function deliver(
+  mail: NonNullable<ReturnType<typeof sender>>,
+  to: string,
+  secret: string,
+  key: string,
+): Promise<"sent" | "invalid" | "failed"> {
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
     headers: { Authorization: "Bearer " + mail.apiKey, "Content-Type": "application/json", "Idempotency-Key": key },
     body: JSON.stringify({ from: mail.from, to: [to], ...codeMessage(secret, relyingParty()!.id) }),
-  });
+  }).catch(() => null);
   // The reply is the same either way, so the log is the only sign of a message that was not accepted.
-  if (!response.ok) console.error("Resend refused an account code with status " + response.status);
-  await response.body?.cancel();
+  if (!response) console.error("Resend did not answer for an account code");
+  else if (!response.ok) console.error("Resend refused an account code with status " + response.status);
+  // Resend's answer is in the status. A body that breaks off must not turn into a denial, which only a known address gets.
+  await response?.body?.cancel().catch(() => {});
+  if (response?.ok) return "sent";
+  return response?.status === 400 || response?.status === 422 ? "invalid" : "failed";
 }
 
 export function findEmail(db: DatabaseReader, accountId: string) {
@@ -303,10 +314,8 @@ export async function emailRoute(ctx: ActionCtx, path: string, body: Record<stri
     if (result === "denied") return null;
     if (result === "limited") return status("limited", 429);
     // An unknown or failed delivery keeps the same response. The issued code stays valid until expiry.
-    if (result.deliver)
-      await deliver(mail, address.deliver, secret, digested).catch(() =>
-        console.error("Resend did not answer for an account code"),
-      );
+    if (result.deliver && (await deliver(mail, address.deliver, secret, digested)) === "failed")
+      await ctx.runMutation(internal.health.codeFailed, {}).catch(() => null);
     return Response.json({ challenge: handle, expiresAt: result.expiresAt });
   }
   if (typeof challenge !== "string" || !id.test(challenge) || typeof entered !== "string" || !/^\d{6}$/.test(entered))

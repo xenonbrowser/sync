@@ -25,13 +25,17 @@ beforeEach(() => {
 // which models delivery with an unknown outcome. No real mail is sent.
 function mailbox() {
   const sent: Array<{ to: string; code: string; message: Record<string, unknown> }> = [];
-  const box = { sent, failure: undefined as undefined | "throw" | "status" };
+  const box = { sent, failure: undefined as undefined | "throw" | "status" | "body" };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     expect(String(url)).toBe("https://api.resend.com/emails");
     const message = JSON.parse(String(init!.body));
     sent.push({ to: message.to[0], code: /\b(\d{6})\b/.exec(message.text)![1], message });
     if (box.failure === "throw") throw Error("synthetic timeout for " + message.to[0]);
-    return new Response(JSON.stringify({ error: message.to[0] }), { status: box.failure ? 500 : 200 });
+    const cancel = () => {
+      throw Error("synthetic broken answer for " + message.to[0]);
+    };
+    const body = box.failure === "body" ? new ReadableStream({ cancel }) : JSON.stringify({ error: message.to[0] });
+    return new Response(body, { status: box.failure ? 500 : 200 });
   });
   return box;
 }
@@ -239,7 +243,7 @@ test("a code works once and expires after ten minutes", async () => {
   expect((await finish(t, late.challenge, last(box))).status).toBe(401);
 });
 
-test.each(["throw", "status"] as const)(
+test.each(["throw", "status", "body"] as const)(
   "ambiguous delivery (%s) is logged and keeps the response and both delivered codes usable",
   async (failure) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);

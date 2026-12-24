@@ -147,6 +147,7 @@ named as in [`hosted/convex/schema.ts`](hosted/convex/schema.ts):
 | `cleanup`, `scans` | Storage IDs of bytes waiting for removal, and the sweep's progress | Yes, no content | Removed |
 | `fences` | Random IDs of deleted accounts, removed devices, replaced kits and reset accounts, so a restored backup cannot bring them back | Yes | 35 days after the change, or longer if erasure is still running |
 | `windows`, `capacity` | Request counts per minute and service-wide totals, with no account in them | Yes | 1 minute, or kept as totals |
+| `health` | The latest result of each of the service's checks of itself, when it was measured, and how many code emails failed since. The checks use made-up data and no account | Yes | Replaced by the next check |
 | `metrics`, `reports` | Daily totals, such as accounts created or changes accepted, with no account, device or time finer than the day | Yes | 14 days |
 
 **Residual metadata.** Encryption hides content, not activity. The service

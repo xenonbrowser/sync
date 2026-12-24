@@ -285,11 +285,21 @@ type Syscall = (op: string, arg: never) => unknown;
 const outages: Array<() => void> = [];
 afterEach(() => outages.splice(0).forEach((heal) => heal()));
 
-// Fail File Storage below the service, the way a provider outage would. A
-// failed store keeps the first half of its bytes. Call the result to heal.
-export function failStorage(kind: "store" | "remove") {
+const faults = {
+  store: ["jsSyscall", "storage/storeBlob"],
+  read: ["jsSyscall", "storage/getBlob"],
+  remove: ["asyncSyscall", "1.0/storageDelete"],
+  // Only of synchronized changes, so the rest of the database keeps working.
+  append: ["asyncSyscall", "1.0/insert"],
+  erase: ["asyncSyscall", "1.0/remove"],
+} as const;
+
+// Fail File Storage or the database below the service, the way a provider
+// outage would. A failed store keeps the first half of its bytes. Call the
+// result to heal.
+export function failStorage(kind: keyof typeof faults) {
   const convex = (globalThis as unknown as { Convex: Record<string, Syscall> }).Convex;
-  const [name, target] = kind === "store" ? ["jsSyscall", "storage/storeBlob"] : ["asyncSyscall", "1.0/storageDelete"];
+  const [name, target] = faults[kind];
   const original = Object.getOwnPropertyDescriptor(convex, name)!;
   const heal = () => Object.defineProperty(convex, name, original);
   outages.push(heal);
@@ -298,7 +308,8 @@ export function failStorage(kind: "store" | "remove") {
     get: () => {
       const call = original.get!.call(convex) as Syscall;
       return (op: string, arg: { blob: Blob }) => {
-        if (op !== target) return call(op, arg as never);
+        if (op !== target || ((kind === "append" || kind === "erase") && !JSON.stringify(arg).includes("operations")))
+          return call(op, arg as never);
         return (async () => {
           if (kind === "store") await call(op, { ...arg, blob: arg.blob.slice(0, arg.blob.size >> 1) } as never);
           throw Error("storage unavailable");

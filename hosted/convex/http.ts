@@ -12,6 +12,7 @@ import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { configuredProviders } from "./auth";
 import { emailRoute, emailTransport } from "./email";
+import { published } from "./health";
 import { requestNames, tallyFrom } from "./metrics";
 import { challengeMs, clientPaths, isOAuthProvider, relyingParty, routes, vaultPaths } from "./policy";
 import { vaultRoute } from "./vault";
@@ -382,4 +383,14 @@ for (const path of routes) {
 }
 // Reads the environment only: no caller data, row or count, so it is outside admission.
 serve("methods", "GET", () => Response.json({ email: !!emailTransport(), providers: configuredProviders() }));
+// For the public status page and anyone else: the latest self-checks, outside admission and any account.
+http.route({
+  path: "/health",
+  method: "GET",
+  handler: httpAction(async (ctx) =>
+    Response.json(published(await ctx.runQuery(internal.health.results, {}), Date.now()), {
+      headers: { "Cache-Control": "no-store" },
+    }),
+  ),
+});
 export default http;
