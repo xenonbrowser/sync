@@ -106,13 +106,6 @@ verified: complete keyboard operation of every screen, screen reader output of
 every screen, colour contrast, zoom/reflow, and right-to-left layout of every
 screen. Report anything you find.
 
-The status page for the managed service is in English only. Each service
-and incident states its condition in words beside its icon and color. Every
-state of it is checked automatically for keyboard focus, contrast, 200% text,
-right-to-left layout, reduced motion and the phone and iPhone Duo viewports
-(`pnpm --dir web run design:check`); its screen reader output has not been
-verified with a screen reader.
-
 The extension's popup and approval pages are checked automatically in
 Chromium and Firefox for keyboard focus, accessible names, 200% text,
 right-to-left layout and light and dark themes, and in Chromium for contrast

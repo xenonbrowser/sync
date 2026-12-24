@@ -34,7 +34,6 @@
       "paths": [
         ".github/workflows/deploy-staging.yml",
         ".github/workflows/promote-production.yml",
-        ".github/workflows/status-refresh.yml",
         ".github/scripts/check-deploy-commit.sh",
         ".github/scripts/deploy-hosted.sh"
       ],

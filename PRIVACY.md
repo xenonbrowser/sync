@@ -181,7 +181,7 @@ Daily totals have no account identifier to trace or remove.
 
 ## Providers of the managed service
 
-The account portal and status page are separate from the account API.
+The account portal is separate from the account API.
 Serving requests requires network information such as an IP address.
 Application retention limits do not determine how long providers keep
 edge, diagnostic or abuse-prevention records.
@@ -189,7 +189,7 @@ edge, diagnostic or abuse-prevention records.
 | Provider | What it processes | Retention |
 | --- | --- | --- |
 | [Convex](https://www.convex.dev/legal/privacy) | Account service and encrypted files in Northern Virginia, US. Cloudflare handles incoming traffic. | [Daily backups](https://docs.convex.dev/database/backup-restore) expire after 7 days. Request and edge log retention remains _to be confirmed_. |
-| [Vercel](https://vercel.com/legal/privacy-notice) | Serves the portal and status files over its global network. The portal sends account requests directly to Convex. | Request and IP log retention remains _to be confirmed_. |
+| [Vercel](https://vercel.com/legal/privacy-notice) | Serves the portal's files over its global network. The portal sends account requests directly to Convex. | Request and IP log retention remains _to be confirmed_. |
 | [Resend](https://resend.com/security/gdpr) | Processes recipients, messages and delivery logs in the US. TypeSafe checks a sample for spam and phishing without retaining it. | Messages and logs last 30 days. Resend reports 7-day backups. Hard bounces and complaints can leave an address on its [suppression list](https://resend.com/changelog/suppression-list-support) until removed. |
 | [PostHog](https://posthog.com/docs/privacy/data-storage) | Receives aggregate events in its US region. | The event retention setting is 12 months. Older events are removed during monthly cleanup. Existing event backups can persist for about two more weeks. |
 
@@ -201,15 +201,9 @@ See [Convex](https://www.convex.dev/legal/subprocessors),
 [Resend](https://resend.com/legal/subprocessors) and
 [PostHog](https://posthog.com/subprocessors).
 
-## The status page
-
-The static page at `status.xenonbrowser.com` sets no cookies and runs no
-analytics. It stores your theme preference in your browser. During private
-testing Vercel requires a separate sign-in before serving the page.
-
 ## Analytics and tracking
 
-The extension, the dashboard, the account portal, the status page and a
+The extension, the dashboard, the account portal and a
 self-hosted server contain no analytics, telemetry, crash reporting or
 advertising code of any kind.
 

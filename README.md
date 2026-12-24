@@ -57,7 +57,7 @@ connecting the extension.
 | [Usage](docs/usage.md) | Extension popup, restore points, rulesets, web dashboard, passwords |
 | [Troubleshooting](docs/troubleshooting.md) | Common errors and fixes |
 | [Limitations](docs/limitations.md) | Known limits |
-| [Deployment](docs/deployment.md) | Operating a server: topology, proxy, config reference, backups, moving an installation; the managed service and its [status page](docs/deployment.md#status-page) |
+| [Deployment](docs/deployment.md) | Operating a server: topology, proxy, config reference, backups, moving an installation; the managed service |
 | [Architecture](docs/architecture.md) | Components, data flow, topology |
 | [Protocol](docs/protocol.md) | Sync protocol and REST/WebSocket API |
 | [Encryption](docs/encryption.md) | Key hierarchy and encryption envelope |

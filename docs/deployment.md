@@ -258,58 +258,13 @@ chooses Xenon Account.
 
 ### Status page
 
-`https://status.xenonbrowser.com` reports sign-in, synchronization, storage
-and email delivery for the managed service. It is static: each Vercel
-deployment runs the checks once and bakes the result into the page and
-`/status.json`, so readers never touch the account service and the page
-stays up while Convex or the portal is down. It loads nothing from another
-origin and runs no analytics.
-
-1. Create a second Vercel project for the repository with `web/status` as
-   its root directory. [`web/status/vercel.json`](../web/status/vercel.json)
-   installs the workspace, runs `pnpm run build:status` and sets the
-   security headers. Leave Web Analytics, Speed Insights and the toolbar off.
-2. Set `XENON_STATUS_CHECKS` to a JSON list of HTTPS checks, each naming its
-   component (`sign-in`, `sync`, `storage` or `email`). A check passes on a
-   2xx answer within ten seconds. The feed keeps only pass or fail and the
-   time: never the address, error or answer. For example, to check the
-   deployment's version query for sign-in and synchronization:
-
-   ```json
-   [
-     {"component": "sign-in", "url": "https://<deployment>.convex.cloud/api/query", "method": "POST", "body": {"path": "version:version", "args": {}, "format": "json"}},
-     {"component": "sync", "url": "https://<deployment>.convex.cloud/api/query", "method": "POST", "body": {"path": "version:version", "args": {}, "format": "json"}}
-   ]
-   ```
-
-   A component with no check shows **Unknown** unless an incident covers it.
-3. Refresh it by redeploying. A page whose feed is older than 15 minutes
-   tells readers it is out of date, so have Pipeline dispatch
-   [`status-refresh.yml`](../.github/workflows/status-refresh.yml) on `main`
-   every 10 minutes (`*/10 * * * *`). It rebuilds this page alone, from
-   `main`, with the settings under
-   [automated deployments](#automated-deployments). Its `environment` input
-   is `production` unless set to `staging`. A newer refresh replaces one under
-   way. That is 144 deployments a day, above the 100 that
-   [Vercel's Hobby plan](https://vercel.com/docs/limits) allows.
-
-Post incidents and their updates in
-[`web/status/incidents.json`](../web/status/incidents.json) and merge them to
-`main`; the next refresh publishes them. Each incident has an `id` slug, a `title`,
-an `impact` (`degraded` or `outage`), its `components` and `updates` (`at`
-in UTC, `state` of `investigating`, `identified`, `monitoring` or
-`resolved`, and a `message`). An open incident raises its components to its
-impact. Resolved ones stay listed for 14 days. The build refuses an
-incident that names an email address, identifier, network address, link or
-anything like a key, so write in general terms. `pnpm --dir web run
-build:status` builds the page locally into `web/status/dist`.
-
-Publishing the page, its DNS and its refresh schedule are launch decisions,
-like opening registration.
+The public status page, `status.xenonbrowser.com`, has its own repository,
+[`xenonbrowser/status`](https://github.com/xenonbrowser/status). Nothing here
+builds or deploys it.
 
 ### Automated deployments
 
-Three workflows deploy the managed service from GitHub Actions. They follow
+Two workflows deploy the managed service from GitHub Actions. They follow
 [Hosted staging and production deployments](https://github.com/MaudeCode/.github/blob/main/RELEASES.md#hosted-staging-and-production-deployments)
 and share [`deploy-hosted.sh`](../.github/scripts/deploy-hosted.sh).
 
@@ -317,19 +272,16 @@ and share [`deploy-hosted.sh`](../.github/scripts/deploy-hosted.sh).
 | --- | --- | --- |
 | [`deploy-staging.yml`](../.github/workflows/deploy-staging.yml) | when CI passes on `main`, or dispatched with a `sha` | that commit to staging |
 | [`promote-production.yml`](../.github/workflows/promote-production.yml) | only dispatched with a `sha` | a commit staging already deployed to production |
-| [`status-refresh.yml`](../.github/workflows/status-refresh.yml) | dispatched every 10 minutes by Pipeline | the [status page](#status-page) alone |
 
-The first two run the same steps and stop at the first failure:
+Both run the same steps and stop at the first failure:
 
 1. Type-check and deploy `hosted/`, then `hosted/ledger/` if its key is set.
 2. Ask the Convex deployment for `version:version` until it answers.
 3. Build and deploy the account portal, and check that `ACCOUNT_PORTAL_URL`
    serves that build.
-4. Build and deploy the status page, and check that `STATUS_PAGE_URL` serves
-   that build's feed or a newer one.
 
 A failure after step 1 leaves the new Convex functions running under the
-earlier sites. Fix the cause and dispatch the same commit again; every step is
+earlier portal. Fix the cause and dispatch the same commit again; every step is
 safe to repeat.
 
 To promote a commit, dispatch `promote-production.yml` with its full SHA, from
@@ -352,27 +304,22 @@ limit both to deployments from `main`. Each holds its own values:
 | --- | --- | --- |
 | `CONVEX_DEPLOY_KEY` | secret | Deploy key of the environment's account deployment. |
 | `CONVEX_LEDGER_DEPLOY_KEY` | secret, optional | Deployment-scoped key of its [deletion ledger](#independent-deletion-ledger). Unset skips the ledger. A project key or one of the account deployment is refused. |
-| `VERCEL_TOKEN` | secret | Vercel access token of the team that owns both projects. |
+| `VERCEL_TOKEN` | secret | Vercel access token of the team that owns the portal's project. |
 | `VERCEL_ACCOUNT_BYPASS_SECRET` | secret, optional | Vercel Deployment Protection bypass secret for the account portal while Vercel Authentication is enabled pre-launch; remove once public. |
-| `VERCEL_STATUS_BYPASS_SECRET` | secret, optional | Vercel Deployment Protection bypass secret for the status page while Vercel Authentication is enabled pre-launch; remove once public. |
 | `VERCEL_ORG_ID` | variable | Vercel team ID. |
 | `VERCEL_ACCOUNT_PROJECT_ID` | variable | Project ID of the [account portal](#account-portal), whose Root Directory is `web`. |
-| `VERCEL_STATUS_PROJECT_ID` | variable | Project ID of the [status page](#status-page), whose Root Directory is `web/status`. |
 | `CONVEX_CLOUD_URL` | variable | Convex deployment URL, `https://<deployment>.convex.cloud` or its custom domain. |
 | `ACCOUNT_PORTAL_URL` | variable | Public origin of the account portal. |
-| `STATUS_PAGE_URL` | variable | Public origin of the status page. |
 
 - Without `CONVEX_DEPLOY_KEY` or `VERCEL_TOKEN`, a staging run ends with a
-  notice and deploys nothing. Promotion and status refresh fail instead. Any
-  other missing value fails every workflow that needs it.
-- Give neither environment required reviewers. `hosted-staging` deploys every
-  green commit, and a status refresh would wait for an approval in
-  `hosted-production`.
-- `VITE_XENON_ACCOUNTS_URL` and `XENON_STATUS_CHECKS` stay in the Vercel
-  projects, for their Production environment. The build runs on the GitHub
-  runner and reads them through `vercel pull`, so do not save them as Secret
-  (Sensitive) variables, whose values Vercel does not show again.
-- Leave both Vercel projects unconnected to Git. A deployment of Vercel's own
+  notice and deploys nothing. Promotion fails instead. Any
+  other missing value fails both workflows.
+- Give `hosted-staging` no required reviewers: it deploys every green commit.
+- `VITE_XENON_ACCOUNTS_URL` stays in the Vercel project, for its Production
+  environment. The build runs on the GitHub runner and reads it through
+  `vercel pull`, so do not save it as a Secret (Sensitive) variable, whose
+  value Vercel does not show again.
+- Leave the Vercel project unconnected to Git. A deployment of Vercel's own
   would skip the order above.
 
 ### Independent deletion ledger

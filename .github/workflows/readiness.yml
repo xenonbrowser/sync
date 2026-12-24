@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   # The suites behind every other result: server and hosted publish the conformance outcomes, conformance gates the
-  # seven configurations, web builds and audits the dashboard, portal and status page, js lints the scripts.
+  # seven configurations, web builds and audits the dashboard and portal, js lints the scripts.
   ci:
     permissions:
       contents: read

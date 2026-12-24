@@ -245,7 +245,7 @@ the server's address and add that origin to the server's `CORS_ALLOWED_ORIGINS`.
 
 ### Design updates
 
-The dashboard, the Xenon Account portal, the status page, both extension
+The dashboard, the Xenon Account portal, both extension
 packages and the code email's color test (`hosted/`) share one `@xenonbrowser/design` pin: the `catalog:` entry in
 [`pnpm-workspace.yaml`](pnpm-workspace.yaml), set to the full source commit of a
 published design release. A later workspace package joins it by naming

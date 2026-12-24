@@ -46,7 +46,7 @@ from the single workspace `catalog:` pin in [`pnpm-workspace.yaml`](pnpm-workspa
   the same layer order. Style them with the `data-xn-*` controls and `--xn-*` tokens, build buttons and status lines with
   [`controls.ts`](extension/src/popup/controls.ts), and never inject a stylesheet into a visited page. Run
   `pnpm --dir extension run design:check` after changing them.
-- For independent static consumers (such as the status page), export the pinned static asset bundle via
+- For independent static consumers, export the pinned static asset bundle via
   `pnpm --dir web run design:static -- --out <dir>` instead of adding a second design dependency or requiring the
   dashboard API/auth runtime.
 - Keep authentication, recovery, encryption, and application state local to Sync.

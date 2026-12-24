@@ -13,7 +13,6 @@ dist/
 web/dist
 web/dist-design-static
 web/dist-design-check/
-web/status/dist/
 extension/dist/
 extension/dist-firefox/
 extension/dist-design-check/

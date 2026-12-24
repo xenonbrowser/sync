@@ -176,9 +176,7 @@ Chromium or Firefox browser of its own, against the real functions of `hosted/co
 library are stand-ins. A test can lose a reply, close a worker in the middle of a request or take a browser offline, and
 can read everything that was sent.
 
-The status page's feed, states and Vercel headers are tested in `web/status/status.test.ts`, and
-`design:check` builds it in each state of `web/status/fixtures.ts` and audits every one across the
-viewport matrix with every other host unreachable. `hosted/tests/privacy.test.ts` fails when
+`hosted/tests/privacy.test.ts` fails when
 [PRIVACY.md](../PRIVACY.md)'s inventory of the managed service and its tables differ.
 
 `pnpm run test:e2e` in `extension/` drives the built extension in two throwaway browser profiles against a local Compose

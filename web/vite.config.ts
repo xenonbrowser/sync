@@ -80,7 +80,7 @@ export default defineConfig(({ mode }) => ({
         test: {
           name: "unit",
           environment: "node",
-          include: ["src/**/*.test.ts", "status/**/*.test.ts"],
+          include: ["src/**/*.test.ts"],
         },
       },
       {

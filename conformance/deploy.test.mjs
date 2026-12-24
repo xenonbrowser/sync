@@ -105,7 +105,7 @@ test("only a commit whose Deploy Staging job succeeded may be promoted", (t) => 
 // Each stand-in logs its call and the credentials it could read.
 const record = `#!/usr/bin/env bash
 record() {
-  echo "$*\${CONVEX_DEPLOY_KEY:+ [convex $CONVEX_DEPLOY_KEY]}\${CONVEX_LEDGER_DEPLOY_KEY:+ [ledger]}\${VERCEL_TOKEN:+ [vercel]}\${VERCEL_ACCOUNT_BYPASS_SECRET:+ [account-bypass-env]}\${VERCEL_STATUS_BYPASS_SECRET:+ [status-bypass-env]}" >> "$LOG"
+  echo "$*\${CONVEX_DEPLOY_KEY:+ [convex $CONVEX_DEPLOY_KEY]}\${CONVEX_LEDGER_DEPLOY_KEY:+ [ledger]}\${VERCEL_TOKEN:+ [vercel]}\${VERCEL_ACCOUNT_BYPASS_SECRET:+ [account-bypass-env]}" >> "$LOG"
 }
 `;
 const tool = (name) => `${record}record "$(basename "$PWD"): ${name} $1"\n`;
@@ -115,12 +115,11 @@ record "vercel $3 $VERCEL_PROJECT_ID"
 case "$3" in
   pull)
     mkdir .vercel
-    [[ "$VERCEL_PROJECT_ID" == account ]] && root=web || root=web/status
+    [[ "$VERCEL_PROJECT_ID" == account ]] && root=web || root=site
     echo "{\\"settings\\":{\\"rootDirectory\\":\\"$root\\"}}" > .vercel/project.json ;;
   build)
     mkdir -p .vercel/output/static
-    echo '<script src="/assets/index-new.js"></script>' > .vercel/output/static/index.html
-    echo '{"generatedAt":"2026-01-01T00:10:00.000Z"}' > .vercel/output/static/status.json ;;
+    echo '<script src="/assets/index-new.js"></script>' > .vercel/output/static/index.html ;;
 esac
 `;
 const curl = `${record}
@@ -137,27 +136,23 @@ for arg in "$@"; do
   case "$arg" in
     https://convex.test/api/query) record "smoke convex$suffix"; cat convex.json ;;
     https://account.test/) record "smoke account$suffix"; cat account.html ;;
-    https://status.test/status.json) record "smoke status$suffix"; cat status.json ;;
   esac
 done
 `;
 const live = {
   "convex.json": JSON.stringify({ status: "success", value: { protocol: "xenon-sync", profile: "hosted" } }),
   "account.html": '<script src="/assets/index-new.js"></script>',
-  "status.json": JSON.stringify({ generatedAt: "2026-01-01T00:10:00.000Z" }),
 };
 const settings = {
   CONVEX_DEPLOY_KEY: "prod:service|a",
   VERCEL_TOKEN: "token",
   VERCEL_ORG_ID: "team",
   VERCEL_ACCOUNT_PROJECT_ID: "account",
-  VERCEL_STATUS_PROJECT_ID: "status",
   CONVEX_CLOUD_URL: "https://convex.test",
   ACCOUNT_PORTAL_URL: "https://account.test",
-  STATUS_PAGE_URL: "https://status.test/",
 };
 
-function deploy(t, target, { env = {}, serves = {} } = {}) {
+function deploy(t, { env = {}, serves = {} } = {}) {
   const files = {
     "bin/pnpm": pnpm,
     "bin/curl": curl,
@@ -166,18 +161,11 @@ function deploy(t, target, { env = {}, serves = {} } = {}) {
     "hosted/node_modules/.bin/tsc": tool("tsc"),
     "hosted/ledger/convex.json": "{}",
   };
-  return run(sandbox(t, { ...files, ...live, ...serves }), "deploy-hosted.sh", [target], { ...settings, ...env });
+  return run(sandbox(t, { ...files, ...live, ...serves }), "deploy-hosted.sh", [], { ...settings, ...env });
 }
 
-const statusDeploy = [
-  "vercel pull status [vercel]",
-  "vercel build status",
-  "vercel deploy status [vercel]",
-  "smoke status",
-];
-
-test("a deployment updates Convex, then the portal, then the status page, each with only its own credential", (t) => {
-  const { status, output, log } = deploy(t, "all", { env: { CONVEX_LEDGER_DEPLOY_KEY: "prod:ledger|b" } });
+test("a deployment updates Convex, then the portal, each with only its own credential", (t) => {
+  const { status, output, log } = deploy(t, { env: { CONVEX_LEDGER_DEPLOY_KEY: "prod:ledger|b" } });
   assert.equal(status, 0, output);
   assert.deepEqual(log, [
     "--dir hosted run typecheck",
@@ -189,12 +177,11 @@ test("a deployment updates Convex, then the portal, then the status page, each w
     "vercel build account",
     "vercel deploy account [vercel]",
     "smoke account",
-    ...statusDeploy,
   ]);
 });
 
 test("without a ledger key the ledger is left alone", (t) => {
-  const { status, log } = deploy(t, "all", { env: { CONVEX_LEDGER_DEPLOY_KEY: "" } });
+  const { status, log } = deploy(t, { env: { CONVEX_LEDGER_DEPLOY_KEY: "" } });
   assert.equal(status, 0);
   assert.deepEqual(
     log.filter((line) => line.includes("convex deploy")),
@@ -204,7 +191,7 @@ test("without a ledger key the ledger is left alone", (t) => {
 
 test("a ledger key that reaches the account deployment is refused before anything deploys", (t) => {
   for (const key of ["prod:service|b", "project:team:sync|b"]) {
-    const { status, output, log } = deploy(t, "all", { env: { CONVEX_LEDGER_DEPLOY_KEY: key } });
+    const { status, output, log } = deploy(t, { env: { CONVEX_LEDGER_DEPLOY_KEY: key } });
     assert.equal(status, 1);
     assert.match(output, /ledger's own deployment/);
     assert.deepEqual(log, []);
@@ -212,7 +199,7 @@ test("a ledger key that reaches the account deployment is refused before anythin
 });
 
 test("Vercel is not touched while Convex does not answer", (t) => {
-  const { status, log } = deploy(t, "all", { serves: { "convex.json": '{"status":"error"}' } });
+  const { status, log } = deploy(t, { serves: { "convex.json": '{"status":"error"}' } });
   assert.equal(status, 1);
   assert.ok(log.includes("smoke convex"));
   assert.deepEqual(
@@ -221,39 +208,26 @@ test("Vercel is not touched while Convex does not answer", (t) => {
   );
 });
 
-test("a site that still serves an earlier build fails the deployment", (t) => {
-  for (const [serves, error] of [
-    [{ "account.html": '<script src="/assets/index-old.js"></script>' }, /portal_serves_build/],
-    [{ "status.json": '{"generatedAt":"2026-01-01T00:00:00.000Z"}' }, /status_serves_build/],
-  ]) {
-    const { status, output } = deploy(t, "all", { serves });
-    assert.equal(status, 1);
-    assert.match(output, error);
-  }
+test("a portal that still serves an earlier build fails the deployment", (t) => {
+  const { status, output } = deploy(t, {
+    serves: { "account.html": '<script src="/assets/index-old.js"></script>' },
+  });
+  assert.equal(status, 1);
+  assert.match(output, /portal_serves_build/);
 });
 
-test("a project ID of the other site is refused before its deployment", (t) => {
-  const { status, output, log } = deploy(t, "status", { env: { VERCEL_STATUS_PROJECT_ID: "account" } });
+test("a project ID of another site is refused before its deployment", (t) => {
+  const { status, output, log } = deploy(t, { env: { VERCEL_ACCOUNT_PROJECT_ID: "marketing" } });
   assert.equal(status, 1);
   assert.match(output, /another Root Directory/);
-  assert.deepEqual(log, ["vercel pull account [vercel]"]);
+  assert.deepEqual(
+    log.filter((line) => line.startsWith("vercel")),
+    ["vercel pull marketing [vercel]"],
+  );
 });
 
-test("a status refresh deploys the status page alone, without Convex or portal settings", (t) => {
-  const unset = ["CONVEX_DEPLOY_KEY", "CONVEX_CLOUD_URL", "VERCEL_ACCOUNT_PROJECT_ID", "ACCOUNT_PORTAL_URL"];
-  const env = Object.fromEntries(unset.map((name) => [name, undefined]));
-  const { status, output, log } = deploy(t, "status", { env });
-  assert.equal(status, 0, output);
-  assert.deepEqual(log, statusDeploy);
-});
-
-test("Vercel protection bypass secrets reach only their own smoke check via curl stdin config", (t) => {
-  const { status, output, log } = deploy(t, "all", {
-    env: {
-      VERCEL_ACCOUNT_BYPASS_SECRET: "acct_secret_123",
-      VERCEL_STATUS_BYPASS_SECRET: "stat_secret_456",
-    },
-  });
+test("the Vercel protection bypass secret reaches only the portal's smoke check via curl stdin config", (t) => {
+  const { status, output, log } = deploy(t, { env: { VERCEL_ACCOUNT_BYPASS_SECRET: "acct_secret_123" } });
   assert.equal(status, 0, output);
   assert.deepEqual(log, [
     "--dir hosted run typecheck",
@@ -263,13 +237,9 @@ test("Vercel protection bypass secrets reach only their own smoke check via curl
     "vercel build account",
     "vercel deploy account [vercel]",
     'smoke account [cfg header = "x-vercel-protection-bypass: acct_secret_123"]',
-    "vercel pull status [vercel]",
-    "vercel build status",
-    "vercel deploy status [vercel]",
-    'smoke status [cfg header = "x-vercel-protection-bypass: stat_secret_456"]',
   ]);
 
-  const bad = deploy(t, "status", { env: { VERCEL_STATUS_BYPASS_SECRET: 'bad"value' } });
+  const bad = deploy(t, { env: { VERCEL_ACCOUNT_BYPASS_SECRET: 'bad"value' } });
   assert.equal(bad.status, 1);
   assert.match(bad.output, /unsupported characters/);
 });
@@ -330,8 +300,7 @@ test("Deploy Staging runs after CI on main or for a given commit, and skips with
     "environment: hosted-staging",
     "ref: ${{ inputs.sha || github.event.workflow_run.head_sha }}",
     "VERCEL_ACCOUNT_BYPASS_SECRET: ${{ secrets.VERCEL_ACCOUNT_BYPASS_SECRET }}",
-    "VERCEL_STATUS_BYPASS_SECRET: ${{ secrets.VERCEL_STATUS_BYPASS_SECRET }}",
-    "run: .github/scripts/deploy-hosted.sh all",
+    "run: .github/scripts/deploy-hosted.sh",
   ])
     assert.ok(deployJob.includes(line), line);
 });
@@ -352,36 +321,13 @@ test("Promote Production runs only for a given commit that staging deployed", ()
     "environment: hosted-production",
     "ref: ${{ inputs.sha }}",
     "VERCEL_ACCOUNT_BYPASS_SECRET: ${{ secrets.VERCEL_ACCOUNT_BYPASS_SECRET }}",
-    "VERCEL_STATUS_BYPASS_SECRET: ${{ secrets.VERCEL_STATUS_BYPASS_SECRET }}",
-    "run: .github/scripts/deploy-hosted.sh all",
+    "run: .github/scripts/deploy-hosted.sh",
   ])
     assert.ok(deployJob.includes(line), line);
 });
 
-test("Status refresh is dispatched, deploys main's status page and replaces a refresh under way", () => {
-  const yaml = workflow("status-refresh.yml");
-  assert.deepEqual(withoutDescription(under(yaml, "on")), [
-    "workflow_dispatch:",
-    "inputs:",
-    "environment:",
-    "type: choice",
-    "options: [production, staging]",
-    "default: production",
-  ]);
-  assert.deepEqual(under(yaml, "concurrency"), ["{ group: status-refresh, cancel-in-progress: true }"]);
-  const refresh = under(yaml, "refresh");
-  for (const line of [
-    "name: ${{ inputs.environment == 'staging' && 'hosted-staging' || 'hosted-production' }}",
-    "ref: main",
-    "VERCEL_STATUS_BYPASS_SECRET: ${{ secrets.VERCEL_STATUS_BYPASS_SECRET }}",
-    "run: .github/scripts/deploy-hosted.sh status",
-  ])
-    assert.ok(refresh.includes(line), line);
-  assert.ok(!refresh.some((line) => line.includes("VERCEL_ACCOUNT_BYPASS_SECRET")));
-});
-
 test("every deployment job is bounded, reads only, and pins its actions to a full commit", () => {
-  for (const name of ["deploy-staging.yml", "promote-production.yml", "status-refresh.yml"]) {
+  for (const name of ["deploy-staging.yml", "promote-production.yml"]) {
     const yaml = workflow(name);
     const uses = [...yaml.matchAll(/uses: (\S+)/g)].map(([, action]) => action);
     assert.ok(uses.length > 0);
