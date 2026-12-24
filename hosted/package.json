@@ -9,7 +9,7 @@
   "dependencies": {
     "@convex-dev/auth": "2.1.0",
     "@simplewebauthn/server": "14.2.0",
-    "convex": "1.51.2"
+    "convex": "1.52.0"
   },
   "devDependencies": {
     "@types/node": "^26.0.0",
