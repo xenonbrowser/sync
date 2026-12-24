@@ -1,0 +1,84 @@
+name: Deploy Staging
+run-name: Deploy Staging ${{ inputs.sha || github.event.workflow_run.head_sha }}
+
+# "Hosted staging and production deployments" in RELEASES.md of MaudeCode/.github: each commit of main goes to the
+# managed service's staging environment once CI passes on it. The GitHub Scheduler reads the file name, the run title,
+# the `sha` input and the deploying job's name. docs/deployment.md, "Automated deployments", covers the setup.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The full SHA of the commit on main to deploy.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check commit
+    # A fork's branch can be named main too, so a pull request's CI run is refused by its event.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-24.04
+    environment:
+      name: hosted-staging
+      deployment: false # reads the environment's secrets without recording a deployment
+    timeout-minutes: 5
+    outputs:
+      configured: ${{ steps.credentials.outputs.configured }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          SHA: ${{ inputs.sha || github.event.workflow_run.head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/check-deploy-commit.sh
+      - id: credentials
+        env:
+          CONFIGURED: ${{ secrets.CONVEX_DEPLOY_KEY != '' && secrets.VERCEL_TOKEN != '' }}
+        run: |
+          echo "configured=$CONFIGURED" >> "$GITHUB_OUTPUT"
+          if [[ "$CONFIGURED" != true ]]; then
+            echo "::notice::Nothing was deployed: hosted-staging needs both CONVEX_DEPLOY_KEY and VERCEL_TOKEN."
+          fi
+
+  deploy:
+    name: Deploy Staging # promote-production.yml looks for this name
+    needs: check
+    if: needs.check.outputs.configured == 'true'
+    runs-on: ubuntu-24.04
+    concurrency: { group: deploy-staging, cancel-in-progress: false }
+    environment: hosted-staging
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha || github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - run: pnpm install --frozen-lockfile
+      - env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          CONVEX_LEDGER_DEPLOY_KEY: ${{ secrets.CONVEX_LEDGER_DEPLOY_KEY }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_ACCOUNT_PROJECT_ID: ${{ vars.VERCEL_ACCOUNT_PROJECT_ID }}
+          VERCEL_STATUS_PROJECT_ID: ${{ vars.VERCEL_STATUS_PROJECT_ID }}
+          CONVEX_CLOUD_URL: ${{ vars.CONVEX_CLOUD_URL }}
+          ACCOUNT_PORTAL_URL: ${{ vars.ACCOUNT_PORTAL_URL }}
+          STATUS_PAGE_URL: ${{ vars.STATUS_PAGE_URL }}
+        run: .github/scripts/deploy-hosted.sh all

@@ -10,6 +10,23 @@ the pipeline is shaped this way, see
 
 Dispatch the Release workflow on main with the version tag and optional commit SHA. Preflight pins that commit and looks up each CI suite (`server`, `extension`, `web`, `js`) that a push or manual run of `ci.yml` already passed on it. The workflow runs every other suite on that commit, and any failure stops the release before anything publishes or is tagged. It then publishes the multi-architecture server and web images, and builds the Chromium and Firefox packages. Stable releases submit to the configured store listings. The final release job creates the tag and attaches the packages. Prerelease images use versioned tags only.
 
+## Deploy the managed service
+
+Hosted deployments and version releases are independent: a release deploys
+nothing to the managed service, and a deployment needs no tag.
+
+1. `deploy-staging.yml` deploys each commit of `main` to staging once CI
+   passes on it.
+2. Check that commit on staging.
+3. Promote it: dispatch `promote-production.yml` with its full SHA from GitHub
+   Scheduler. It refuses a commit staging has not deployed.
+
+GitHub Scheduler also dispatches `status-refresh.yml` every 10 minutes to keep
+the public status page current. The `hosted-staging` and `hosted-production`
+environments hold the credentials; see
+[automated deployments](deployment.md#automated-deployments) for their secrets
+and variables, the deployment order and what to do after a failure.
+
 ## First container publication
 
 GitHub Container Registry defaults new packages to private. After the first

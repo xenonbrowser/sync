@@ -289,7 +289,8 @@ both of those jobs publish across all
 [seven configurations](docs/testing.md#conformance-across-configurations).
 The shared fixtures, `conformance/` and the test harnesses in `server/tests/`
 and `hosted/tests/` select it together with `server` and `hosted`; a release
-that reruns it reruns both. Only the suites a change reaches run; a path no rule names,
+that reruns it reruns both. So do the hosted deployment workflows and their
+scripts, whose [contract tests](docs/testing.md#deployment-workflows) it runs. Only the suites a change reaches run; a path no rule names,
 and a manual run, run them all. Each pull request uses its full diff from
 the merge base. A documentation-only push to a PR that already changes
 `server/Cargo.toml` still selects the server suite. Dependabot follows the
