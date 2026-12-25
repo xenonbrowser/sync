@@ -43,10 +43,7 @@
   ],
   "commands": {
     "send-tab": {
-      "suggested_key": {
-        "default": "Ctrl+Shift+L",
-        "mac": "MacCtrl+Shift+L"
-      },
+      "suggested_key": { "default": "Alt+Shift+L" },
       "description": "__MSG_sendtab_command__"
     }
   },

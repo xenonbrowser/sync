@@ -19,7 +19,7 @@ Three ways send what you are looking at to another of your devices:
 - **Send this tab to** in the popup lists them.
 - A right click on a page or a link offers **Send Page to** and **Send Link to**
   each device.
-- **Ctrl+Shift+L** (**Control+Shift+L** on a Mac) opens the list of devices for
+- **Alt+Shift+L** (**Option+Shift+L** on a Mac) opens the list of devices for
   the current tab. Change the keys on your browser's page for extension
   shortcuts, also when another extension already uses these.
 
