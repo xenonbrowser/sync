@@ -17,9 +17,11 @@ const urlOf = (title: string) => `https://${title}.example/`;
 
 /** A folder deleted with its two bookmarks and restored under the same
  * objectIds, then one of them deleted and restored. "early" is a bookmark whose
- * operation precedes the folder's, "gone" one that stays deleted. */
+ * operations precede the folder's, created under another title, "gone" one that
+ * stays deleted. */
 const LOG: Array<[OperationType, title: string]> = [
   ["create", "early"],
+  ["update", "early"],
   ["create", "folder"],
   ["create", "one"],
   ["create", "two"],
@@ -38,7 +40,7 @@ const log = await Promise.all(
     const objectType = title === "folder" ? "bookmarkFolder" : "bookmark";
     const objectId = `obj-${title}`;
     const payload = {
-      title,
+      title: i === 0 ? "draft" : title,
       url: title === "folder" ? null : urlOf(title),
       parent: title === "one" || title === "two" ? FOLDER : ROOT_OBJECT_IDS["1"],
       position: { early: "a0", folder: "a1", one: "a2", two: "a3", gone: "a4" }[title],
@@ -53,7 +55,7 @@ const log = await Promise.all(
       operationType,
       encryptionVersion: 1,
       payload: await encryptPayload(
-        operationType === "delete" ? {} : payload,
+        operationType === "delete" ? {} : operationType === "update" ? { title } : payload,
         AK,
         1,
         buildOperationAad(objectType, objectId, operationType),
@@ -122,6 +124,61 @@ describe("a folder deleted and restored in the account", () => {
       expect(uploaded).toEqual([]);
     },
   );
+
+  it.each([
+    ...Array.from({ length: 9 }, (_, i) => ({ change: "create" as const, refused: i + 1 })),
+    { change: "update" as const, refused: 1 },
+  ])(
+    "is back after the browser refused $change number $refused and the page was applied again",
+    async ({ change, refused }) => {
+      const { fake, engine, uploaded, tree } = await connect([], { initialImportCompletedAt: "2026-01-01T00:00:00Z" });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const refusal = vi.spyOn(fake.api, change);
+      const allowed = refusal.getMockImplementation()!;
+      for (let i = 1; i < refused; i++) refusal.mockImplementationOnce(allowed as never);
+      refusal.mockRejectedValueOnce(new Error("refused"));
+
+      await engine.runSyncCycle();
+      expect(refusal).toHaveBeenCalledTimes(refused);
+      await engine.runSyncCycle();
+
+      expect(tree()).toEqual(LIVE);
+      expect(uploaded).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["disconnects", undefined],
+    ["connects to another account", { id: "self", deviceId: "next", initialImportCompletedAt: "2026-01-01T00:00:00Z" }],
+  ])("makes no copies when the browser %s while a page is applied", async (_, next) => {
+    vi.doMock("../storage/db", async (importActual) => {
+      const db = await importActual<typeof import("../storage/db")>();
+      const getAppliedOperationIds: typeof db.getAppliedOperationIds = async (ids) => {
+        await db.clearAllLocalData();
+        if (next) await db.putDevice(next as DeviceRecord);
+        return db.getAppliedOperationIds(ids);
+      };
+      return { ...db, getAppliedOperationIds };
+    });
+    const { fake, engine, bookmarks, tree } = await connect([]);
+    vi.doUnmock("../storage/db");
+    fake.add("1", "early", urlOf("early"));
+
+    const failure = await bookmarks.importAccountBookmarks(engine.downloadEverything).catch((e: Error) => e.message);
+
+    expect(tree()).toEqual(["early"]);
+    expect(failure).toContain("disconnected");
+  });
+
+  it("ends the import when the browser disconnects after the download", async () => {
+    const { engine, bookmarks } = await connect([]);
+    const { clearAllLocalData } = await import("../storage/db");
+    const download = async () => {
+      await engine.downloadEverything();
+      await clearAllLocalData();
+    };
+    await expect(bookmarks.importAccountBookmarks(download)).rejects.toThrow("disconnected");
+  });
 
   it.each(everyOperation)(
     "stays as it is on a browser that connects again, when a sync took %i operations before the import",

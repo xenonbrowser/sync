@@ -585,7 +585,15 @@ Fields: `title`, `url`, `parent` (objectId of parent folder), `position`
   the account's, a downloaded operation on an object without a node here is only
   recorded in field state, whatever started the sync. The import then makes what
   the recorded state holds in the end, taking over a node with the same folder,
-  title and URL.
+  title and URL. A page still arriving when the device is disconnected is
+  dropped: nothing of it reaches the browser, or whichever account it connects
+  to next.
+- A page can be applied again after the browser refused a change, or the
+  extension was stopped, in the middle of it. Another device's operation that is
+  already the recorded winner of a field then takes effect again, and a `create`
+  or `restore` of an object that is live but has no node here makes it from its
+  recorded fields. Otherwise what was recorded and not yet applied would stay
+  missing here.
 
 ### 8.3 History
 

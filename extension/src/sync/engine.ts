@@ -580,6 +580,8 @@ async function applyPage(response: DownloadResponse, state: SyncStateRecord, dev
   let appliedBuffer: string[] = [];
   const flushAppliedBuffer = async () => {
     if (appliedBuffer.length === 0) return;
+    // The next connection must not find this one's operations marked.
+    await stillConnected(device);
     await markAppliedBatch(appliedBuffer);
     appliedBuffer = [];
   };
@@ -593,6 +595,7 @@ async function applyPage(response: DownloadResponse, state: SyncStateRecord, dev
     const items = batchBuffers.get(applier);
     if (!items || items.length === 0) return;
     batchBuffers.set(applier, []);
+    await stillConnected(device);
     await applier(items);
     for (const { op } of items) await markApplied(op.operationId);
   };

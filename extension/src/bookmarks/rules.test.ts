@@ -37,7 +37,7 @@ vi.mock("../storage/db", () => ({
     return out;
   }),
   getDevice: vi.fn(async () => ({ deviceId: "device-1", initialImportCompletedAt })),
-  changeDevice: vi.fn(),
+  changeDevice: vi.fn(async () => ({})),
   getFieldState: vi.fn(async (objectId: string, field: string) => {
     const value = fieldStates.get(stateKey(objectId, field));
     return value === undefined ? undefined : { value };
@@ -477,6 +477,21 @@ describe("remote apply", () => {
     const note = fake.add(personal, "note", "https://note.test/");
     synced(note, "O-note", "O-personal", "note", "https://note.test/");
     await applyRemoteBatch([remoteDelete("O-note", "bookmark")]);
+    expect(fake.has(note)).toBe(true);
+  });
+
+  it("a remote delete is judged by where the bookmark was then, not by a later move of its folder", async () => {
+    const sub = fake.add(personal, "Sub");
+    synced(sub, "O-sub", "O-personal", "Sub");
+    const note = fake.add(sub, "note", "https://note.test/");
+    synced(note, "O-note", "O-sub", "note", "https://note.test/");
+    const moveOut = remoteDelete("O-sub");
+    moveOut.op.operationType = "move";
+    await applyRemoteBatch([
+      remoteDelete("O-note", "bookmark"),
+      { ...moveOut, payload: { parent: BAR_OBJ, position: "z0" } },
+    ]);
+    expect(fake.childIds("1")).toContain(sub);
     expect(fake.has(note)).toBe(true);
   });
 
