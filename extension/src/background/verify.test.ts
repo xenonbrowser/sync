@@ -247,7 +247,7 @@ vi.mock("../sync/micro-batch", () => ({
 vi.useFakeTimers();
 
 const bg = await import("./index");
-const { setBookmarkCaptureEnabled } = await import("../bookmarks");
+const { backfillExisting, importAccountBookmarks, setBookmarkCaptureEnabled } = await import("../bookmarks");
 const { fetchSettings } = await import("../api/client");
 
 describe("sequential backfills (perf fix P5)", () => {
@@ -472,6 +472,24 @@ describe("alarm and push wiring (unchanged behavior)", () => {
     alarmListener!({ name: "xenonsync-periodic-sync" });
     await flushMicrotasks();
     expect(setBookmarkCaptureEnabled).toHaveBeenLastCalledWith(true);
+  });
+
+  it("runs a first import that failed again at the next alarm", async () => {
+    delete mockDevice.initialImportCompletedAt;
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    vi.mocked(importAccountBookmarks).mockRejectedValueOnce(new Error("offline"));
+    messageListener!(
+      { type: "REFRESH_CAPTURE_CONFIG" },
+      { id: "test-ext", url: "chrome-extension://test-ext/popup.html" },
+      vi.fn(),
+    );
+    await flushMicrotasks();
+    expect(mockDevice.initialImportCompletedAt).toBeUndefined();
+
+    vi.mocked(backfillExisting).mockResolvedValueOnce();
+    alarmListener!({ name: "xenonsync-periodic-sync" });
+    await flushMicrotasks();
+    expect(mockDevice.initialImportCompletedAt).toEqual(expect.any(String));
   });
 
   it("SYNC_NOW forces a badge recount inside the throttle window", async () => {

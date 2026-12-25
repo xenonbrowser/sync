@@ -576,6 +576,16 @@ Fields: `title`, `url`, `parent` (objectId of parent folder), `position`
 - Position uses fractional indexing (string keys, e.g. `"a0"`, `"a1"`,
   midpoint-generated as `"a0V"`) so concurrent inserts at the same location
   never require renumbering siblings.
+- Bookmarks and folders are applied to the browser as **one sequence in cursor
+  order**, never per object type. Deleting a folder is one operation for the
+  folder and takes the nodes in it along, so a later `restore` of a bookmark in
+  it must be applied after that delete, or the bookmark is lost here while it is
+  live in the account.
+- Until a newly connected device's first import has linked its own bookmarks to
+  the account's, a downloaded operation on an object without a node here is only
+  recorded in field state, whatever started the sync. The import then makes what
+  the recorded state holds in the end, taking over a node with the same folder,
+  title and URL.
 
 ### 8.3 History
 

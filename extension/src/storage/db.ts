@@ -77,6 +77,9 @@ export interface DeviceRecord {
   accountKeyVersion: number;
   // Set once the one-time import of pre-existing bookmarks/history finishes.
   initialImportCompletedAt?: string;
+  // Set by that import once the account's bookmarks are linked to this
+  // browser's. Until then they are only recorded (bookmarks/index.ts).
+  accountBookmarksLinkedAt?: string;
   // Bulk history import scope `[historyBulkCutoffMs, historyBulkEndMs)`
   // (history/bulk.ts). Set once and reused while the import runs: chunk ids
   // are derived deterministically from the scope, so a retry re-sends the

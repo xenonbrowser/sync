@@ -3,6 +3,7 @@
 // The built-in root folders exist on every device without a "create" event,
 // so they map to fixed objectIds that all devices agree on (roots.ts).
 import {
+  changeDevice,
   commitBookmarkBackfillBatch,
   deleteDeferredMaterialization,
   deleteDeferredMaterializationsBatch,
@@ -44,7 +45,7 @@ import {
   runExclusive,
   scheduleLocalSync,
 } from "../sync/engine";
-import type { CreatedOperation, PendingLocalOperation } from "../sync/engine";
+import type { BatchObjectApplier, CreatedOperation, PendingLocalOperation } from "../sync/engine";
 import { isSyncableUrl } from "../util/url-scheme";
 import { readCaptureSettings } from "../api/capture";
 import { createMicroBatchQueue, flushAllMicroBatchQueuesAndWait } from "../sync/micro-batch";
@@ -1309,26 +1310,27 @@ async function restoreIfStandInRoot(chromiumId: string, removeInfo: BookmarkRemo
 // both end up with two of each.
 let linkExistingBookmarks = false;
 
-// On during the first import: a bookmark without a node here is only
-// recorded. Going through the account's history step by step would rename or
-// delete bookmarks this browser already has because the account once had the
-// same ones.
-let recordOnly = false;
-
 /** The account's part of the first import: gets everything with `download`,
  * then makes what the account holds in the end, linking what this browser
  * already has. Safe to repeat after an interruption. */
 export async function importAccountBookmarks(download: () => Promise<void>): Promise<void> {
-  recordOnly = true;
-  try {
-    await download();
-    await runExclusive(async () => {
-      await materializeRecorded(true);
-      recordOnly = false;
-    });
-  } finally {
-    recordOnly = false;
-  }
+  const device = await getDevice();
+  if (!device) return;
+  await download();
+  await runExclusive(async () => {
+    await materializeRecorded(true);
+    const accountBookmarksLinkedAt = new Date().toISOString();
+    await changeDevice(device.deviceId, (current) => ({ ...current, accountBookmarksLinkedAt }));
+  });
+}
+
+/** Whether a bookmark without a node here is only recorded, because the first
+ * import has yet to link this browser's bookmarks to the account's. Applying
+ * the account's history step by step would make second copies of them, whatever
+ * started the sync: a tab that was captured, or the user. */
+async function isOnlyRecording(): Promise<boolean> {
+  const device = await getDevice();
+  return !!device && !device.initialImportCompletedAt && !device.accountBookmarksLinkedAt;
 }
 
 /** A child of `parentChromiumId` matching `p` that isn't linked to any
@@ -1960,7 +1962,10 @@ async function resolveRemoteSlice(
  * consecutive winning moves are coalesced, and creates/deletes flush pending
  * moves first because they change the live sibling set. Mapping lookups are
  * prefetched once and kept current as creates and deletes land. */
-async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknown }>): Promise<void> {
+async function applyRemoteBatch(
+  items: Array<{ op: OperationOut; payload: unknown }>,
+  recordOnly = false,
+): Promise<void> {
   const involved = new Set<string>();
   for (const { op, payload } of items) {
     involved.add(op.objectId);
@@ -2477,5 +2482,7 @@ export async function applyRestoreOperations(created: CreatedOperation[], payloa
 
 registerApplier("bookmark", applyRemote);
 registerApplier("bookmarkFolder", applyRemote);
-registerBatchApplier("bookmark", applyRemoteBatch);
-registerBatchApplier("bookmarkFolder", applyRemoteBatch);
+// One applier for both, so a folder's operations and its bookmarks' stay in order.
+const applyDownloaded: BatchObjectApplier = async (items) => applyRemoteBatch(items, await isOnlyRecording());
+registerBatchApplier("bookmark", applyDownloaded);
+registerBatchApplier("bookmarkFolder", applyDownloaded);

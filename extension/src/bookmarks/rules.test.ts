@@ -37,6 +37,7 @@ vi.mock("../storage/db", () => ({
     return out;
   }),
   getDevice: vi.fn(async () => ({ deviceId: "device-1", initialImportCompletedAt })),
+  changeDevice: vi.fn(),
   getFieldState: vi.fn(async (objectId: string, field: string) => {
     const value = fieldStates.get(stateKey(objectId, field));
     return value === undefined ? undefined : { value };
@@ -570,6 +571,7 @@ describe("first connect: a local folder like an excluded one", () => {
   });
 
   it("links nothing outside a download (linking off)", async () => {
+    initialImportCompletedAt = "2026-01-01T00:00:00Z";
     await applyRemoteBatch([remoteCreate("O-personal", "Personal", null, BAR_OBJ)]);
     expect(mappings.has(personal)).toBe(false);
   });
