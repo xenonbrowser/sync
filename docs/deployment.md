@@ -197,11 +197,12 @@ separately before enabling it.
 In each deployment review `npx convex deployment usage --json` and
 `npx convex deployment usage-limits list --json` with the explicit
 `--deployment` selector. A daily warning at 40,000 function calls is a
-prelaunch signal, not a hard cap. With no users, the scheduled jobs and the
-status page's reads of the health results make about 3,100 calls a day: Convex counts
+prelaunch signal, not a hard cap. Convex counts
 every run of a job, every function an action calls and every update of a
-subscription. A connected browser adds about 6 calls an hour while nothing
-changes. Check delivery with a temporary staging warning just above current usage and
+subscription. With no users, a deployment the status page checks makes about
+1,650 calls a day, nearly all of them those checks. One it does not check,
+such as staging, makes about 25. A connected browser adds 2 calls an hour
+while nothing changes. Check delivery with a temporary staging warning just above current usage and
 remove it after receipt. Review
 [team allowances](https://www.convex.dev/pricing), database I/O, egress,
 actions, storage, backup growth and failed jobs before raising admission.
@@ -303,13 +304,14 @@ chooses Xenon Account.
 
 The public status page, `status.xenonbrowser.com`, has its own repository,
 [`xenonbrowser/status`](https://github.com/xenonbrowser/status). Nothing here
-builds or deploys it. It reads the [service's health](#service-health) every
-2 minutes, and every minute during an outage. Every 10 minutes it also reads
+builds or deploys it. Every minute it has production
+[check itself](#service-health), with one call. Every 10 minutes it also reads
 the sign-in methods, since sign-in has an origin of its own.
 
 ### Service health
 
-The managed service checks itself on a schedule. `GET /health` on the HTTP
+The managed service checks itself whenever the status page asks it to, and
+never by itself. `GET /health` on the HTTP
 actions origin, for example `https://<deployment>.convex.site/health`, answers
 with the latest results and starts no check:
 
@@ -319,28 +321,42 @@ with the latest results and starts no check:
 
 It needs no credential or `Origin`, and answers `200` whatever the states are.
 Any other answer means the deployment could not read its results, so treat all
-four parts as down. The public query `health:status` holds the same results
-for a client that can call Convex, such as the status page, and saves the call
-an HTTP action adds. It lists `{component, state, until}`. Count a part as down
-when its `until` has passed or it is missing.
+four parts as down.
 
-| Part | Runs every | Does |
+The status page starts a check with the public mutation `health:tick`, which
+does nothing without the right `key`. One call checks everything, because
+Convex bills each: it finds and removes what the call before left behind, and
+leaves the same for the next. To turn the checks on, generate 32 random bytes
+as unpadded base64url. Set them as `XENON_HEALTH_KEY` in the deployment, then
+as `HEALTH_KEY` in the status page. Without the key, as on staging, nothing is
+checked, no check messages go out and `/health` reports every part down.
+
+| Argument | Meaning |
+| --- | --- |
+| `key` | `XENON_HEALTH_KEY`. Any other value returns null. |
+| `before` | The `left` of the call before. Leave it out when there is none or it is older than 30 minutes. Send that call's `token` as the bearer token of the request. |
+| `down` | `sign-in` after Convex refused that token with 401, and repeat the call without it. `storage` when the call failed with and without `before`, and repeat it once more. |
+
+It returns `{token, left, health}`. `health` lists `{component, state, until}`.
+Count a part as down when its `until` has passed or it is missing.
+
+| Part | Runs | Does |
 | --- | --- | --- |
-| `sign-in` | 2 minutes | Stores and uses up a passkey challenge, opens a session, and has the deployment accept its access token. The challenge and session are rolled back. |
-| `sync` | 2 minutes | Writes a synthetic change, then reads it back and removes it in a later transaction. |
-| `storage` | 6 minutes | Stores a 1 KiB file, reads it back, compares it and deletes it. |
-| `email` | hour | Sends a code message to `delivered@resend.dev`, Resend's test address. Runs again within 6 minutes while email is down, and once when account codes start to fail. |
+| `sign-in` | Every call | Stores and uses up a passkey challenge and opens a session, all rolled back. The next call has Convex accept its access token. |
+| `sync` | Every call | Writes a synthetic change, which the next call reads back and removes. |
+| `storage` | Every call | Stores a 1 KiB file, which the next call reads back, compares and deletes. |
+| `email` | Every hour | Sends a code message to `delivered@resend.dev`, Resend's test address. Runs again within 6 minutes while email is down, and once when account codes start to fail. |
 
 - `up`: the last check passed.
 - `degraded`, only for `email`: the check passed, but Resend refused or did not
   answer at least two account codes since the check before it. A code that
   Resend calls invalid, for example to an address that cannot exist, does not count.
-- `down`: the check failed twice in a row, or its last result is older than
-  three of its intervals. Unset email settings also count as `down`.
+- `down`: the check failed, for email twice in a row, or its last result is older
+  than three minutes, or three hours for email. Unset email settings also count as `down`.
 
 The deployment log names the step that failed and never the provider's text.
 The checks use no account, count in no [total](analytics.md) and spend no
-request or storage allowance. Each deployment's check messages do count toward
+request or storage allowance. The check messages do count toward
 the Resend account's quota, which they share with the account codes. That is 24
 a day while email works, of 100 on Resend's free plan. It is more when codes
 fail or email recovers, and most when Resend accepts messages but its answers

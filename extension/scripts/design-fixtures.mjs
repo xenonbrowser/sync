@@ -9,8 +9,9 @@ const DEPLOYMENT_API = "https://deployment.example.test/api/";
 const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
 const bytes = (length, first) => Buffer.alloc(length, first).toString("base64");
 
-/** Messages the popup may send just by being opened: they read, never sync. */
+/** Messages the popup may send just by being opened: they read or fetch, and change nothing. */
 export const READ_MESSAGES = [
+  "FETCH_ACCOUNT_TABS",
   "GET_STATUS",
   "LIST_SEND_TARGETS",
   "LIST_RESTORE_POINTS",
@@ -229,7 +230,6 @@ const settingsView = async (page) => page.locator("#open-settings").click();
 const customServer = async (page) => page.locator("#custom-server > summary").click();
 /** The list is the extension's own database, which the first visit creates. */
 const remoteTabs = async (page) => {
-  await page.locator("#open-restore-points").waitFor();
   await page.evaluate(seedRemoteTabs);
   await page.reload();
   await page.locator(".restore-item").last().scrollIntoViewIfNeeded();
@@ -578,6 +578,9 @@ async function forgetDevice() {
 
 /** Runs in the page. */
 async function seedRemoteTabs() {
+  // Opening it before the popup did would create an empty one.
+  while (!(await indexedDB.databases()).some(({ name }) => name === "xenonsync"))
+    await new Promise(requestAnimationFrame);
   const database = await new Promise((resolve, reject) => {
     const open = indexedDB.open("xenonsync");
     open.onsuccess = () => resolve(open.result);

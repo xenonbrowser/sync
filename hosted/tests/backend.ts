@@ -245,6 +245,13 @@ export async function appended(t: Backend, args: FunctionArgs<typeof api.sync.ap
   return receipt;
 }
 
+/** Folds the log as far as it goes in one call. Null when refused. */
+export async function compacted(t: Backend, args: FunctionArgs<typeof api.sync.compact>) {
+  const reply = await t.mutation(api.sync.compact, args);
+  if (reply && "error" in reply) throw Error(reply.error);
+  return reply && reply.floor;
+}
+
 // Every account's lease (what it stores, reserves, holds in restore points
 // and keeps unspent), the bytes of deleted accounts still awaiting removal,
 // and what the pool has not leased add up to exactly the global limits.
@@ -286,7 +293,10 @@ const outages: Array<() => void> = [];
 afterEach(() => outages.splice(0).forEach((heal) => heal()));
 
 const faults = {
+  // From an action, and from a mutation.
   store: ["jsSyscall", "storage/storeBlob"],
+  keep: ["asyncSyscall", "1.0/storageStore"],
+  find: ["asyncSyscall", "1.0/storageGet"],
   read: ["jsSyscall", "storage/getBlob"],
   remove: ["asyncSyscall", "1.0/storageDelete"],
   // Only of synchronized changes, so the rest of the database keeps working.

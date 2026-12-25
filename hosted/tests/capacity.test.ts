@@ -4,6 +4,7 @@ import { api } from "../convex/_generated/api";
 import {
   appended,
   backend,
+  compacted,
   device,
   expectBalanced,
   hexOf,
@@ -55,7 +56,7 @@ test("writes inside an account's lease touch no shared capacity or metrics row",
   for (let sequence = 2; sequence <= 65; sequence++)
     await expect(appended(t, { ...a, operations: [write(sequence)] })).resolves.toMatchObject({ rejected: [] });
   expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 65 })).toBe(65);
-  await expect(t.mutation(api.sync.compact, a)).resolves.toBe(64);
+  await expect(compacted(t, a)).resolves.toBe(64);
   await expect(upload(t, a, randomBytes(1000))).resolves.toBe("published");
   const rows = await t.run(({ db }) => db.query("metrics").collect());
   const accepted = rows.filter((row) => row.name === "operations.accepted.bookmarks");
@@ -124,7 +125,7 @@ test("a free that leaves more than two slabs of slack returns it down to one", a
   const leased = (await capacity(t))!.leasedBytes!;
   await expectBalanced(t);
   expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 4 })).toBe(4);
-  expect(await t.mutation(api.sync.compact, a)).toBe(4);
+  expect(await compacted(t, a)).toBe(4);
   const account = await t.run(({ db }) => db.query("accounts").unique());
   expect(account?.leaseBytes).toBe(32 * 1024);
   expect((await capacity(t))!.leasedBytes).toBeLessThan(leased);

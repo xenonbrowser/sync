@@ -1,7 +1,18 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
-import { appended, as, backend, device, expectBalanced, rp, signup, stored, trace as fixture } from "./backend";
+import {
+  appended,
+  as,
+  backend,
+  compacted,
+  device,
+  expectBalanced,
+  rp,
+  signup,
+  stored,
+  trace as fixture,
+} from "./backend";
 
 const token = () => randomBytes(32).toString("base64url");
 const envelope = (bytes = 48) => ({
@@ -103,7 +114,7 @@ async function replicas() {
 
 async function compact({ t, a, b }: Setup, cursor: number) {
   for (const device of [a, b]) expect(await t.mutation(api.sync.acknowledge, { ...device, cursor })).toBe(cursor);
-  return t.mutation(api.sync.compact, a);
+  return compacted(t, a);
 }
 
 test.each(["ACCOUNT_BYTES"])("concurrent writers share the last %s reservation", async (key) => {
@@ -135,7 +146,7 @@ test("compaction waits for acknowledgements and charges only surviving settings"
   expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 4 })).toBeNull();
   expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 3 })).toBe(3);
   expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 1 })).toBe(3);
-  expect(await t.mutation(api.sync.compact, a)).toBe(0);
+  expect(await compacted(t, a)).toBe(0);
   const size = JSON.stringify(first.payload).length;
   expect((await t.query(api.sync.usage, b))?.used).toBe(3 * size);
   expect(await compact({ t, a, b }, 3)).toBe(3);
@@ -339,13 +350,17 @@ test("a sent tab counts as delivered only once its receiver collected it", async
   await t.mutation(api.live.take, { ...b, listener });
   expect(await arrived()).toEqual([first.id, next.id]);
   expect(await first.settle()).toBe("delivered");
-  // One nobody collected is withdrawn, so it cannot open after the sender was told.
+  // One that a new connection replaced can no longer be collected.
   const second = await send();
+  const reopened = (await t.mutation(api.live.open, b))!;
   expect(await second.settle()).toBe("unavailable");
-  expect(await t.mutation(api.live.take, { ...b, listener })).toBeNull();
+  // Neither can one that nobody collected in time. Its receiver is gone, so the next one is refused at once.
   const third = await send();
-  await t.mutation(api.live.open, b);
   expect(await third.settle()).toBe("unavailable");
+  expect(await t.mutation(api.live.take, { ...b, listener: reopened })).toBeNull();
+  expect(await t.query(api.live.watch, { ...b, listener: reopened })).toBeNull();
+  const late = { ...a, target: b.deviceId, id: randomUUID(), envelope: envelope() };
+  expect(await t.mutation(api.live.send, late)).toBe("unavailable");
   expect(await arrived()).toEqual([first.id, next.id]);
 });
 
@@ -357,14 +372,15 @@ test("renewing the listener cannot extend frame expiry or revive a dead connecti
   expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, id: randomUUID(), envelope: frame })).toBe(
     "delivered",
   );
-  const expiry = (await t.run(({ db }) => db.get(listener)))!.frameExpiry!;
+  const devices = await t.run(({ db }) => db.query("devices").collect());
+  const expiry = devices.find((row) => row.deviceId === b.deviceId)!.frame!.expiresAt;
   vi.setSystemTime(expiry - 10000);
-  expect(await t.mutation(api.live.renew, { ...b, listener, cursor: 0 })).toBe(0);
+  expect(await t.mutation(api.live.renew, { ...b, listener, cursor: 0 })).toEqual({ head: 0, floor: 0 });
   vi.setSystemTime(expiry);
-  expect(await t.query(api.live.watch, { ...b, listener })).toMatchObject({ head: 0, tab: null });
+  expect(await t.mutation(api.live.take, { ...b, listener })).toBeNull();
   await t.mutation(internal.accounts.sweep, {});
   expect(JSON.stringify(await stored(t))).not.toContain(frame.ciphertext);
-  vi.setSystemTime(expiry + 11 * 60_000);
+  vi.setSystemTime(expiry + 31 * 60_000);
   expect(await t.mutation(api.live.renew, { ...b, listener, cursor: 0 })).toBeNull();
   expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, id: randomUUID(), envelope: frame })).toBe(
     "unavailable",
@@ -595,7 +611,7 @@ test("snapshot continuation never exposes a deselected object ID", async () => {
   });
 });
 
-test("a change wakes only the other browsers that take part in it, and a renewal tells the rest", async () => {
+test("a change wakes only the other browsers that take part in it, tabs wake none, and a renewal tells the rest", async () => {
   const { t, a, b } = await setup();
   const c = await device(t, a.accountId);
   await t.mutation(api.sync.select, { ...a, collections: ["bookmarks", "tabs"] });
@@ -606,14 +622,40 @@ test("a change wakes only the other browsers that take part in it, and a renewal
   // Convex runs a subscription again, and bills it, when a row it read changed. It reads only these.
   const rows = () => t.run(({ db }) => Promise.all(listeners.map((id) => db.get(id))));
   const before = await rows();
-  const tab = operation(1, "tab");
-  await appended(t, { ...a, operations: [tab], cursor: 0 });
-  await t.mutation(api.sync.acknowledge, { ...b, cursor: 1 });
-  await t.mutation(api.sync.compact, a);
-  expect(await rows()).toEqual([before[0], { ...before[1], head: 1 }, before[2]]);
-  // Without the renewal it would never pass the tab, and hold up compaction for everyone.
-  expect(await t.mutation(api.live.renew, { ...c, listener: listeners[2], cursor: 0 })).toBe(1);
-  expect((await rows())[2]).toEqual(before[2]);
+  await appended(t, { ...a, operations: [operation(1, "tab")], cursor: 0 });
+  expect(await rows()).toEqual(before);
+  await appended(t, { ...a, operations: [operation(2), operation(3, "tab")], cursor: 1 });
+  await t.mutation(api.sync.acknowledge, { ...b, cursor: 3 });
+  const told = [before[0], { ...before[1], head: 3 }, { ...before[2], head: 3 }];
+  expect(await rows()).toEqual(told);
+  await t.mutation(api.sync.select, { ...c, collections: ["settings"] });
+  await appended(t, { ...a, operations: [operation(4)], cursor: 3 });
+  // Without a renewal one that takes no part would never pass the change, and hold up compaction for everyone.
+  expect(await t.mutation(api.live.renew, { ...c, listener: listeners[2], cursor: 3 })).toEqual({ head: 4, floor: 0 });
+  expect(await compacted(t, a)).toBe(3);
+  expect(await t.mutation(api.live.renew, { ...b, listener: listeners[1], cursor: 3 })).toEqual({ head: 4, floor: 3 });
+  // Collecting a sent tab wakes its sender, and not the browser that collected it.
+  await t.mutation(api.live.send, { ...a, target: b.deviceId, id: randomUUID(), envelope: envelope() });
+  const [, waiting] = await rows();
+  await t.mutation(api.live.take, { ...b, listener: listeners[1] });
+  expect((await rows())[1]).toEqual(waiting);
+});
+
+test("an upload or an acknowledgement keeps a connected browser's lease, and never revives an ended one", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { t, a } = await replicas();
+  const listener = (await t.mutation(api.live.open, a))!;
+  const renew = () => t.mutation(api.live.renew, { ...a, listener, cursor: 0 });
+  const later = (minutes: number) => vi.setSystemTime(Date.now() + minutes * 60_000);
+  later(30);
+  await appended(t, { ...a, operations: [operation()], cursor: 0 });
+  later(30);
+  expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 1 })).toBe(1);
+  later(30);
+  expect(await renew()).toMatchObject({ head: 1 });
+  later(32);
+  expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 1 })).toBe(1);
+  expect(await renew()).toBeNull();
 });
 
 test("looking at the portal keeps the browsers that answer and ends the ones that vanished", async () => {

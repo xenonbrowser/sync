@@ -29,7 +29,7 @@ lists aggregates among the data the service keeps.
   precise time.
 - **Gauges at day close.** Account totals, the connected-device distribution
   and storage describe the moment a closed day is sealed for export. With
-  export on, that is one to four hours after midnight UTC. A day sealed more than
+  export on, that is two hours after midnight UTC. A day sealed more than
   six hours after it closed (export was off, or an earlier day's send kept
   failing) carries its counters but no gauges, so current values never pose
   as an earlier day's. Days left unsealed for 14 days are discarded.
@@ -41,7 +41,7 @@ lists aggregates among the data the service keeps.
   reported if the deployment had fewer than 10 accounts when it was sealed,
   and nothing is sent while it has fewer than 10 now. A last check refuses the
   whole report if any field falls outside the schema; nothing is sent.
-- **One event per day.** The export runs every three hours and sends each closed day as one
+- **One event per day.** The export runs every day at 02:00 UTC and sends each closed day as one
   `xenon_sync_daily_totals` event with the fixed distinct ID
   `xenon-sync-service`, a timestamp at midnight UTC and a UUID derived from
   the day. Person processing and GeoIP enrichment are disabled in every
@@ -169,7 +169,7 @@ clear text. Object content, titles and URLs stay encrypted.
 | `requests.<route>.<outcome>` | counter | requests | Admitted account HTTP requests. |
 | `requests.latency.lt_100ms`, `requests.latency.lt_300ms`, `requests.latency.lt_1s`, `requests.latency.lt_3s`, `requests.latency.ge_3s` | counter | requests | Handling time of admitted requests, after admission. |
 | `requests.limited_minutes` | counter | minutes | Rate windows that filled. Requests refused in a full window are not counted individually. |
-| `service.heartbeat_minutes` | counter | minutes | Minutes covered by the service's own [checks](deployment.md#service-health), which run every 2 minutes. |
+| `service.heartbeat_minutes` | counter | minutes | Minutes covered by the service's own [checks](deployment.md#service-health). The status page starts one every minute. |
 
 `<route>` is one of `begin`, `finish`, `inventory`, `logout`, `renew`, `email_begin`,
 `email_finish`, `email_remove`, `passkeys_begin`, `passkeys_remove`, `oauth_begin`,
@@ -225,7 +225,7 @@ project has no people, sessions or event sequences to build them from.
   mutation latency stays in the Convex dashboard.
 - **Rate-limited requests.** Only full rate windows are counted, so a
   flood of refused requests cannot add writes.
-- **External availability.** The heartbeat shows the scheduler ran. Whether
+- **External availability.** The heartbeat shows that the status page reached the service. Whether
   clients could reach the service belongs to the public status page. The
   [self-checks](deployment.md#service-health) it reads are not counted here.
 - **Exact or small numbers.** Values are rounded down to tens, and nothing

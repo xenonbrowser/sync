@@ -29,6 +29,7 @@ import {
 import { createSdekResolver } from "../hosted/crypto";
 import { HOSTED_UPLOAD_BATCH } from "../hosted/replication";
 import { isHosted } from "../hosted/service";
+import { isSelected } from "../hosted/collections";
 import { recordLocalFieldStatesBatch } from "./conflict";
 import {
   ApiError,
@@ -1027,7 +1028,6 @@ export async function runSyncCycle(): Promise<void> {
       uploadedUnfetched = false;
       emitStatus("syncing");
       const device = await getDevice();
-      tabPace = isHosted(device) ? HOSTED_TAB_PACE : TAB_PACE;
       downloadSkipMs = isHosted(device) ? Infinity : DOWNLOAD_SKIP_WINDOW_MS;
       const deviceId = device?.deviceId;
       try {
@@ -1104,6 +1104,18 @@ export async function runSyncCycle(): Promise<void> {
   }
 }
 
+/** Someone is about to look at what is open on their other devices. A Xenon
+ * Account announces no tabs (docs/protocol.md §18.5), so they are fetched
+ * now. Returns once that is over; a failure shows in the sync status. */
+export async function fetchAccountTabs(): Promise<void> {
+  const device = await getDevice();
+  if (!isHosted(device) || !isSelected(device, "tab")) return;
+  notifyPeerChanges();
+  await runSyncCycle();
+  // One that was already running does this in its next round.
+  while (syncInFlight) await slotReleased();
+}
+
 /** Downloads and applies everything the account holds. Unlike runSyncCycle,
  * it waits for a cycle already running instead of returning, isn't bounded
  * by the chaining limits, and throws on failure. A newly connected device
@@ -1163,11 +1175,9 @@ const SYNC_SPACING_MS = 500;
 // would keep it syncing all day. They sync at once too, until this much is used
 // up. From then on they get one cycle per interval, which grows while cycles
 // keep moving nothing.
-const TAB_PACE = { creditMs: 100_000, minIntervalMs: 10_000 };
-// Every sync of a Xenon Account is billed, in each of its browsers.
-const HOSTED_TAB_PACE = { creditMs: 60_000, minIntervalMs: 30_000 };
+const TAB_SYNC_CREDIT_MS = 100_000;
+const TAB_SYNC_MIN_INTERVAL_MS = 10_000;
 const TAB_SYNC_MAX_INTERVAL_MS = 60_000;
-let tabPace = TAB_PACE;
 let syncTimer: { id: ReturnType<typeof setTimeout>; at: number } | undefined;
 let lastSyncAt = 0;
 /** Tab syncs so far have used the credit up to this time. */
@@ -1178,7 +1188,7 @@ let emptyCycleStreak = 0;
 
 function tabSyncIntervalMs(): number {
   const doublings = Math.floor(emptyCycleStreak / 2);
-  return Math.min(tabPace.minIntervalMs * 2 ** doublings, TAB_SYNC_MAX_INTERVAL_MS);
+  return Math.min(TAB_SYNC_MIN_INTERVAL_MS * 2 ** doublings, TAB_SYNC_MAX_INTERVAL_MS);
 }
 
 export function resetLocalSyncStateForTesting(): void {
@@ -1187,7 +1197,6 @@ export function resetLocalSyncStateForTesting(): void {
   lastSyncAt = 0;
   tabSyncsPaidUntil = 0;
   emptyCycleStreak = 0;
-  tabPace = TAB_PACE;
 }
 
 // Waits longer than this aren't armed, so the worker is never held awake for a
@@ -1198,7 +1207,7 @@ export function scheduleLocalSync(cause: "change" | "tabs" = "change"): void {
   const now = Date.now();
   const paid = Math.max(now, tabSyncsPaidUntil) + tabSyncIntervalMs();
   let at = Math.max(now + SYNC_GATHER_MS, lastSyncAt + SYNC_SPACING_MS);
-  if (cause === "tabs") at = Math.max(at, paid - tabPace.creditMs);
+  if (cause === "tabs") at = Math.max(at, paid - TAB_SYNC_CREDIT_MS);
   if (at - now > SHORT_LOCAL_SYNC_HOLD_MS || (syncTimer && syncTimer.at <= at)) return;
   clearTimeout(syncTimer?.id);
   const id = setTimeout(() => {

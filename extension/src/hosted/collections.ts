@@ -28,6 +28,8 @@ const COLLECTION_OF: Partial<Record<ObjectType, Collection>> = {
   tabGroup: "tabs",
 };
 
+export const isTabType = (type: ObjectType) => COLLECTION_OF[type] === "tabs";
+
 /** Whether `device` takes part in what `type` belongs to. Undefined for a type
  * of no hosted collection. */
 export function isSelected(device: DeviceRecord | undefined, type: ObjectType): boolean | undefined {

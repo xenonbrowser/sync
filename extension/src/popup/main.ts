@@ -1107,10 +1107,20 @@ async function renderStatusView(device: DeviceRecord): Promise<void> {
   if (name) footer.textContent = `${t("hosted_title")} · ${name}`;
 }
 
+const TABS_WAIT_MS = 3_000;
+
 /** What is open on a Xenon Account's other devices, one device after the
  * other. A removed device's tabs are nobody's any more. */
 async function accountTabs(device: DeviceRecord) {
-  const [tabs, devices] = await Promise.all([getPendingTabRestores(), listDevices().catch(() => undefined)]);
+  const [devices] = await Promise.all([
+    listDevices().catch(() => undefined),
+    // Shows what is stored when this takes long or fails.
+    Promise.race([
+      chrome.runtime.sendMessage({ type: "FETCH_ACCOUNT_TABS" }).catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, TABS_WAIT_MS)),
+    ]),
+  ]);
+  const tabs = await getPendingTabRestores();
   const others = devices && otherDevices(devices, device.deviceId);
   const names = new Map(others?.map(({ id, name }) => [id, name]));
   const all = tabs

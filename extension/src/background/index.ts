@@ -42,6 +42,7 @@ import {
   type DeviceRecord,
 } from "../storage/db";
 import {
+  fetchAccountTabs,
   clearSyncBlockedState,
   downloadEverything,
   getPendingCount,
@@ -93,7 +94,7 @@ import {
 import { isHosted } from "../hosted/service";
 import type { HostedChoices } from "../hosted/collections";
 import { chooseCollections, countShareableTabs, previewBookmarks } from "../hosted/merge";
-import { compactLog, selectCollections } from "../hosted/replication";
+import { compactLog, noteUpkeep, readUpkeep, selectCollections } from "../hosted/replication";
 import { retryAccess } from "../hosted/vault";
 import { failedRulesetCount, onRulesChanged, refreshRulesets } from "../rulesets/fetch";
 import { getLoadedRulesets, invalidateRulesetsMemory } from "../rulesets";
@@ -478,22 +479,20 @@ async function runMaintenanceIfDue(): Promise<void> {
 }
 
 const UPKEEP_INTERVAL_MS = 60 * 60 * 1000;
-const UPKEEP_KEY = "hostedUpkeep";
 /** Fewer changes than this are not worth a compaction. */
 const COMPACT_MIN_CHANGES = 32;
 
 /** A Xenon Account needs a short log, checked at most once an hour. A full
  * account is asked every time, since that is what can make room again. */
 async function hostedUpkeepIfDue(): Promise<void> {
-  const last = (await chrome.storage.session.get(UPKEEP_KEY))[UPKEEP_KEY] as { at: number; floor?: number } | undefined;
+  const last = await readUpkeep();
   const full = lastErrorCode === "storage_quota_exceeded";
   const due = !last || Date.now() - last.at >= UPKEEP_INTERVAL_MS;
   if (!full && !due) return;
-  await chrome.storage.session.set({ [UPKEEP_KEY]: { ...last, at: Date.now() } });
+  await noteUpkeep({ at: Date.now() });
   const { cursor } = await getSyncState();
   if (!full && last?.floor !== undefined && cursor - last.floor < COMPACT_MIN_CHANGES) return;
-  const floor = await compactLog();
-  await chrome.storage.session.set({ [UPKEEP_KEY]: { at: Date.now(), floor } });
+  await noteUpkeep({ floor: await compactLog() });
 }
 
 async function runPeriodicSync(): Promise<void> {
@@ -573,6 +572,7 @@ function invalidateMemoryCaches(): void {
 type PopupMessage =
   | { type: "HANDOFF_SCREEN"; requestId: string; verifier?: string }
   | { type: "SYNC_NOW" }
+  | { type: "FETCH_ACCOUNT_TABS" }
   | { type: "RESTORE_TAB"; objectId: string }
   | { type: "RESTORE_ALL_TABS" }
   | { type: "GET_STATUS" }
@@ -602,6 +602,10 @@ async function handleMessage(message: PopupMessage | undefined): Promise<unknown
       void ensureWebSocketConnected();
       await runSyncCycle();
       await updateBadge(true);
+      return { ok: true };
+    }
+    case "FETCH_ACCOUNT_TABS": {
+      await fetchAccountTabs();
       return { ok: true };
     }
     case "RESTORE_TAB": {

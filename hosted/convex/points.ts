@@ -28,7 +28,7 @@ const scheduledMs = 20 * hourMs;
 const liveStages = 2;
 const maxChunks = 64;
 const batch = 16;
-// The sweep runs every hour, and this many cost it no more calls than one. Each
+// The sweep runs every 6 hours, and this many cost it no more calls than one. Each
 // reads up to two index ranges, of the 4,096 a transaction may.
 const scanSize = 960;
 const chunkBytes = () => limit("CHUNK_BYTES", 1024 * 1024, 4 * 1024 * 1024);
@@ -631,7 +631,7 @@ async function prune(db: DatabaseWriter, now: number) {
 
 // Bytes no row references, from a transfer that stored but never recorded.
 // ponytail: cycles through all of storage a page per pass; index stored
-// bytes by upload if the store grows past what a cycle per hour can cover.
+// bytes by upload if the store grows past what a cycle of its passes can cover.
 async function orphans(db: DatabaseWriter, storage: StorageWriter, now: number) {
   const after = await progress(db, "orphans");
   const rows = await db.system

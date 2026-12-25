@@ -25,6 +25,14 @@ export async function deviceCount(db: DatabaseReader, accountId: string) {
   ).length;
 }
 
+// Every open browser renews all day. How long one that vanished still counts as connected
+// matters to nobody until someone looks or sends it a tab, which find out by themselves (live.ts).
+export const leaseMs = 31 * 60_000;
+export const connected = (device: Doc<"devices">) => Math.min(device.liveUntil ?? 0, device.expiresAt) > Date.now();
+
+// The newest change of an account that its browsers were told of (sync.ts append).
+export const toldOf = (account: Doc<"accounts">) => account.told ?? account.head ?? 0;
+
 // The connected browsers of an account (live.ts). Change only the rows of those that need to know.
 export const listenersOf = (db: DatabaseReader, accountId: string) =>
   db

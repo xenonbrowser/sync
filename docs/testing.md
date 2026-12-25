@@ -119,9 +119,10 @@ is sent. They cover both signup paths, uniform replies, attempt and live-code
 limits, expiry, single use, ambiguous delivery, fresh proof, conflicts,
 removal, account erasure and key rotation, and search function arguments,
 rows, scheduled jobs, responses and console output for the address and code.
-[Health tests](../hosted/tests/health.test.ts) break each part the service
+[Health tests](../hosted/tests/health.test.ts) call the service as the status
+page does. They break each part it
 checks (token verification, database writes, File Storage and Resend) and read
-the public address. They cover recovery, results that are too old, what the
+the public address. They cover the key, recovery, results that are too old, what the
 checks leave behind, how often mail goes out, and the log.
 [Vault tests](../hosted/tests/vault.test.ts) simulate installed clients
 and the portal with disposable P-256, HKDF and ChaCha20-Poly1305 keys in

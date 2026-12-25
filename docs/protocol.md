@@ -2157,13 +2157,14 @@ The public functions never issue grants.
   the one given to `sync:acknowledge`, or the optional `cursor` of
   `sync:append` and `live:renew`. It cannot lower it or exceed the head.
   When an append's `cursor` was the head, it also acknowledges the
-  entries that append accepted. A connected client acknowledges about 10
+  entries that append accepted. All three also extend the lease of the
+  device's open listener (§18.5). A connected client acknowledges about 10
   seconds after the pages it applied, at most once a minute, and only when
-  no append or renewal said so meanwhile. It does so at once before it
-  compacts.
+  no append or renewal said so meanwhile. Pages that held only tabs wait
+  for the next of those. It acknowledges at once before it compacts.
 - `sync:compact` folds at most 64 entries, or about 4 MiB, through the minimum current
-  grant acknowledgement into the snapshot. It returns the new retained
-  floor. Repeat while the floor advances. The transaction retires the
+  grant acknowledgement into the snapshot. It returns the retained `floor`
+  and whether there is `more` to fold. Repeat while there is. The transaction retires the
   corresponding log entries, keeps the ownership and sequence ledgers
   and charges each surviving encrypted layer once. A winning delete
   retires superseded ciphertext only when compaction reaches the last
@@ -2338,19 +2339,25 @@ Call `live:open` for a fresh `listener` on every connection. Subscribe to
 
 | Field | Meaning |
 | --- | --- |
-| `head` | The newest change this device was told of. A change wakes only the other devices that selected its collection. Pull on every new value. |
-| `tab` | A pending frame ID, or null. Collect it with `live:take`. |
+| `head` | The newest change this device was told of. A change wakes only the other devices that selected its collection, and a change to tabs wakes none. Pull on every new value. |
+| `tab` | The ID of the last tab sent to this listener, or null. Collect each new value with `live:take`. It stays after the tab was collected. |
 | `arrived` | The IDs of the last eight tabs from this device that their receivers collected. One update can add several. |
 | `requests` | The IDs `vault:pending` would list. |
 | `named` | Changes when another device joined, left or was renamed. Read the device list again, also after connecting. |
 | `asked` | 0, or changes when someone looks at the account's devices. Renew at once, also when the first answer already has a value. |
 
 Use one subscription, because the provider bills each update of each.
-Call `live:renew` every 10 minutes, before the 11-minute listener lease
-ends, with the applied `cursor`. It returns the account's head, or null
+Tabs change with every page someone visits, and matter to the others only
+while their list is open. Pull when the user opens a list of other devices'
+tabs or the portal's Vault, after `asked` changes, and after a renewal.
+
+The listener lease lasts 31 minutes from the last call that named the
+applied `cursor`: `sync:append`, `sync:acknowledge` or `live:renew`. Call
+`live:renew` 30 minutes after the last of them. It returns the account's
+`head` and retained `floor`, or null
 when the listener is gone. A head above `cursor` means changes no hint
-announced, such as those to a collection this device did not select. Pull
-them, so that its acknowledgement does not hold back compaction. The
+announced, such as tabs or those to a collection this device did not select.
+Pull them, so that its acknowledgement does not hold back compaction. The
 grant can shorten the lease. End the local listener at expiry even
 without a subscription update. On disconnect, unsubscribe and call
 `live:close`. Replacement discards the old slot. Always open anew before
@@ -2370,13 +2377,16 @@ or retry it on an ambiguous outcome. A foreign, revoked or invalid target
 returns `denied`. An absent, expired or full listener returns
 `unavailable`. After a device removal and before rotation, it returns
 `rotation_required`. A successful write returns `delivered`. The encrypted
-frame expires after 30 seconds at most, even if the listener renews.
+frame waits with the receiver's device record and expires after 30 seconds
+at most, even if the listener renews.
 A browser that vanished keeps its listener until the lease ends, so that
 `delivered` does not prove receipt. Report the tab as sent once the
 sender's own `live:watch` names it in `arrived`. After 2 seconds without
 that, call `live:settle` with the same `target` and `id`. It returns
 `delivered` when the receiver took the frame. Otherwise it withdraws the
-waiting frame and returns `unavailable`, and the tab can no longer arrive.
+waiting frame, ends the receiver's listener and returns `unavailable`. The
+tab can no longer arrive, and the next one fails at once. A receiver that
+was only slow finds its listener gone and opens another.
 `live:take` with the current listener checks both grants and consumes the
 frame atomically, returning `{id, fromDeviceId, envelope}` or null. Apply
 §12.5's receiver checks. No frame joins the replication log or snapshot.

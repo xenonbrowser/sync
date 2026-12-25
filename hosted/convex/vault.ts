@@ -585,7 +585,7 @@ export const rotate = mutation({
     for (const row of devices) {
       const rekey = sealedFor.get(row.deviceId);
       if (rekey && remaining.includes(row))
-        await db.patch(row._id, { generation, rekey, expiresAt, liveUntil: undefined });
+        await db.patch(row._id, { generation, rekey, expiresAt, liveUntil: undefined, frame: undefined });
       else await db.delete(row._id);
     }
     await voidPairings(db, rows);
