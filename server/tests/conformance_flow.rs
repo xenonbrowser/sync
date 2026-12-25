@@ -177,7 +177,7 @@ struct Listener {
     /// Numbered from 1 for each socket the client opens.
     number: u64,
     hints: Vec<i64>,
-    tabs: usize,
+    tabs: Vec<String>,
 }
 
 struct Adapter {
@@ -195,6 +195,8 @@ struct Adapter {
     /// Operation alias to its id, so a retry repeats the same operation.
     ops: HashMap<String, Uuid>,
     listener: Listener,
+    /// The IDs of the sent links the traces' `receive` steps returned.
+    received: Vec<String>,
     /// The client opted in and has not disconnected.
     online: bool,
     revoked: bool,
@@ -234,6 +236,7 @@ impl Adapter {
             object: Uuid::now_v7(),
             ops: HashMap::new(),
             listener: Listener::default(),
+            received: Vec::new(),
             online: false,
             revoked: false,
             applied: 0,
@@ -354,7 +357,10 @@ impl Adapter {
             match frame["type"].as_str().unwrap() {
                 "ruleset_changed" => break,
                 "changes_available" => self.listener.hints.push(frame["cursor"].as_i64().unwrap()),
-                "tab_send" => self.listener.tabs += 1,
+                "tab_send" => self
+                    .listener
+                    .tabs
+                    .push(frame["id"].as_str().unwrap().to_string()),
                 "auth_request" => {}
                 other => panic!("unexpected frame type {other}"),
             }
@@ -405,7 +411,7 @@ impl Adapter {
             .await;
         match res.status_code() {
             StatusCode::OK if res.json::<Value>()["delivered"] == true => json!("delivered"),
-            StatusCode::OK => json!("unavailable"),
+            StatusCode::OK => json!("waiting"),
             StatusCode::NOT_FOUND => json!("denied"),
             other => json!(other.as_u16()),
         }
@@ -487,7 +493,10 @@ impl Adapter {
             "receive" if !current || self.listener.socket.is_none() => json!("ignored"),
             "receive" => {
                 self.drain().await;
-                json!(vec!["tab"; std::mem::take(&mut self.listener.tabs)])
+                let tabs = std::mem::take(&mut self.listener.tabs);
+                let received = json!(vec!["tab"; tabs.len()]);
+                self.received.extend(tabs);
+                received
             }
             "pull" | "hint" if !self.online || !current => {
                 // The client does not read, and the server agrees.
@@ -577,6 +586,18 @@ impl Adapter {
             }
             "pullCount" => json!(self.pulls),
             "send" => self.send().await,
+            "acknowledge" => {
+                let token = self.token(step["as"].as_str().unwrap_or("b"));
+                for id in &self.received {
+                    self.devices
+                        .delete(&format!("/api/xenon/v1/devices/self/sent-links/{id}"))
+                        .authorization_bearer(token)
+                        .add_header("x-protocol-version", "1")
+                        .await
+                        .assert_status(StatusCode::NO_CONTENT);
+                }
+                json!("acknowledged")
+            }
             "revoke" => {
                 let b = self.principals["b"].0;
                 self.web
@@ -816,5 +837,5 @@ protocol_traces! {
     revocation: "revocation ends live delivery and rejects resubscription";
     lamport_tie: "later arrival loses a Lamport tie to the offline delete";
     offline_delete: "offline delete survives tie, move and stale replay";
-    live_send: "live send has no offline queue";
+    sent_link: "a sent link waits for its device until it is acknowledged";
 }

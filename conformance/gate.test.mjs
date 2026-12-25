@@ -38,7 +38,7 @@ test("a missing configuration, trace or step fails", () => {
   const withoutSqlite = outcomes.filter((o) => o.configuration !== "sqlite-s3");
   assert.ok(errors(withoutSqlite).includes("missing configuration: sqlite-s3 reported nothing"));
 
-  const trace = "live send has no offline queue";
+  const trace = "a sent link waits for its device until it is acknowledged";
   const withoutTrace = outcomes.filter((o) => !(o.configuration === "hosted" && o.trace === trace));
   assert.deepEqual(errors(withoutTrace), [`missing: hosted protocol "${trace}"`]);
 

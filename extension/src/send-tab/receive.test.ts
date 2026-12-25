@@ -5,20 +5,19 @@ const SELF = "self-device";
 const SENDER = "sender-device";
 const ak = toB64(generateAccountKey());
 
-const sessionStore = new Map<string, unknown>();
+const store = new Map<string, unknown>();
 const tabsCreate = vi.fn(async () => ({}));
 const notificationsCreate = vi.fn(async () => "n");
 const permissionsContains = vi.fn(async () => false);
 
 vi.stubGlobal("chrome", {
   storage: {
-    session: {
-      get: vi.fn(async (key: string) => ({ [key]: sessionStore.get(key) })),
-      set: vi.fn(
-        async (obj: Record<string, unknown>) => void Object.entries(obj).forEach(([k, v]) => sessionStore.set(k, v)),
-      ),
+    // In memory only: gone when the browser restarts.
+    session: { get: async () => ({}), set: async () => {} },
+    local: {
+      get: async (key: string) => ({ [key]: store.get(key) }),
+      set: async (obj: Record<string, unknown>) => void Object.entries(obj).forEach(([k, v]) => store.set(k, v)),
     },
-    local: { get: vi.fn(async () => ({})) },
   },
   tabs: { create: tabsCreate },
   notifications: { create: notificationsCreate },
@@ -27,9 +26,13 @@ vi.stubGlobal("chrome", {
   i18n: { getUILanguage: () => "en" },
 });
 
-let device: { deviceId: string; accountKey: string; accountKeyVersion: number } | undefined;
+let device: Record<string, unknown> | undefined;
 vi.mock("../storage/db", () => ({ getDevice: vi.fn(async () => device) }));
-vi.mock("../api/client", () => ({ listDevices: vi.fn(async () => [{ id: SENDER, name: "Laptop" }]) }));
+const acknowledged = vi.fn(async (_id: string) => {});
+vi.mock("../api/client", () => ({
+  listDevices: vi.fn(async () => [{ id: SENDER, name: "Laptop" }]),
+  acknowledgeSentTab: (id: string) => acknowledged(id),
+}));
 vi.mock("../i18n", () => ({
   loadTranslator: async () => ({ t: (key: string, params?: { device?: string }) => `${key}:${params?.device ?? ""}` }),
 }));
@@ -45,9 +48,10 @@ async function frame(over: { id?: string; from?: string; to?: string; payload?: 
 }
 
 beforeEach(() => {
-  sessionStore.clear();
+  store.clear();
   resetReceiveQueueForTesting();
   tabsCreate.mockClear();
+  acknowledged.mockClear();
   notificationsCreate.mockClear();
   permissionsContains.mockReset();
   permissionsContains.mockResolvedValue(false);
@@ -55,8 +59,10 @@ beforeEach(() => {
 });
 
 describe("handleTabSend", () => {
-  it("opens an active tab for a valid frame", async () => {
-    expect(await handleTabSend(await frame())).toBe("opened");
+  it("opens an active tab for a valid frame and acknowledges it", async () => {
+    const f = await frame();
+    expect(await handleTabSend(f)).toBe("opened");
+    expect(acknowledged).toHaveBeenCalledWith(f.id);
     expect(tabsCreate).toHaveBeenCalledWith({ url: "https://example.com/page", active: true });
   });
 
@@ -64,6 +70,7 @@ describe("handleTabSend", () => {
     device = undefined;
     expect(await handleTabSend(await frame())).toBe("no_device");
     expect(tabsCreate).not.toHaveBeenCalled();
+    expect(acknowledged).not.toHaveBeenCalled();
   });
 
   it("drops a replayed id, including two racing copies", async () => {
@@ -72,10 +79,35 @@ describe("handleTabSend", () => {
     expect([a, b].sort()).toEqual(["opened", "replayed"]);
     expect(await handleTabSend(f)).toBe("replayed");
     expect(tabsCreate).toHaveBeenCalledTimes(1);
+    // Its first acknowledgement may have been lost.
+    expect(acknowledged).toHaveBeenCalledTimes(3);
   });
 
-  it("drops a frame whose sentAt is older than 10 minutes", async () => {
-    const f = await frame({ payload: { url: "https://example.com/", sentAt: Date.now() - 10 * 60_000 - 1000 } });
+  it("leaves a link whose tab could not be opened in the inbox", async () => {
+    const f = await frame();
+    tabsCreate.mockRejectedValueOnce(new Error("no window"));
+    await handleTabSend(f);
+    expect(acknowledged).not.toHaveBeenCalled();
+    expect(await handleTabSend(f)).toBe("opened");
+  });
+
+  it("opens a link sealed before the account's keys changed", async () => {
+    const f = await frame();
+    const hostedKeys = JSON.stringify({ identity: {}, earlier: [[1, ak]] });
+    device = {
+      ...device,
+      profile: "hosted",
+      accountKey: toB64(generateAccountKey()),
+      accountKeyVersion: 2,
+      hostedKeys,
+    };
+    expect(await handleTabSend(f)).toBe("opened");
+  });
+
+  it("drops a frame whose sentAt is older than 7 days", async () => {
+    const f = await frame({
+      payload: { url: "https://example.com/", sentAt: Date.now() - 7 * 24 * 60 * 60_000 - 1000 },
+    });
     expect(await handleTabSend(f)).toBe("stale");
     expect(tabsCreate).not.toHaveBeenCalled();
   });
@@ -113,19 +145,17 @@ describe("handleTabSend", () => {
     expect(await handleTabSend(await frame({ payload: "https://a.test/" }))).toBe("malformed");
   });
 
-  it("opens at most 10 tabs a minute", async () => {
-    for (let i = 0; i < 10; i++) expect(await handleTabSend(await frame())).toBe("opened");
-    expect(await handleTabSend(await frame())).toBe("throttled");
-    expect(tabsCreate).toHaveBeenCalledTimes(10);
-  });
-
-  it("opens again once the minute has passed", async () => {
+  it("opens at most 10 tabs a minute, and the rest once the minute has passed", async () => {
     vi.useFakeTimers();
     try {
       for (let i = 0; i < 10; i++) expect(await handleTabSend(await frame())).toBe("opened");
-      expect(await handleTabSend(await frame())).toBe("throttled");
-      vi.advanceTimersByTime(61_000);
-      expect(await handleTabSend(await frame())).toBe("opened");
+      const f = await frame();
+      expect(await handleTabSend(f)).toBe("throttled");
+      expect(tabsCreate).toHaveBeenCalledTimes(10);
+      expect(acknowledged).not.toHaveBeenCalledWith(f.id);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(tabsCreate).toHaveBeenCalledTimes(11);
+      expect(acknowledged).toHaveBeenCalledWith(f.id);
     } finally {
       vi.useRealTimers();
     }

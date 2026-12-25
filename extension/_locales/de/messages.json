@@ -623,8 +623,14 @@
   "rp_err_generic": {
     "message": "Etwas ist schiefgelaufen."
   },
-  "sendtab_menuTitle": {
-    "message": "An Gerät senden"
+  "sendtab_menuPage": {
+    "message": "Seite an {device} senden"
+  },
+  "sendtab_menuLink": {
+    "message": "Link an {device} senden"
+  },
+  "sendtab_command": {
+    "message": "Diesen Tab an ein anderes Gerät senden"
   },
   "sendtab_label": {
     "message": "Diesen Tab senden an"
@@ -644,8 +650,11 @@
   "sendtab_sent": {
     "message": "An {device} gesendet."
   },
-  "sendtab_offline": {
-    "message": "{device} ist offline. Es wurde nichts gesendet."
+  "sendtab_waiting": {
+    "message": "{device} ist offline. Der Link öffnet sich dort bei der nächsten Verbindung."
+  },
+  "sendtab_inboxFull": {
+    "message": "Für {device} warten zu viele Links. Öffne es, um sie zu empfangen, und versuche es dann erneut."
   },
   "sendtab_failed": {
     "message": "Der Tab konnte nicht gesendet werden: {message}"

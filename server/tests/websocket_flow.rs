@@ -551,23 +551,90 @@ async fn send_tab_uses_the_token_device_as_sender_not_the_body(pool: PgPool) {
     assert_eq!(frame["fromDeviceId"], sender_id.to_string());
 }
 
-#[sqlx::test(migrations = "./migrations")]
-async fn send_tab_to_offline_device_reports_not_delivered(pool: PgPool) {
-    let harness = harness_for(pool, test_config());
-    let email = "send-tab-offline@example.com";
-    register_and_login(&harness.server, email).await;
-    let (_sender_id, sender_token) = register_device(&harness.server, email, "Laptop").await;
-    let (target_id, _target_token) = register_device(&harness.server, email, "Phone").await;
+/// The links stored for a device, sent by another one, as `count` rows.
+async fn store_links(pool: &PgPool, target: Uuid, sender: Uuid, count: i32, expires_in_secs: i32) {
+    sqlx::query(
+        "INSERT INTO sent_links (target_device_id, id, sender_device_id, envelope, expires_at)
+         SELECT $1, gen_random_uuid(), $2, '{}', now() + make_interval(secs => $4)
+         FROM generate_series(1, $3)",
+    )
+    .bind(target)
+    .bind(sender)
+    .bind(count)
+    .bind(f64::from(expires_in_secs))
+    .execute(pool)
+    .await
+    .unwrap();
+}
 
-    let res = post_send_tab(
+async fn stored_links(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM sent_links")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn revoking_either_device_deletes_the_links_between_them(pool: PgPool) {
+    let harness = harness_for(pool.clone(), test_config());
+    let email = "send-tab-revoke-links@example.com";
+    let csrf = register_and_login(&harness.server, email).await;
+    let (laptop, _) = register_device(&harness.server, email, "Laptop").await;
+    let (phone, _) = register_device(&harness.server, email, "Phone").await;
+    let (tablet, _) = register_device(&harness.server, email, "Tablet").await;
+    store_links(&pool, phone, laptop, 1, 60).await;
+    store_links(&pool, laptop, phone, 1, 60).await;
+    store_links(&pool, phone, tablet, 1, 60).await;
+
+    for (device, left) in [(laptop, 1), (phone, 0)] {
+        harness
+            .server
+            .post(&format!("/api/xenon/v1/devices/{device}/revoke"))
+            .add_header("x-csrf-token", &csrf)
+            .await
+            .assert_status_ok();
+        assert_eq!(stored_links(&pool).await, left);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_full_inbox_refuses_the_next_link_and_expired_ones_free_it(pool: PgPool) {
+    let harness = harness_for(pool.clone(), test_config());
+    let email = "send-tab-full@example.com";
+    register_and_login(&harness.server, email).await;
+    let (sender_id, sender_token) = register_device(&harness.server, email, "Laptop").await;
+    let (target_id, target_token) = register_device(&harness.server, email, "Phone").await;
+    store_links(&pool, target_id, sender_id, 1, -1).await;
+    store_links(&pool, target_id, sender_id, 49, 60).await;
+
+    // The expired one takes no room, and repeating a send takes no more.
+    let last = send_tab_body(Uuid::new_v4());
+    for _ in 0..2 {
+        let res = post_send_tab(&harness, &sender_token, target_id, &last).await;
+        res.assert_status_ok();
+        assert_eq!(res.json::<serde_json::Value>()["delivered"], false);
+    }
+    let refused = post_send_tab(
         &harness,
         &sender_token,
         target_id,
         &send_tab_body(Uuid::new_v4()),
     )
     .await;
-    res.assert_status_ok();
-    assert_eq!(res.json::<serde_json::Value>()["delivered"], false);
+    refused.assert_status(axum::http::StatusCode::CONFLICT);
+    assert_eq!(refused.json::<serde_json::Value>()["error"], "inbox_full");
+
+    // Only what still waits is handed out, oldest first.
+    let mut ws = connect_ws(&harness, &target_token).await;
+    let mut received = Vec::new();
+    for _ in 0..50 {
+        received.push(next_text_frame(&mut ws).await["id"].clone());
+    }
+    assert_eq!(received.last(), Some(&last["id"]));
+    match ws.receive_message().await {
+        WsMessage::Ping(_) => {}
+        other => panic!("expected only a ping after the waiting links, got {other:?}"),
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -709,6 +776,16 @@ async fn send_tab_rejects_web_session_and_old_protocol(pool: PgPool) {
         .add_header("x-protocol-version", "1")
         .add_header("x-csrf-token", &csrf)
         .json(&body)
+        .await
+        .assert_status_unauthorized();
+    harness
+        .server
+        .delete(&format!(
+            "/api/xenon/v1/devices/self/sent-links/{}",
+            Uuid::new_v4()
+        ))
+        .add_header("x-protocol-version", "1")
+        .add_header("x-csrf-token", &csrf)
         .await
         .assert_status_unauthorized();
 

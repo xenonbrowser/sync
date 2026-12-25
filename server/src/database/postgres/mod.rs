@@ -78,6 +78,8 @@ mod restore_points;
 #[path = "../rulesets.rs"]
 mod rulesets;
 pub mod script;
+#[path = "../sent_links.rs"]
+mod sent_links;
 #[path = "../snapshot.rs"]
 mod snapshot;
 #[path = "../stats.rs"]

@@ -1,4 +1,5 @@
-// The "Send to device" context menu (right-click a page or a link).
+// The "Send Page to …" and "Send Link to …" context menu entries, one per
+// device. A browser puts several of them under one entry of its own.
 //
 // A menu can't be built at click time, so the device list is cached and the
 // menu rebuilt when something that changes it happens (see
@@ -10,11 +11,15 @@ import { loadTranslator } from "../i18n";
 import { getDevice } from "../storage/db";
 import { createKeyedLock } from "../util/keyed-lock";
 import { cacheDevices, deviceName, otherDevices } from "./devices";
-import { failureMessage } from "./messages";
+import { resultMessage } from "./messages";
 import { sendTabToDevice } from "./send";
 
-const PARENT_ID = "xenonsync-send-tab";
-const CHILD_PREFIX = `${PARENT_ID}:`;
+const ID_PREFIX = "xenonsync-send-tab";
+/** What is sent, by where the user clicked, with the title of its entry. */
+const KINDS = [
+  ["page", "sendtab_menuPage"],
+  ["link", "sendtab_menuLink"],
+] as const;
 const NOTIFICATIONS_PERMISSION: chrome.permissions.Permissions = { permissions: ["notifications"] };
 
 const lock = createKeyedLock();
@@ -57,21 +62,22 @@ export function refreshSendTabMenu(): Promise<DeviceListEntry[]> {
     if (others.length === 0) return others;
 
     const tr = await loadTranslator();
-    await createMenu({ id: PARENT_ID, title: tr.t("sendtab_menuTitle"), contexts: ["page", "link"] });
     for (const device of others) {
-      await createMenu({
-        id: `${CHILD_PREFIX}${device.id}`,
-        parentId: PARENT_ID,
-        title: menuLabel(device.name),
-        contexts: ["page", "link"],
-      });
+      for (const [context, title] of KINDS) {
+        await createMenu({
+          id: `${ID_PREFIX}:${context}:${device.id}`,
+          title: menuLabel(tr.t(title, { device: device.name })),
+          contexts: [context],
+        });
+      }
     }
     return others;
   });
 }
 
 export interface SendTabMenuHooks {
-  /** Brief feedback on the toolbar button: "✓" for sent, "!" for a failure. */
+  /** Brief feedback on the toolbar button: "✓" for sent, "…" for waiting,
+   * "!" for a failure. */
   flashBadge: (text: string) => void;
 }
 
@@ -82,15 +88,14 @@ export async function handleMenuClick(
   tab: chrome.tabs.Tab | undefined,
   hooks: SendTabMenuHooks,
 ): Promise<void> {
-  const id = String(info.menuItemId);
-  if (!id.startsWith(CHILD_PREFIX)) return;
-  const targetId = id.slice(CHILD_PREFIX.length);
+  const [prefix, context, targetId] = String(info.menuItemId).split(":");
+  if (prefix !== ID_PREFIX || !targetId) return;
 
-  const url = info.linkUrl ?? tab?.url ?? info.pageUrl;
-  const title = info.linkUrl ? undefined : tab?.title;
+  const url = context === "link" ? info.linkUrl : (tab?.url ?? info.pageUrl);
+  const title = context === "link" ? undefined : tab?.title;
   const result = url ? await sendTabToDevice(targetId, url, title) : ({ ok: false, reason: "bad_url" } as const);
 
-  hooks.flashBadge(result.ok ? "✓" : "!");
+  hooks.flashBadge(!result.ok ? "!" : result.delivered ? "✓" : "…");
 
   // A toast only with the optional permission; the badge covers the rest.
   if (!chrome.notifications || !(await chrome.permissions.contains(NOTIFICATIONS_PERMISSION))) return;
@@ -100,7 +105,7 @@ export async function handleMenuClick(
     type: "basic",
     iconUrl: chrome.runtime.getURL("icons/icon128.png"),
     title: "Xenon Sync",
-    message: result.ok ? tr.t("sendtab_sent", { device: name }) : failureMessage(tr.t, result, name),
+    message: resultMessage(tr.t, result, name),
   });
 }
 

@@ -460,8 +460,15 @@ async function run() {
       url: sentUrl,
     }),
   ]);
-  check("a sent tab opens in the other browser", !!received && result.ok, JSON.stringify(result));
+  check("a sent tab opens in the other browser", !!received && result.delivered === true, JSON.stringify(result));
   await received?.close();
+  // A browser drops a suggested shortcut it uses itself.
+  const commands = await a.popup.evaluate(() => chrome.commands.getAll());
+  check(
+    "the browser accepts the shortcut that sends a tab",
+    commands.some(({ name, shortcut }) => name === "send-tab" && shortcut),
+    JSON.stringify(commands),
+  );
 
   // --- Backup and restore ---
   await restorePoints(a);

@@ -72,9 +72,9 @@
     },
     {
       "suite": "protocol",
-      "trace": "expiry discards buffered tabs and stops listener work",
+      "trace": "expiry stops listener work and keeps sent links",
       "profiles": ["hosted", "custom"],
-      "reason": "Discarding buffered tabs on expiry is client behaviour. The web reference model runs it here; the extension and Browser adapters own it."
+      "reason": "Ending listener work on expiry is client behaviour. The web reference model runs it here; the extension and Browser adapters own it."
     },
     {
       "suite": "protocol",

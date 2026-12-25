@@ -141,7 +141,7 @@
       { "action": "append", "op": "create", "expect": "accepted" },
       { "action": "restart", "expect": "ignored" },
       { "action": "pull", "expect": "ignored" },
-      { "action": "send", "expect": "unavailable" },
+      { "action": "send", "expect": "waiting" },
       { "action": "reconnect", "expect": ["create"] },
       { "action": "apply", "expect": 1 },
       { "action": "append", "op": "edit", "expect": "accepted" },
@@ -153,15 +153,15 @@
       { "action": "pull", "expect": "ignored" },
       { "action": "pullCount", "expect": 2 }
     ] },
-    { "name": "expiry discards buffered tabs and stops listener work", "limit": 100, "steps": [
+    { "name": "expiry stops listener work and keeps sent links", "limit": 100, "steps": [
       { "action": "send", "expect": "delivered" },
       { "action": "expireSubscription", "expect": "expired" },
-      { "action": "send", "expect": "unavailable" },
+      { "action": "send", "expect": "waiting" },
       { "action": "append", "op": "create", "expect": "accepted" },
       { "action": "signals", "expect": [] },
       { "action": "pull", "expect": "ignored" },
       { "action": "reconnect", "expect": ["create"] },
-      { "action": "receive", "expect": [] }
+      { "action": "receive", "expect": ["tab", "tab"] }
     ] },
     { "name": "switching accounts isolates acknowledgements and pending callbacks", "limit": 100, "steps": [
       { "action": "append", "op": "create", "expect": "accepted" },
@@ -174,7 +174,7 @@
       { "action": "receive", "listener": 2, "expect": [] },
       { "action": "apply", "listener": 2, "expect": 0 },
       { "action": "append", "op": "edit", "expect": "accepted" },
-      { "action": "send", "expect": "unavailable" },
+      { "action": "send", "expect": "waiting" },
       { "action": "signals", "expect": [] },
       { "action": "switchAccount", "expect": ["edit"] }
     ] },
@@ -286,11 +286,22 @@
       { "action": "reconnect", "expect": "denied" },
       { "action": "append", "op": "offline", "expect": "denied" }
     ] },
-    { "name": "live send has no offline queue", "limit": 100, "steps": [
+    { "name": "a sent link waits for its device until it is acknowledged", "limit": 100, "steps": [
       { "action": "send", "expect": "delivered" },
       { "action": "receive", "expect": ["tab"] },
       { "action": "disconnect", "expect": "offline" },
-      { "action": "send", "expect": "unavailable" },
+      { "action": "reconnect", "expect": [] },
+      { "action": "receive", "expect": ["tab"] },
+      { "action": "acknowledge", "as": "a", "expect": "acknowledged" },
+      { "action": "reconnect", "expect": [] },
+      { "action": "receive", "expect": ["tab"] },
+      { "action": "acknowledge", "expect": "acknowledged" },
+      { "action": "acknowledge", "expect": "acknowledged" },
+      { "action": "disconnect", "expect": "offline" },
+      { "action": "send", "expect": "waiting" },
+      { "action": "reconnect", "expect": [] },
+      { "action": "receive", "expect": ["tab"] },
+      { "action": "acknowledge", "expect": "acknowledged" },
       { "action": "reconnect", "expect": [] },
       { "action": "receive", "expect": [] }
     ] }

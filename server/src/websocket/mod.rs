@@ -15,13 +15,12 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::auth::extractors::{cached_device_active, write_device_revocation_cache_entry};
-use crate::auth::model::AuthenticatedDevice;
 use crate::error::AppError;
 use crate::middleware::client_ip::{client_ip, rate_limit_ip_key};
 use crate::middleware::rate_limit::{
     enforce, enforce_with_retry_after, WEBSOCKET_CONNECT_LIMIT, WEBSOCKET_HANDSHAKE_LIMIT,
 };
-use crate::notifications::{Delivery, Notifications};
+use crate::notifications::{Delivery, Notifications, SentLink};
 use crate::state::AppState;
 
 struct Connection {
@@ -134,20 +133,8 @@ impl Notifications for ConnectionRegistry {
         );
     }
 
-    fn send_tab(
-        &self,
-        sender: &AuthenticatedDevice,
-        target: Uuid,
-        id: Uuid,
-        envelope: serde_json::Value,
-    ) -> Delivery {
-        let frame = serde_json::json!({
-            "type": "tab_send",
-            "id": id,
-            "fromDeviceId": sender.device_id,
-            "envelope": envelope,
-        });
-        if self.send_to_device(sender.user_id, target, frame.to_string()) {
+    fn send_tab(&self, user_id: Uuid, target: Uuid, link: &SentLink) -> Delivery {
+        if self.send_to_device(user_id, target, link.frame()) {
             Delivery::Delivered
         } else {
             Delivery::Unavailable
@@ -373,12 +360,27 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         return;
     }
 
-    let _ = send_with_timeout(
-        &mut socket,
-        Message::Text(serde_json::json!({"type": "connected"}).to_string().into()),
-        send_timeout,
-    )
-    .await;
+    // Read after registering, so a link sent meanwhile is in here, in the
+    // channel, or both. Receivers drop the second copy.
+    let waiting = match state.db.sent_links(claims.sub).await {
+        Ok(links) => links,
+        Err(e) => {
+            // They stay stored for the next connection.
+            tracing::error!(error = %e, "websocket: could not load waiting links");
+            Vec::new()
+        }
+    };
+    let connected = serde_json::json!({"type": "connected"}).to_string();
+    for frame in std::iter::once(connected).chain(waiting.iter().map(SentLink::frame)) {
+        // Closed: this device was replaced or revoked meanwhile.
+        if rx.is_closed()
+            || send_with_timeout(&mut socket, Message::Text(frame.into()), send_timeout)
+                .await
+                .is_err()
+        {
+            break;
+        }
+    }
 
     // Heartbeat, so clients that vanish without closing (sleep, NAT drop)
     // are detected and cleaned up.

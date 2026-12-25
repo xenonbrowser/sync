@@ -623,8 +623,14 @@
   "rp_err_generic": {
     "message": "Un problème est survenu."
   },
-  "sendtab_menuTitle": {
-    "message": "Envoyer à un appareil"
+  "sendtab_menuPage": {
+    "message": "Envoyer la page à {device}"
+  },
+  "sendtab_menuLink": {
+    "message": "Envoyer le lien à {device}"
+  },
+  "sendtab_command": {
+    "message": "Envoyer cet onglet à un autre appareil"
   },
   "sendtab_label": {
     "message": "Envoyer cet onglet à"
@@ -644,8 +650,11 @@
   "sendtab_sent": {
     "message": "Envoyé à {device}."
   },
-  "sendtab_offline": {
-    "message": "{device} est hors ligne. Rien n'a été envoyé."
+  "sendtab_waiting": {
+    "message": "{device} est hors ligne. Le lien s'y ouvrira à sa prochaine connexion."
+  },
+  "sendtab_inboxFull": {
+    "message": "Trop de liens attendent {device}. Ouvrez-le pour les recevoir, puis réessayez."
   },
   "sendtab_failed": {
     "message": "Impossible d'envoyer l'onglet : {message}"

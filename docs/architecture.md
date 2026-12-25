@@ -72,7 +72,8 @@ Rust + Axum + Tokio + SQLx with PostgreSQL or SQLite. Modules:
   `list-backups`, `restore-backup` and `migrate` commands, and the read-only
   backup status for the dashboard ([`deployment.md`](deployment.md#backups)).
 - `websocket/` — change-available broadcast, plus per-device push of
-  send-tab frames (nothing stored).
+  sent links, which wait encrypted in the database until their device
+  acknowledges them.
 - `crypto/` — server-side primitives only (Argon2id hashing, HMAC/token
   signing); never handles E2E payload plaintext.
 - `middleware/` — client IP resolution and rate limiting.
@@ -98,8 +99,8 @@ request timeouts and response compression are layered in `lib.rs`.
 TypeScript + Manifest V3 + Vite. Modules mirror the protocol's domains:
 `background/` (service worker orchestration, alarms-based sync scheduling),
 `sync/` (queue, cursor, conflict application), `bookmarks/`, `history/`,
-`tabs/` (tabs, windows and tab groups), `send-tab/` (sending a tab to another
-device and opening one received), `restore-points/` (building,
+`tabs/` (tabs, windows and tab groups), `send-tab/` (sending a page or link to
+another device and opening one received), `restore-points/` (building,
 encrypting, planning and applying bookmark restore points), `rulesets/`
 (fetching, decrypting and enforcing selective-sync rules), `storage/`
 (IndexedDB access layer),

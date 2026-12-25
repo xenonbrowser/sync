@@ -1,7 +1,7 @@
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -17,10 +17,10 @@ use crate::crypto::{hash_password_async, hash_token, validate_auth_key, verify_p
 use crate::error::{AppError, AppResult};
 use crate::middleware::client_ip::{client_ip, rate_limit_ip_key};
 use crate::middleware::rate_limit::{
-    enforce, DEVICE_REGISTER_EMAIL_LIMIT, DEVICE_REGISTER_LIMIT, TAB_SEND_LIMIT,
-    TOKEN_REFRESH_AUTHENTICATED_LIMIT, TOKEN_REFRESH_IP_LIMIT, TOKEN_REFRESH_LIMIT,
+    enforce, DEVICE_REGISTER_EMAIL_LIMIT, DEVICE_REGISTER_LIMIT, TAB_ACKNOWLEDGE_LIMIT,
+    TAB_SEND_LIMIT, TOKEN_REFRESH_AUTHENTICATED_LIMIT, TOKEN_REFRESH_IP_LIMIT, TOKEN_REFRESH_LIMIT,
 };
-use crate::notifications::Delivery;
+use crate::notifications::{Delivery, SentLink};
 use crate::state::AppState;
 
 use super::model::{DeviceListEntry, DevicePublic, NewDevice};
@@ -41,6 +41,7 @@ pub fn router() -> Router<AppState> {
         // Static segments win over `/:id/...` in the router, so "self" is
         // never parsed as a device id.
         .route("/self/revoke", post(revoke_self))
+        .route("/self/sent-links/{id}", delete(acknowledge_sent_link))
         .route(
             "/auth-requests",
             get(crate::auth::requests::list_auth_requests),
@@ -406,9 +407,10 @@ struct SendTabResponse {
     delivered: bool,
 }
 
-/// Pushes an encrypted envelope to one of the caller's other devices over
-/// its open websocket (docs/protocol.md §12.5). Nothing is stored: an offline
-/// target gets `delivered: false`. The server can't read the envelope.
+/// Keeps an encrypted envelope for one of the caller's other devices and
+/// pushes it over that device's open websocket (docs/protocol.md §12.5).
+/// `delivered: false` means it waits for the device to connect. The server
+/// can't read the envelope.
 async fn send_tab(
     device: AuthenticatedDevice,
     Path(target_id): Path<Uuid>,
@@ -448,12 +450,36 @@ async fn send_tab(
         return Err(AppError::Validation("envelope is too large".into()));
     }
 
+    let link = SentLink {
+        id: req.id,
+        from_device_id: device.device_id,
+        envelope: req.envelope,
+    };
+    state.db.save_sent_link(target_id, &link).await?;
     let outcome = state
         .notifications()
-        .send_tab(&device, target_id, req.id, req.envelope);
+        .send_tab(device.user_id, target_id, &link);
     Ok(Json(SendTabResponse {
         delivered: outcome == Delivery::Delivered,
     }))
+}
+
+/// The calling device opened or dismissed a link sent to it. The same answer
+/// for one that is already gone or was never its own.
+async fn acknowledge_sent_link(
+    device: AuthenticatedDevice,
+    Path(id): Path<Uuid>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<StatusCode> {
+    crate::sync::routes::reject_if_protocol_too_old(&headers, &state)?;
+    enforce(
+        &state.rate_limiter,
+        TAB_ACKNOWLEDGE_LIMIT,
+        &device.device_id.to_string(),
+    )?;
+    state.db.delete_sent_link(device.device_id, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

@@ -15,7 +15,7 @@ them on its own ([protocol §18.6](protocol.md#186-switching-services)).
 | --- | --- | --- |
 | Who runs it | You, on your own server | The Xenon project. Not open for public registration yet |
 | Sign-in | Email and password, recovery code | Passkeys, optional email code, recovery kit |
-| Synced data | Bookmarks, history, tabs, tab groups, rulesets, restore points, sent tabs | Bookmarks, tabs, settings, rules, restore points, sent tabs. No history |
+| Synced data | Bookmarks, history, tabs, tab groups, rulesets, restore points, sent links | Bookmarks, tabs, settings, rules, restore points, sent links. No history |
 | Where data lives | Your PostgreSQL or SQLite database and file store | Convex, with restore points in Convex File Storage |
 | Backups | Yours to take, copy and restore | Daily, including encrypted files, kept 7 days |
 | Analytics | None | Aggregate daily totals to PostHog ([details](analytics.md)) |

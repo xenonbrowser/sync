@@ -149,7 +149,14 @@ async fn verify(conn: &mut sqlx::SqliteConnection) -> anyhow::Result<()> {
     let expected: Vec<&str> = dump::TABLES
         .iter()
         .copied()
-        .filter(|name| history.len() >= 3 || *name != "unreferenced_files")
+        .filter(|name| {
+            let since = match *name {
+                "unreferenced_files" => 3,
+                "sent_links" => 6,
+                _ => 1,
+            };
+            history.len() >= since
+        })
         .collect();
     ensure!(
         tables.len() == expected.len()
@@ -314,6 +321,8 @@ mod requests;
 mod restore_points;
 #[path = "../rulesets.rs"]
 mod rulesets;
+#[path = "../sent_links.rs"]
+mod sent_links;
 #[path = "../snapshot.rs"]
 mod snapshot;
 #[path = "../stats.rs"]

@@ -28,7 +28,8 @@ beforeEach(() => {
 
 describe("sendTabToDevice", () => {
   it("sends an envelope only the target can open, with the url and title inside", async () => {
-    expect(await sendTabToDevice(TARGET, "https://example.com/a?b=1", "A page")).toEqual({ ok: true });
+    const address = "https://user:synthetic@example.com/a?b=1";
+    expect(await sendTabToDevice(TARGET, address, "A page")).toEqual({ ok: true, delivered: true });
 
     const [targetId, body] = sendTabToServer.mock.calls[0] as [string, { id: string; envelope: never }];
     expect(targetId).toBe(TARGET);
@@ -40,6 +41,7 @@ describe("sendTabToDevice", () => {
       title: string;
       sentAt: number;
     };
+    // Not even the receiver gets the user name and password.
     expect(plaintext.url).toBe("https://example.com/a?b=1");
     expect(plaintext.title).toBe("A page");
     expect(Math.abs(Date.now() - plaintext.sentAt)).toBeLessThan(5000);
@@ -54,12 +56,12 @@ describe("sendTabToDevice", () => {
     expect(new Set(ids).size).toBe(2);
   });
 
-  it("reports an offline target", async () => {
+  it("says that the link waits for an offline target", async () => {
     sendTabToServer.mockResolvedValue({ delivered: false });
-    expect(await sendTabToDevice(TARGET, "https://example.com/")).toEqual({ ok: false, reason: "offline" });
+    expect(await sendTabToDevice(TARGET, "https://example.com/")).toEqual({ ok: true, delivered: false });
   });
 
-  it.each(["javascript:alert(1)", "chrome://settings", "file:///x", "nope"])(
+  it.each(["javascript:alert(1)", "chrome://settings", "about:config", "file:///x", "nope"])(
     "refuses %s before any request",
     async (url) => {
       expect(await sendTabToDevice(TARGET, url)).toEqual({ ok: false, reason: "bad_url" });
@@ -84,6 +86,8 @@ describe("sendTabToDevice", () => {
     expect(await sendTabToDevice(TARGET, "https://example.com/")).toEqual({ ok: false, reason: "device_gone" });
     sendTabToServer.mockRejectedValueOnce(new ApiError("slow down", 429, "rate_limited", 5));
     expect(await sendTabToDevice(TARGET, "https://example.com/")).toEqual({ ok: false, reason: "rate_limited" });
+    sendTabToServer.mockRejectedValueOnce(new ApiError("full", 409, "inbox_full"));
+    expect(await sendTabToDevice(TARGET, "https://example.com/")).toEqual({ ok: false, reason: "inbox_full" });
     sendTabToServer.mockRejectedValueOnce(new Error("boom"));
     expect(await sendTabToDevice(TARGET, "https://example.com/")).toEqual({
       ok: false,

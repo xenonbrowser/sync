@@ -2,13 +2,15 @@
 // that arrives is untrusted until it decrypts under an AAD that names this
 // device, and a server that replays or relabels a frame must get nothing
 // opened.
+import { acknowledgeSentTab } from "../api/client";
 import type { TabSendFrame } from "../api/websocket";
 import { buildTabSendAad, decryptPayload } from "../crypto";
+import { rootFor } from "../hosted/crypto";
 import { loadTranslator } from "../i18n";
 import { getDevice } from "../storage/db";
 import { isSyncableUrl } from "../util/url-scheme";
 import { deviceName } from "./devices";
-import { RECEIVE_LIMIT_PER_MINUTE, REPLAY_WINDOW_MS } from "./limits";
+import { RECEIVE_LIMIT_PER_MINUTE, RETENTION_MS } from "./limits";
 import type { TabSendPayload } from "./send";
 
 export type ReceiveOutcome =
@@ -23,23 +25,25 @@ export type ReceiveOutcome =
 
 const STATE_KEY = "tabSendState";
 const MAX_ID_LENGTH = 64;
+const RATE_WINDOW_MS = 60_000;
 const NOTIFICATIONS_PERMISSION: chrome.permissions.Permissions = { permissions: ["notifications"] };
 
 interface ReceiveState {
-  /** id -> when it was received. Entries older than the replay window are
-   * dropped: such a frame is rejected by its `sentAt` anyway. */
+  /** id -> when it was received. Entries older than the retention are
+   * dropped: such a frame is rejected by its `sentAt` anyway. Kept across
+   * restarts, like the links that wait on the server. */
   seen: Record<string, number>;
   /** When tabs were last opened, for the per-minute cap. */
   opened: number[];
 }
 
 async function loadState(now: number): Promise<ReceiveState> {
-  const stored = (await chrome.storage.session.get(STATE_KEY))[STATE_KEY] as Partial<ReceiveState> | undefined;
+  const stored = (await chrome.storage.local.get(STATE_KEY))[STATE_KEY] as Partial<ReceiveState> | undefined;
   const seen: Record<string, number> = {};
   for (const [id, at] of Object.entries(stored?.seen ?? {})) {
-    if (typeof at === "number" && now - at <= REPLAY_WINDOW_MS) seen[id] = at;
+    if (typeof at === "number" && now - at <= RETENTION_MS) seen[id] = at;
   }
-  const opened = (stored?.opened ?? []).filter((at) => typeof at === "number" && now - at < 60_000);
+  const opened = (stored?.opened ?? []).filter((at) => typeof at === "number" && now - at < RATE_WINDOW_MS);
   return { seen, opened };
 }
 
@@ -55,14 +59,31 @@ function parsePayload(value: unknown): TabSendPayload | undefined {
 // replay check before either is recorded.
 let queue: Promise<unknown> = Promise.resolve();
 
-/** Handles one frame. Never throws; the outcome says what happened. */
+/** Handles one frame and takes it out of this device's inbox, unless it is to
+ * be tried again. Never throws; the outcome says what happened. */
 export function handleTabSend(frame: TabSendFrame): Promise<ReceiveOutcome> {
-  const run = queue.then(() => process(frame));
+  const run = queue.then(async () => {
+    const outcome = await process(frame);
+    // Should this worker end first, the next connection brings it again.
+    if (outcome === "throttled") setTimeout(() => void handleTabSend(frame), RATE_WINDOW_MS);
+    else if (outcome !== "no_device") void acknowledge(frame.id);
+    return outcome;
+  });
   queue = run.catch(() => undefined);
   return run.catch((e): ReceiveOutcome => {
     console.warn("Xenon Sync: could not handle a sent tab", e);
     return "malformed";
   });
+}
+
+/** After a failure the link comes again with the next connection, and is then
+ * known as handled. */
+async function acknowledge(id: string): Promise<void> {
+  try {
+    await acknowledgeSentTab(id);
+  } catch (e) {
+    console.warn("Xenon Sync: could not acknowledge a sent tab", e);
+  }
 }
 
 async function process(frame: TabSendFrame): Promise<ReceiveOutcome> {
@@ -74,42 +95,35 @@ async function process(frame: TabSendFrame): Promise<ReceiveOutcome> {
 
   let plaintext: unknown;
   try {
-    plaintext = await decryptPayload(
-      frame.envelope as Parameters<typeof decryptPayload>[0],
-      device.accountKey,
-      buildTabSendAad(frame.id, frame.fromDeviceId, device.deviceId),
-    );
+    const envelope = frame.envelope as Parameters<typeof decryptPayload>[0];
+    // The account's keys may have changed while the link waited.
+    const root = rootFor(device, envelope.keyVersion);
+    if (!root) return "undecryptable";
+    plaintext = await decryptPayload(envelope, root, buildTabSendAad(frame.id, frame.fromDeviceId, device.deviceId));
   } catch {
     // Wrong key, tampering, a frame meant for another device, or an envelope
-    // version this build can't read. It's ephemeral: nothing to retry.
+    // version this build can't read. Trying again would change nothing.
     return "undecryptable";
   }
   const payload = parsePayload(plaintext);
   if (!payload) return "malformed";
 
   const now = Date.now();
-  if (now - payload.sentAt > REPLAY_WINDOW_MS) return "stale";
+  if (now - payload.sentAt > RETENTION_MS) return "stale";
 
   const state = await loadState(now);
   if (Object.hasOwn(state.seen, frame.id)) return "replayed";
-  // Recorded before the remaining checks, so a rejected frame can't be
-  // replayed into success either.
-  state.seen[frame.id] = now;
-
-  let outcome: ReceiveOutcome;
-  if (!isSyncableUrl(payload.url)) {
-    outcome = "bad_url";
-  } else if (state.opened.length >= RECEIVE_LIMIT_PER_MINUTE) {
-    outcome = "throttled";
-  } else {
+  const allowed = isSyncableUrl(payload.url);
+  if (allowed) {
+    if (state.opened.length >= RECEIVE_LIMIT_PER_MINUTE) return "throttled";
+    // No windowId: the last focused window.
+    await chrome.tabs.create({ url: payload.url, active: true });
     state.opened.push(now);
-    outcome = "opened";
   }
-  await chrome.storage.session.set({ [STATE_KEY]: state });
-  if (outcome !== "opened") return outcome;
-
-  // No windowId: the last focused window.
-  await chrome.tabs.create({ url: payload.url, active: true });
+  // After opening: a tab that failed to open stays in the inbox.
+  state.seen[frame.id] = now;
+  await chrome.storage.local.set({ [STATE_KEY]: state });
+  if (!allowed) return "bad_url";
   void notifyReceived(frame.fromDeviceId, payload).catch(() => {});
   return "opened";
 }

@@ -623,8 +623,14 @@
   "rp_err_generic": {
     "message": "Valami hiba történt."
   },
-  "sendtab_menuTitle": {
-    "message": "Küldés eszközre"
+  "sendtab_menuPage": {
+    "message": "Oldal küldése ide: {device}"
+  },
+  "sendtab_menuLink": {
+    "message": "Link küldése ide: {device}"
+  },
+  "sendtab_command": {
+    "message": "A lap küldése másik eszközre"
   },
   "sendtab_label": {
     "message": "Ennek a lapnak a küldése ide:"
@@ -644,8 +650,11 @@
   "sendtab_sent": {
     "message": "Elküldve ide: {device}."
   },
-  "sendtab_offline": {
-    "message": "{device} offline. Nem lett elküldve semmi."
+  "sendtab_waiting": {
+    "message": "{device} offline. A link ott a következő csatlakozáskor nyílik meg."
+  },
+  "sendtab_inboxFull": {
+    "message": "Túl sok link vár erre az eszközre: {device}. Nyisd meg, hogy megkapja őket, majd próbáld újra."
   },
   "sendtab_failed": {
     "message": "A lap nem küldhető el: {message}"

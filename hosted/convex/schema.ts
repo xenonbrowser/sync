@@ -121,7 +121,7 @@ export default defineSchema({
   ),
   // One per connected browser, and all its subscription reads besides the account's requests to join (live.ts).
   // Convex bills a call for each change here, so a write that this browser need not hear of goes elsewhere:
-  // the lease and the tab that waits for it are on its device.
+  // the lease is on its device, and the links that wait for it have their own table.
   listeners: defineTable({
     ...grant,
     ...expiry,
@@ -134,9 +134,9 @@ export default defineSchema({
     // When the account's devices last changed, and when the portal last asked whether this browser is there.
     named: v.optional(v.number()),
     asked: v.optional(v.number()),
-    // The IDs of the last frames it sent that were collected. One subscription update can stand for several.
+    // The IDs of the last links it sent that were collected. One subscription update can stand for several.
     arrived: v.optional(v.array(v.string())),
-    // The ID of the last tab sent to it, which stays after it collected that one.
+    // The ID of the last link sent to it, or of one that waited, which stays after it collected that one.
     tab: v.optional(v.string()),
     // Nothing reads these. A browser connected since before the frame moved to its device can still have them.
     frame: v.optional(v.any()),
@@ -144,6 +144,11 @@ export default defineSchema({
     frameExpiry: v.optional(v.any()),
     taken: v.optional(v.any()),
   }).index("by_device", ["accountId", "deviceId"]),
+  // Links sent to a device (protocol §12.5), until it opens or dismisses them. `taken` once it collected one.
+  links: defineTable({ ...account, ...frame.fields, ...expiry, deviceId: v.string(), taken: v.optional(v.boolean()) })
+    .index("by_device", ["accountId", "deviceId", "id"])
+    .index("by_sender", ["accountId", "fromDeviceId"])
+    .index("by_expiry", ["expiresAt"]),
   accounts: defineTable({
     ...account,
     generation: v.number(),
@@ -266,9 +271,9 @@ export default defineSchema({
     seenAt: v.optional(v.number()),
     // While it is connected: when that ends unless it is renewed.
     liveUntil: v.optional(v.number()),
-    // A tab sent to it that it has not collected, and the IDs of the last ones it did.
-    frame: v.optional(v.object({ ...frame.fields, sender: v.id("devices"), ...expiry })),
-    taken: v.optional(v.array(v.string())),
+    // Nothing reads these. A row from before sent links had their own table can still have them.
+    frame: v.optional(v.any()),
+    taken: v.optional(v.any()),
     collections: v.optional(v.array(collection)),
     // The device's static P-256 key, so a rotating client can wrap a new root to it.
     publicKey: v.optional(v.string()),
@@ -277,7 +282,6 @@ export default defineSchema({
   })
     .index("by_account_device", ["accountId", "deviceId"])
     .index("by_lease", ["liveUntil"])
-    .index("by_frame", ["frame.expiresAt"])
     .index("by_device", ["deviceId"]),
   // Restore points (protocol §16, §18.4). The bytes live in Convex File
   // Storage as fixed-size chunks; only these rows know their storage IDs.

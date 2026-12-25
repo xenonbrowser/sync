@@ -215,8 +215,8 @@ project has no people, sessions or event sequences to build them from.
 - **Anything inside the encryption.** Bookmark, tab, setting and ruleset
   content, which features a ruleset uses, restore point contents and
   bookmark counts, account names and device labels.
-- **Send Tab.** [Encryption §10.4](encryption.md#hosted-account-implementation)
-  rules out analytics for live Send Tab, so frames are not counted at all.
+- **Sent links.** [Encryption §10.4](encryption.md#hosted-account-implementation)
+  rules out analytics for sent links, so they are not counted at all.
 - **Queries.** Convex queries cannot write, so reads are not counted: change
   feeds, snapshots, user export pages, vault state, pending pairings, usage
   and the version offer. Use the Convex dashboard for their volume.

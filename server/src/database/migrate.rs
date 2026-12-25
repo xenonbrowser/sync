@@ -278,6 +278,8 @@ const TABLES: &[Table] = &[
         "enrolled_root_device_id": Id),
     table!("device_credentials"; "id": Id, "device_id": Id, "credential_hash": Text,
         "created_at": Time, "expires_at": Time, "revoked_at": Time, "last_used_at": Time),
+    table!("sent_links"; "target_device_id": Id, "id": Id, "sender_device_id": Id,
+        "envelope": Json, "created_at": Time, "expires_at": Time),
     table!("sync_operations"; "id": Big, "operation_id": Id, "user_id": Id, "device_id": Id,
         "device_sequence": Big, "lamport_timestamp": Big, "server_cursor": Big,
         "object_type": Text, "object_id": Id, "operation_type": Text, "encryption_version": Int,

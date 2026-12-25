@@ -447,8 +447,30 @@ try {
     // Every tab created while the tab was sent is the one it opened.
     await closeTabsAt(b, SEND_URL);
 
-    // The context menu was rebuilt when the popup listed devices: B's entry and
-    // the parent exist, this device's own does not.
+    // The window the shortcut opens: Return sends the tab it was pressed on to
+    // the first device, and the window closes. No driver can press the shortcut.
+    const page = await a.ctx.newPage();
+    await page.goto(SEND_URL);
+    const tabId = await a.sw.evaluate(async (url) => (await chrome.tabs.query({ url }))[0].id, SEND_URL);
+    const chooser = await a.ctx.newPage();
+    await chooser.goto(`${a.extensionOrigin}/popup.html?send=${tabId}`);
+    await chooser.waitForSelector("button:focus");
+    const closed = chooser.waitForEvent("close", { timeout: 20_000 }).then(
+      () => true,
+      () => false,
+    );
+    await chooser.keyboard.press("Enter");
+    check(
+      "send tab: the shortcut's window sends that tab",
+      (await waitFor(async () => (await tabsAt(b, SEND_URL)).length === 1, { timeout: 20_000, interval: 500 })) ===
+        true,
+    );
+    check("send tab: the shortcut's window closes after sending", await closed);
+    await page.close();
+    await closeTabsAt(b, SEND_URL);
+
+    // The context menu was rebuilt when the popup listed devices: B has its
+    // entries for a page and for a link, this device has none.
     const probe = (id) =>
       a.sw.evaluate(
         (id) =>
@@ -459,16 +481,16 @@ try {
           ),
         id,
       );
-    check(
-      "send tab: the context menu has an entry for the other device",
-      /duplicate/i.test(await probe(`xenonsync-send-tab:${bId}`)),
-    );
-    check("send tab: the context menu has its parent entry", /duplicate/i.test(await probe("xenonsync-send-tab")));
+    for (const kind of ["page", "link"])
+      check(
+        `send tab: the context menu sends a ${kind} to the other device`,
+        /duplicate/i.test(await probe(`xenonsync-send-tab:${kind}:${bId}`)),
+      );
     check(
       "send tab: the context menu has no entry for this device",
-      (await probe(`xenonsync-send-tab:${aId}`)) === "created",
+      (await probe(`xenonsync-send-tab:page:${aId}`)) === "created",
     );
-    await a.sw.evaluate((id) => chrome.contextMenus.remove(id), `xenonsync-send-tab:${aId}`).catch(() => {});
+    await a.sw.evaluate((id) => chrome.contextMenus.remove(id), `xenonsync-send-tab:page:${aId}`).catch(() => {});
     await picker.close();
 
     // The optional notifications toggle in the settings is offered.
@@ -497,7 +519,7 @@ try {
       };
     });
     const sentBA = await sendTab(cb.popup, aId, SEND_URL_B);
-    check("send tab: B's send is reported as delivered", sentBA?.ok === true, JSON.stringify(sentBA));
+    check("send tab: B's send is reported as delivered", sentBA?.delivered === true, JSON.stringify(sentBA));
     check(
       "send tab: the tab sent from B opens in A",
       (await waitFor(async () => (await tabsAt(a, SEND_URL_B)).length > 0, { timeout: 30_000, interval: 500 })) ===
@@ -518,7 +540,7 @@ try {
     const bad = await sendTab(ca.popup, bId, "javascript:alert(1)");
     check("send tab: a non-web address is refused", bad?.ok === false && bad.reason === "bad_url", JSON.stringify(bad));
 
-    // A device that isn't connected is reported, and nothing is kept for it.
+    // A link for a device that isn't connected waits, and opens when it is back.
     if (b.kind === "chromium") {
       const stopped = await whileWorkerStopped(b, async () => {
         const wentOffline = await waitFor(async () => (await isOnline("E2E device B")) === false, {
@@ -529,21 +551,25 @@ try {
         const offline = await sendTab(ca.popup, bId, SEND_URL);
         check(
           "send tab: sending to an offline device says so",
-          offline?.ok === false && offline.reason === "offline",
+          offline?.ok === true && offline.delivered === false,
           JSON.stringify(offline),
         );
         return true;
       });
       check("send tab: B's service worker stops", stopped === true);
-      // Waking B reconnects it, and the missed tab is not delivered later.
+      // Waking B reconnects it, which brings the link.
       await syncNow(cb.popup).catch(() => {});
       const back = await waitFor(async () => (await isOnline("E2E device B")) === true, {
         timeout: 60_000,
         interval: 1_000,
       });
       check("send tab: the device is online again after its worker restarts", back === true);
-      await new Promise((r) => setTimeout(r, 3_000));
-      check("send tab: nothing was queued for the offline device", (await tabsAt(b, SEND_URL)).length === 0);
+      check(
+        "send tab: the link that waited opens, once",
+        (await waitFor(async () => (await tabsAt(b, SEND_URL)).length === 1, { timeout: 30_000, interval: 500 })) ===
+          true,
+      );
+      await closeTabsAt(b, SEND_URL);
     }
   }
 

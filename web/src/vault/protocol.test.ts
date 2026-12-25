@@ -128,7 +128,9 @@ function reference(limit: number, initiallyConnected = true) {
   let revoked = false;
   let generation = 1;
   const signals: number[] = [];
+  // What waits for the subscriber, and how much of it this subscription has not received.
   const inbox: string[] = [];
+  let fresh = 0;
   let floor = 0;
   let ack = 0;
   let fetched = 0;
@@ -167,7 +169,7 @@ function reference(limit: number, initiallyConnected = true) {
 
   function disconnect() {
     online = false;
-    inbox.length = 0;
+    fresh = inbox.length;
     signals.length = 0;
     fetched = ack;
     return "offline";
@@ -187,7 +189,7 @@ function reference(limit: number, initiallyConnected = true) {
     const callback = ["pull", "apply", "hint", "snapshot", "receive", "requests", "restart"].includes(step.action);
     if (callback && (!online || (step.listener !== undefined && step.listener !== listener))) return "ignored";
     const reader = callback || ["switchAccount", "reconnect", "approve"].includes(step.action);
-    const actor = step.as ?? (id ? vectors.operations[id].device : reader ? "b" : "a");
+    const actor = step.as ?? (id ? vectors.operations[id].device : reader || step.action === "acknowledge" ? "b" : "a");
     // This trace has exactly one subscriber. A writer cannot reopen its listener.
     if (reader && actor !== "b") return "denied";
     if (actor !== "a" && (actor !== "b" || revoked)) return "denied";
@@ -272,11 +274,19 @@ function reference(limit: number, initiallyConnected = true) {
         return "revoked";
       case "send":
         if (revoked || actor === "b") return "denied";
-        if (!online || otherAccount) return "unavailable";
         inbox.push("tab");
-        return "delivered";
-      case "receive":
-        return inbox.splice(0);
+        fresh++;
+        return online && !otherAccount ? "delivered" : "waiting";
+      case "receive": {
+        if (otherAccount) return [];
+        const received = inbox.slice(inbox.length - fresh);
+        fresh = 0;
+        return received;
+      }
+      case "acknowledge":
+        // Another device's acknowledgement is about its own inbox.
+        if (actor === "b") fresh = inbox.length = 0;
+        return "acknowledged";
       case "requests":
         return !otherAccount && pairing === "pending" ? ["pair"] : [];
       case "approve":

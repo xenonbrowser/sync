@@ -108,13 +108,33 @@ async function voidPairings(db: DatabaseWriter, rows: ReturnType<typeof accountR
   }
 }
 
+// Removes a device with the links to and from it. Reading a bounded part keeps a device from making itself too
+// large to remove: `live:take` skips what a removed sender leaves, and the rest expires.
+async function deleteDevice(db: DatabaseWriter, { _id, accountId, deviceId }: Doc<"devices">) {
+  await db.delete(_id);
+  await remove(
+    db,
+    db
+      .query("links")
+      .withIndex("by_device", (q) => q.eq("accountId", accountId).eq("deviceId", deviceId))
+      .take(100),
+  );
+  await remove(
+    db,
+    db
+      .query("links")
+      .withIndex("by_sender", (q) => q.eq("accountId", accountId).eq("fromDeviceId", deviceId))
+      .take(100),
+  );
+}
+
 // Removing a device ends its grant, live channel and uncollected approvals at
 // once, and blocks new writes until a remaining client installs a fresh root.
 export async function revokeDevice(db: DatabaseWriter, account: Doc<"accounts">, deviceId: string) {
   const { accountId } = account;
   const row = await findDevice(db, { accountId, deviceId });
   if (!row) return false;
-  await db.delete(row._id);
+  await deleteDevice(db, row);
   await fence(db, "device", deviceId);
   const listener = await db
     .query("listeners")
@@ -353,6 +373,11 @@ export const erase = internalMutation({
           .query("charges")
           .withIndex("by_account_resource", (q) => q.eq("accountId", accountId))
           .take(batch),
+      () =>
+        db
+          .query("links")
+          .withIndex("by_device", (q) => q.eq("accountId", accountId))
+          .take(batch),
     ];
     for (const scan of scans) {
       const rows = await scan();
@@ -585,8 +610,8 @@ export const rotate = mutation({
     for (const row of devices) {
       const rekey = sealedFor.get(row.deviceId);
       if (rekey && remaining.includes(row))
-        await db.patch(row._id, { generation, rekey, expiresAt, liveUntil: undefined, frame: undefined });
-      else await db.delete(row._id);
+        await db.patch(row._id, { generation, rekey, expiresAt, liveUntil: undefined });
+      else await deleteDevice(db, row);
     }
     await voidPairings(db, rows);
     await remove(db, rows.listeners());

@@ -155,6 +155,12 @@ test("erasure removes records, files and orphaned bytes through failures and rep
   const [owner, other] = [await signup(t), await signup(t)];
   const [a, foreign] = [await device(t, owner.accountId), await device(t, other.accountId)];
   await append(t, a, 5);
+  const { payload: envelope } = bookmark(1);
+  for (const [from, target] of [
+    [a, await device(t, owner.accountId)],
+    [foreign, await device(t, other.accountId)],
+  ])
+    await t.mutation(api.live.send, { ...from, target: target.deviceId, id: v7(), envelope });
   for (let i = 0; i < 5; i++) expect(await upload(t, a, randomBytes(100))).toBe("published");
   const heal = failStorage("store");
   expect(await upload(t, a, randomBytes(100))).toBe("interrupted");
@@ -178,7 +184,7 @@ test("erasure removes records, files and orphaned bytes through failures and rep
   const left = await t.run(async ({ db }) => ({
     capacity: await db.query("capacity").unique(),
     rows: await Promise.all(
-      (["operations", "receipts", "objects", "files", "chunks", "cleanup"] as const).map((table) =>
+      (["operations", "receipts", "objects", "files", "chunks", "cleanup", "links"] as const).map((table) =>
         db
           .query(table)
           .filter((q) => q.neq(q.field("accountId"), other.accountId))

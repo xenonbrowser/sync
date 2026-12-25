@@ -623,8 +623,14 @@
   "rp_err_generic": {
     "message": "Something went wrong."
   },
-  "sendtab_menuTitle": {
-    "message": "Send to device"
+  "sendtab_menuPage": {
+    "message": "Send Page to {device}"
+  },
+  "sendtab_menuLink": {
+    "message": "Send Link to {device}"
+  },
+  "sendtab_command": {
+    "message": "Send this tab to another device"
   },
   "sendtab_label": {
     "message": "Send this tab to"
@@ -644,8 +650,11 @@
   "sendtab_sent": {
     "message": "Sent to {device}."
   },
-  "sendtab_offline": {
-    "message": "{device} is offline. Nothing was sent."
+  "sendtab_waiting": {
+    "message": "{device} is offline. The link opens there when it next connects."
+  },
+  "sendtab_inboxFull": {
+    "message": "Too many links are waiting for {device}. Open it to receive them, then try again."
   },
   "sendtab_failed": {
     "message": "Could not send the tab: {message}"

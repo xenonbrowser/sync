@@ -602,8 +602,14 @@
   "rp_err_generic": {
     "message": "出了点问题。"
   },
-  "sendtab_menuTitle": {
-    "message": "发送到设备"
+  "sendtab_menuPage": {
+    "message": "将页面发送到 {device}"
+  },
+  "sendtab_menuLink": {
+    "message": "将链接发送到 {device}"
+  },
+  "sendtab_command": {
+    "message": "将此标签页发送到另一台设备"
   },
   "sendtab_label": {
     "message": "将此标签页发送到"
@@ -623,8 +629,11 @@
   "sendtab_sent": {
     "message": "已发送到 {device}。"
   },
-  "sendtab_offline": {
-    "message": "{device} 已离线，未发送任何内容。"
+  "sendtab_waiting": {
+    "message": "{device} 已离线。链接会在它下次连接时打开。"
+  },
+  "sendtab_inboxFull": {
+    "message": "等待 {device} 接收的链接过多。请先打开该设备接收，然后重试。"
   },
   "sendtab_failed": {
     "message": "无法发送标签页：{message}"

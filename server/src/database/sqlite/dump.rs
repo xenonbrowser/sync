@@ -32,6 +32,7 @@ pub(super) const TABLES: &[&str] = &[
     "user_settings",
     "devices",
     "device_credentials",
+    "sent_links",
     "sync_operations",
     "sync_cursors",
     "sync_snapshots",

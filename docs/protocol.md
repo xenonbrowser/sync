@@ -1086,8 +1086,7 @@ have elapsed. Revoked devices never block compaction.
 
 WebSocket is a low-latency push channel. Its sync frames are
 **notification-only** and never carry sync payloads. The one other frame,
-`tab_send` (§12.5), is an ephemeral "open this tab" message that is not sync
-data.
+`tab_send` (§12.5), is an "open this link" message that is not sync data.
 
 ```json
 { "type": "changes_available", "cursor": 1847 }
@@ -1119,9 +1118,12 @@ fetched over HTTPS immediately before connecting).
 
 ### 12.5 Send tab to device
 
-A device can push a URL to another device of the same account, which opens it
-at once. Nothing is stored: there is no queue, no database row and no audit
-event, so a target that is offline simply misses it.
+A device can send a link to another device of the same account, which opens
+it at once, or when it next connects. Each device has an inbox: the server
+keeps the encrypted link until its target acknowledges it, for at most 7
+days, and at most 50 of them per device. A link is in no operation log,
+snapshot or audit event. Revoking a device deletes
+the links sent to it and by it.
 
 The send leg is HTTP, not the WebSocket (the server closes a socket on any
 client frame after authentication):
@@ -1141,34 +1143,51 @@ checks, in order: the rate limit (30 per minute per sending device, `429`);
 that the target is not the sender (`400`); that the target is a non-revoked
 device of the same account (`404`, the same answer for another account's device
 and an unknown id); that the body is a JSON object with an `id` and an
-`envelope` object of at most 8 KiB (`400`; a body far past that is `413`). It
-then pushes one frame to the target's open socket only:
+`envelope` object of at most 8 KiB (`400`; a body far past that is `413`);
+that the target has fewer than 50 other links waiting (`409 inbox_full`). It
+then stores the link and pushes one frame to the target's open socket only:
 
 ```json
 { "type": "tab_send", "id": "<uuid>", "fromDeviceId": "<uuid>", "envelope": { … } }
 ```
 
-`fromDeviceId` comes from the sender's token, never from the body. The
-response is `200 { "delivered": true | false }`. `delivered` means the frame
-was queued on the target's open socket: `false` when the target has no active
-socket, its token expired or its send queue is full. Replacing or revoking
-a connection discards frames still queued on the server. A successful
-enqueue does not mean the tab was opened. Older extensions silently ignore
-the frame. The current extension queues received frames by arrival without
-tracking listener identity. The client-side check in §18.5 is a requirement
-for subscription adapters and cannot be enforced by a server upgrade.
+`fromDeviceId` comes from the sender's token, never from the body. Sending an
+`id` that still waits for that target again changes nothing. The response is
+`200 { "delivered": true | false }`. `delivered` means the frame was queued
+on the target's open socket. It does not mean the link was opened. `false`
+means the link waits: the target has no active socket, its token expired or
+its send queue is full.
+
+A device that connects gets a `tab_send` frame for each link that waits for
+it, oldest first, right after `connected`. A link comes again with every
+connection until its device opened or dismissed it and says so:
+
+```text
+DELETE /api/xenon/v1/devices/self/sent-links/{id}
+Authorization: Bearer <device access token>
+X-Protocol-Version: 1
+```
+
+The answer is `204`, also for a link that is already gone, expired or was sent
+to another device, so a client can repeat it. The server is not told whether
+the link was opened or dismissed. A device can acknowledge 120 per minute.
 
 The envelope's plaintext is `{ "url": string, "title"?: string, "sentAt": <ms> }`,
 encrypted under the account's SDEK with its own AAD
 (`docs/encryption.md` §6.4). A receiving extension must:
 
 1. decrypt with the AAD naming the frame's `id`, `fromDeviceId` and its own
-   device id, dropping the frame on any failure, including an envelope version
-   it does not support (it is ephemeral, so there is nothing to retry);
-2. drop it if the `id` was seen before, or `sentAt` is older than 10 minutes
-   (a server replaying the ciphertext);
+   device id, under the key `keyVersion` names, dropping the frame on any
+   failure, including an envelope version it does not support;
+2. drop it if the `id` was seen before, or `sentAt` is older than 7 days
+   (a server replaying the ciphertext), and keep the seen ids across restarts;
 3. open it only if the URL is `http:` or `https:`;
-4. open at most 10 tabs per minute, whatever the senders do.
+4. open at most 10 tabs per minute, whatever the senders do, and leave the
+   rest in the inbox;
+5. acknowledge every link it opened or dropped, and none it left for later.
+
+A sender refuses every URL that is not `http:` or `https:`, and removes a user
+name and password from the URL before it encrypts it.
 
 `GET /api/xenon/v1/devices` adds `"online": true | false` to each device: whether it
 has an open socket. A server without send tab omits it, and advertises
@@ -1207,7 +1226,7 @@ extensionVersion: "<semver>"
 treat a missing value as `true`. `restorePoints` is `true` on a server that
 has the bookmark restore points of §16; clients must treat a missing value as
 `false` and hide the feature. `sendTab` is `true` on a server with the
-send-tab push of §12.5; clients treat a missing value as `false` and hide it.
+sent links of §12.5; clients treat a missing value as `false` and hide it.
 `backups` is `true` on a server with the read-only `GET /api/xenon/v1/backups` that
 the dashboard's Backups page reads (docs/deployment.md, "Backups"); the
 dashboard treats a missing value as `false`. It is not part of the sync
@@ -2107,7 +2126,7 @@ moment `delete/finish` returns.
 
 Hosted admits encrypted bookmarks and folders, opt-in device-scoped tabs,
 windows and groups, encrypted settings and rules, and encrypted snapshots
-and restore points. Live Send Tab is separate. Only installed clients may
+and restore points. Sent links are separate. Only installed clients may
 prepare, decrypt, preview or apply this content. Reject other collections at
 both admission and application. In particular, reject history visits, imports,
 visit counts and buckets even if encrypted. Never sync private browsing data,
@@ -2415,12 +2434,12 @@ a client and an operator can observe, for every provider.
    snapshot and required active acknowledgements (§§9–11). Retain deletion
    evidence through the safety window, then require stale devices to
    reconcile a snapshot. Preserve object ownership and replay ceilings.
-5. Only committed changes may cause a success hint. Live Send Tab (§12.5)
-   targets one authorized online peer. Return `delivered` for acceptance by
-   its live channel and `unavailable` when offline or full (custom maps
-   `delivered: true/false`). Never promise the tab opened. Custom keeps
-   frames in memory. Hosted permits only the temporary encrypted slot
-   below. Neither profile retries or replays tabs on reconnect.
+5. Only committed changes may cause a success hint. A sent link (§12.5)
+   targets one authorized device. Return `delivered` for acceptance by its
+   live channel and `waiting` when it has none (custom maps
+   `delivered: true/false`). Never promise the link opened. Both profiles
+   keep it until its device acknowledges it or 7 days pass, and hand it out
+   again with each connection until then.
 
 #### Hosted live delivery
 
@@ -2430,8 +2449,8 @@ Call `live:open` for a fresh `listener` on every connection. Subscribe to
 | Field | Meaning |
 | --- | --- |
 | `head` | The newest change this device was told of. A change wakes only the other devices that selected its collection, and a change to tabs wakes none. Pull on every new value. |
-| `tab` | The ID of the last tab sent to this listener, or null. Collect each new value with `live:take`. It stays after the tab was collected. |
-| `arrived` | The IDs of the last eight tabs from this device that their receivers collected. One update can add several. |
+| `tab` | The ID of a link that waits for this device, or null. Collect with `live:take` on the first value and on each new one. It stays after the link was collected. |
+| `arrived` | The IDs of the last eight links from this device that their receivers collected. One update can add several. |
 | `requests` | The IDs `vault:pending` would list. |
 | `named` | Changes when another device joined, left or was renamed. Read the device list again, also after connecting. |
 | `asked` | 0, or changes when someone looks at the account's devices. Renew at once, also when the first answer already has a value. |
@@ -2450,7 +2469,7 @@ announced, such as tabs or those to a collection this device did not select.
 Pull them, so that its acknowledgement does not hold back compaction. The
 grant can shorten the lease. End the local listener at expiry even
 without a subscription update. On disconnect, unsubscribe and call
-`live:close`. Replacement discards the old slot. Always open anew before
+`live:close`. Links that wait outlive the listener. Always open anew before
 accepting any further callbacks after transport loss.
 
 A device that vanished without `live:close` counts as connected until its
@@ -2461,25 +2480,29 @@ most every 30 seconds per account, and ends the listener of each one that
 has not renewed within 5 seconds. A sender asks with `live:settle`.
 
 `live:send` takes the target device ID as `target`, a fresh UUID `id`
-and the §12.5 `envelope` with at most 8,192 ciphertext characters. Send
-only on a live connection. Never enqueue a send for later transmission
-or retry it on an ambiguous outcome. A foreign, revoked or invalid target
-returns `denied`. An absent, expired or full listener returns
-`unavailable`. After a device removal and before rotation, it returns
-`rotation_required`. A successful write returns `delivered`. The encrypted
-frame waits with the receiver's device record and expires after 30 seconds
-at most, even if the listener renews.
+and the §12.5 `envelope` with at most 8,192 ciphertext characters. Repeating
+it with the same `id` keeps one link. It returns
+
+- `denied` for a foreign, revoked or invalid target;
+- `rotation_required` after a device removal and before rotation;
+- `full` when 50 links wait for the target;
+- `waiting` when the target has no listener;
+- `delivered` when its listener was told.
+
 A browser that vanished keeps its listener until the lease ends, so that
-`delivered` does not prove receipt. Report the tab as sent once the
+`delivered` does not prove receipt. Report the link as sent once the
 sender's own `live:watch` names it in `arrived`. After 2 seconds without
 that, call `live:settle` with the same `target` and `id`. It returns
-`delivered` when the receiver took the frame. Otherwise it withdraws the
-waiting frame, ends the receiver's listener and returns `unavailable`. The
-tab can no longer arrive, and the next one fails at once. A receiver that
-was only slow finds its listener gone and opens another.
-`live:take` with the current listener checks both grants and consumes the
-frame atomically, returning `{id, fromDeviceId, envelope}` or null. Apply
-§12.5's receiver checks. No frame joins the replication log or snapshot.
+`delivered` when the receiver took the link. Otherwise it ends the
+receiver's listener and returns `waiting`. A receiver that was only slow
+finds its listener gone, opens another and collects the link.
+
+`live:take` with the current listener checks both grants and returns every
+link that waits, oldest first, as `{id, fromDeviceId, envelope}`, or null
+without a grant. Apply §12.5's receiver checks. A link comes again with the
+next `live:take` until `live:acknowledge` with its `id` removes it. That
+returns `acknowledged`, also for a link that is already gone, or null without a
+grant. No link joins the replication log or snapshot.
 
 #### Subscription lifetime and outcomes
 
@@ -2494,7 +2517,7 @@ pages on restart and resume from durable state.
 | Event | Consumer action |
 | --- | --- |
 | Change or ruleset hint | Refetch the authenticated changes or assigned rulesets. Treat duplicate, older and larger cursors alike. A failed commit or duplicate write emits no change hint. |
-| Live tab | Deliver only to the intended active peer. Map an offline, expired or full channel to `unavailable`. Reject an unauthorized target before checking presence (custom keeps §12.5's HTTP errors). Drop callbacks from replaced listeners. |
+| Sent link | Hand it only to the intended device. Map an offline or expired channel to `waiting`. Reject an unauthorized target before checking presence (custom keeps §12.5's HTTP errors). Drop callbacks from replaced listeners: the new listener gets the link again. |
 | Pairing request changed | Refresh pending requests. After a lost approval response, reconcile the existing request. Only the matching requester may collect an unexpired approval once (§7.4 and encryption §10.1). Never infer approval from a hint or put the grant in a notification. |
 | Grant revoked or expired | End delivery, discard buffered frames and stop polling. Ignore stale callbacks. Reauthenticate before subscribing again. Reject a revoked grant even on reconnect. |
 

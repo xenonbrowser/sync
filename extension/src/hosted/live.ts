@@ -105,13 +105,13 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
     if (!live()) return stop();
     announceName(device).catch((err) => console.warn("Xenon Sync: could not name this device", err));
 
-    /** A sent tab is handed out once, and only to this listener. */
+    /** Everything that waits for this device, again until it is acknowledged. */
     const take = () =>
-      callFunction<TabSendFrame | null>("mutation", "live:take", { ...proofOf(device), listener }).then(
-        (frame) => {
-          if (live() && frame) on.tabSent(frame);
+      callFunction<TabSendFrame[] | null>("mutation", "live:take", { ...proofOf(device), listener }).then(
+        (frames) => {
+          if (live()) for (const frame of frames ?? []) on.tabSent(frame);
         },
-        (err) => console.warn("Xenon Sync: could not collect a sent tab", err),
+        (err) => console.warn("Xenon Sync: could not collect the sent tabs", err),
       );
 
     client = new ConvexClient(hostedService!.deployment);
@@ -176,11 +176,11 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
 }
 
 /** How long a sent tab may take. A connected browser collects it at once, and
- * the service then says so. After this it can no longer arrive. */
+ * the service then says so. After this it waits for the next connection. */
 const ARRIVE_MS = 2_000;
 
-/** Pushes a tab to another device while that one is connected. It is not
- * repeated: after a lost reply it may have arrived. */
+/** Sends a tab to another device, at once while that one is connected. It is
+ * not repeated: after a lost reply it may have arrived. */
 export async function sendHostedTab(
   target: string,
   { id, envelope }: { id: string; envelope: unknown },
@@ -199,13 +199,17 @@ export async function sendHostedTab(
         buildTabSendAad(id, device.deviceId, target),
       ),
     }));
-    if (outcome === "denied") throw new ApiError("that device was removed", 404, "not_found");
+    const removed = () => new ApiError("that device was removed", 404, "not_found");
+    if (outcome === "denied") throw removed();
+    if (outcome === "full") throw new ApiError("that device's inbox is full", 409, "inbox_full");
     if (outcome === "rotation_required") throw new ApiError("the account's keys must change first", 409, outcome);
     if (outcome !== "delivered") return { delivered: false };
     // A browser that was closed or went to sleep still counts as connected until its lease ends.
     const late = new Promise<false>((resolve) => setTimeout(() => resolve(false), ARRIVE_MS));
     if (await Promise.race([arrived, late])) return { delivered: true };
-    return { delivered: (await callAsDevice<string>("mutation", "live:settle", { target, id })) === "delivered" };
+    const settled = await callAsDevice<string>("mutation", "live:settle", { target, id });
+    if (settled === "denied") throw removed();
+    return { delivered: settled === "delivered" };
   } finally {
     awaited.delete(id);
   }

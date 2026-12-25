@@ -78,11 +78,12 @@ database, a directory or an S3-compatible bucket its operator chose
   kind it is, its size, the number of bookmarks and whether you pinned it.
   Unpinned ones are deleted after 90 days by default
   (`RESTORE_POINT_RETENTION_DAYS`), and you can delete any of them yourself.
-- **Sent tabs:** when you send a tab to another of your devices, the page
-  address travels encrypted through your server to that device and is not
-  stored: the server passes it on only if the other device is connected at that
-  moment, and keeps nothing afterwards (no record, no log entry). The server can
-  see that one of your devices sent something to another, and when.
+- **Sent links:** when you send a page or a link to another of your devices, its
+  address and title travel encrypted through your server. The server keeps them,
+  still encrypted, until the other device has opened or refused the link, for at
+  most 7 days, and then deletes them (expired ones within a day). Removing either device deletes them too.
+  The server can see that one of your devices sent something to another, when,
+  and when it was collected.
 - **Rulesets:** the selective-sync rulesets you make in the dashboard (folders
   to keep out of sync, domains and address patterns to keep out of history). They
   are encrypted in your browser before they are sent: the server cannot read a
@@ -140,7 +141,8 @@ named as in [`hosted/convex/schema.ts`](hosted/convex/schema.ts):
 | `emailChallenges` | A hash of a one-time email code and the address's fingerprint | Yes | 10 minutes |
 | `devices` | Random device IDs, public keys, key verifiers, the collections each syncs, how far each has synced, when it last sent a change and was last connected, an encrypted device name | Everything but the name | You remove the device or delete the account. Its access ends 400 days after it joined |
 | `pairings` | A pending device request: random IDs, public keys and the sealed grant | Not the grant | 5 minutes |
-| `listeners` | Which of your devices is connected now, and a sent tab waiting for it, encrypted | Not the tab | About 30 seconds after the device disconnects |
+| `listeners` | Which of your devices is connected now, and the random IDs of links on their way to and from it | Yes, no content | The device disconnects, or a few hours after it was last there |
+| `links` | Pages and links you sent to another of your devices, encrypted, with the devices they are from and for, and whether they were collected | Not the address or title | The other device opened or refused it, you remove either device, or 7 days, plus a few hours until the next cleanup |
 | `operations`, `objects`, `snapshots`, `earlierLayers` | Your encrypted bookmarks, tabs, settings and rules, with each change's random IDs, type, order and the device that made it | Not the content | Replaced by newer changes, or you delete the account |
 | `receipts`, `charges` | Fingerprints of accepted changes, so a retry is not applied twice, and the bytes each one counts against your quota | Yes, no content | You delete the account |
 | `files`, `chunks` | Encrypted restore points: their kind, size, bookmark count, digest, pinned flag and dates, and the bytes in Convex File Storage | Not the bookmarks | 90 days unless pinned or your newest, your removal, or account deletion |

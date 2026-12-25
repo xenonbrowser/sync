@@ -11,7 +11,7 @@
     "clock-sleep": {
       "extension/e2e/firefox-device.mjs": 1,
       "extension/e2e/rulesets.e2e.mjs": 1,
-      "extension/e2e/sync.e2e.mjs": 4,
+      "extension/e2e/sync.e2e.mjs": 3,
       "extension/src/background/sec-15.test.ts": 1,
       "extension/src/background/verify.test.ts": 1,
       "extension/src/history/capture.test.ts": 11,

@@ -76,6 +76,7 @@ async function adapter(trace: Trace) {
     head = 0,
     pulls = 0;
   const file = { id: v7(), bytes: randomBytes(vectors.file.bytes) };
+  const received: string[] = [];
   let begun: { missing: number[]; chunkBytes: number } | null = null;
 
   async function connect(proof: Proof = b) {
@@ -212,8 +213,13 @@ async function adapter(trace: Trace) {
         });
       case "receive": {
         if (!listener || stale || !(await t.query(api.live.watch, { ...b, listener }))) return "ignored";
-        return (await t.mutation(api.live.take, { ...b, listener })) ? ["tab"] : [];
+        const links = (await t.mutation(api.live.take, { ...b, listener })) ?? [];
+        received.push(...links.map(({ id }) => id));
+        return links.map(() => "tab");
       }
+      case "acknowledge":
+        for (const id of received) await t.mutation(api.live.acknowledge, { ...(step.as === "a" ? a : b), id });
+        return "acknowledged";
       case "revoke":
         expect(await t.mutation(api.vault.revoke, { ...a, target: b.deviceId })).toBe(true);
         // Encryption §10.2: writes wait for the remaining devices' new root.

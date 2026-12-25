@@ -273,6 +273,39 @@ async fn prunes_web_sessions_once_expired(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn prunes_sent_links_once_expired(pool: PgPool) {
+    let state = state_for(pool.clone());
+    let user_id = create_user(&pool, "sent-links@example.com").await;
+    let sender = create_device(&pool, user_id, "Laptop").await;
+    let target = create_device(&pool, user_id, "Phone").await;
+    let (expired, waiting) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, expires_at) in [
+        (expired, Utc::now() - ChronoDuration::minutes(1)),
+        (waiting, Utc::now() + ChronoDuration::days(1)),
+    ] {
+        sqlx::query(
+            "INSERT INTO sent_links (target_device_id, id, sender_device_id, envelope, expires_at)
+             VALUES ($1, $2, $3, '{}', $4)",
+        )
+        .bind(target)
+        .bind(id)
+        .bind(sender)
+        .bind(expires_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    housekeeping::run_once(&state).await;
+
+    let left: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM sent_links")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [waiting]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn prunes_audit_logs_past_retention_window(pool: PgPool) {
     let mut config = test_config();
     config.audit_log_retention_secs = 60 * 60 * 24 * 90; // 90 days

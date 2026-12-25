@@ -404,6 +404,13 @@ pub const TAB_SEND_LIMIT: RateLimitConfig = RateLimitConfig {
     window: Duration::from_secs(60),
     partition: RateLimitPartition::Authenticated,
 };
+// Acknowledging sent links, keyed by receiving device: a full inbox at once.
+pub const TAB_ACKNOWLEDGE_LIMIT: RateLimitConfig = RateLimitConfig {
+    bucket: "tab_acknowledge",
+    limit: 120,
+    window: Duration::from_secs(60),
+    partition: RateLimitPartition::Authenticated,
+};
 pub const SYNC_UPLOAD_LIMIT: RateLimitConfig = RateLimitConfig {
     bucket: "sync_upload",
     limit: 600,

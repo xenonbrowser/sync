@@ -233,6 +233,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         super::rulesets::unassign_device(&mut *tx, id).await?;
+        super::sent_links::delete_for_device(&mut tx, id).await?;
 
         tx.commit().await?;
 
