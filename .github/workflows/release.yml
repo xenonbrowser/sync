@@ -16,6 +16,11 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
+  # The managed service that both extension packages offer Xenon Accounts at. An installed extension keeps the
+  # addresses it was built with, so these are the service's own domains, never *.convex.site or *.convex.cloud.
+  # AMO's reviewers get the same values, since their rebuild must match the package.
+  VITE_XENON_ACCOUNTS_URL: https://auth.xenonbrowser.com
+  VITE_XENON_DEPLOYMENT_URL: https://sync.xenonbrowser.com
 
 jobs:
   preflight:
@@ -347,6 +352,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: pnpm run build:firefox
+      - run: node scripts/check-origins.mjs
       - run: pnpm test
 
       - name: Package extension
@@ -638,7 +644,7 @@ jobs:
           # The toolchain pins, read from the source AMO's reviewers rebuild.
           node_major=$(unzip -p "$source" .node-version)
           pnpm_version=$(unzip -p "$source" package.json | jq -er '.packageManager | ltrimstr("pnpm@")')
-          notes="Build: Node.js ${node_major} (latest release of that major), pnpm ${pnpm_version} (corepack enable pnpm installs it). From the source root: pnpm install --frozen-lockfile && pnpm --dir extension run build:firefox. Output: extension/dist-firefox/, identical to the package. Testing needs a Xenon Sync server: docker compose up (see README.md). innerHTML values in the popup are escaped (src/popup/main.ts, th/esc helpers)."
+          notes="Build: Node.js ${node_major} (latest release of that major), pnpm ${pnpm_version} (corepack enable pnpm installs it). From the source root: export VITE_XENON_ACCOUNTS_URL=${VITE_XENON_ACCOUNTS_URL} VITE_XENON_DEPLOYMENT_URL=${VITE_XENON_DEPLOYMENT_URL} && pnpm install --frozen-lockfile && pnpm --dir extension run build:firefox. Output: extension/dist-firefox/, identical to the package. Testing needs a Xenon Sync server: docker compose up (see README.md), then 'Use your own server' in the popup. innerHTML values in the popup are escaped (src/popup/main.ts, th/esc helpers)."
           call PATCH "$api/addon/$guid/versions/$version_id/" \
             -H "Content-Type: application/json" \
             -d "$(jq -nc --arg n "$notes" --arg l "$license" '{approval_notes: $n, license: $l}')" > /dev/null
