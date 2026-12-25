@@ -15,7 +15,8 @@ import { SYNC_API_PATH, fetchSettings, invalidateSettingsCache, refreshAccessTok
 
 /** `head` is what the account now holds, if the service says so. */
 type ChangesAvailableHandler = (head?: number) => void;
-type AuthRequestHandler = () => void;
+/** `waiting` is how many wait for an answer, if the service says so. */
+type AuthRequestHandler = (waiting?: number) => void;
 type RulesetChangedHandler = () => void;
 
 /** A `tab_send` frame as received; nothing in it is trusted until the
@@ -182,7 +183,7 @@ async function connect(startedIn: number): Promise<void> {
     const channel = openLiveChannel(device, {
       connected: resetBackoff,
       changesAvailable: (head) => changesHandler?.(head),
-      pairingRequestsChanged: () => authRequestHandler?.(),
+      pairingRequestsChanged: (waiting) => authRequestHandler?.(waiting),
       tabSent: (frame) => tabSendHandler?.(frame),
       closed: () => {
         if (socket !== channel) return;

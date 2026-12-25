@@ -48,6 +48,25 @@ describe.each(["chromium", "firefox"] as const)("a %s browser", (kind) => {
     return both;
   }
 
+  // Convex bills every function call, in each connected browser.
+  it("costs one call per change in each browser, and none for a periodic check that finds nothing", async () => {
+    const { account, laptop, desktop } = await synced();
+    const wake = async () => {
+      for (const { user } of [laptop, desktop]) await user((fake) => fake.fireAlarm("xenonsync-periodic-sync"));
+    };
+    await wake();
+    const calls = () => account.transfers.splice(0).map(({ from, name }) => `${from} ${name}`);
+    calls();
+
+    laptop.user((fake) => fake.bookmarks.add(fake.bar, "One", "https://one.example/"));
+    await account.converge(laptop, desktop);
+    expect(bar(desktop)).toContain("One https://one.example/");
+    expect(calls()).toEqual(["Laptop sync:append", "Desktop sync:changes"]);
+
+    await wake();
+    expect(calls()).toEqual([]);
+  });
+
   it("previews the first merge and changes nothing until it is confirmed", async () => {
     const { account, desktop } = await joined((fake) => {
       oldTree(fake);

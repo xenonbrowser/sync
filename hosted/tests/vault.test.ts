@@ -230,26 +230,33 @@ test("the inventory follows what each device is doing", async () => {
   const start = Date.now();
   // The test service's clock runs a little by itself.
   const around = (time: number) => expect.closeTo(time, -3);
-  expect((await appended(t, { ...a.proof, operations: [change] }))?.accepted).toEqual([change.operationId]);
-  await t.mutation(api.sync.acknowledge, { ...a.proof, cursor: 1 });
+  // A device that had everything before its own change has everything after it.
+  expect((await appended(t, { ...a.proof, operations: [change], cursor: 0 }))?.accepted).toEqual([change.operationId]);
   expect(await activity()).toEqual([
     { online: false, sync: "current", sentAt: around(start), seenAt: null },
     { online: true, sync: "behind", sentAt: null, seenAt: null },
   ]);
+
+  await appended(t, { ...b.proof, operations: [bookmark(1)], cursor: 0 });
+  expect(await activity()).toMatchObject([{ sync: "behind" }, { sync: "behind" }]);
+  await t.mutation(api.live.renew, { ...b.proof, listener, cursor: 2 });
+  expect(await activity()).toMatchObject([{ sync: "behind" }, { sync: "current" }]);
 
   // One closes its connection; one that just vanishes was last there when it renewed.
   vi.setSystemTime(start + 10_000);
   await t.mutation(api.live.close, { ...b.proof, listener });
   expect((await activity())[1]).toMatchObject({ online: false, seenAt: around(start + 10_000) });
   await t.mutation(api.live.open, b.proof);
-  vi.setSystemTime(start + 60_000);
-  await t.mutation(internal.live.sweep, {});
+  vi.setSystemTime(start + 10_000 + 6 * 60_000);
+  await t.mutation(internal.accounts.sweep, {});
   expect((await activity())[1]).toMatchObject({ online: false, seenAt: around(start + 10_000) });
 });
 
 test("an approver cannot approve a substituted requester key", async () => {
   const { t, a, request, approve, collect } = await vault();
+  const listener = (await t.mutation(api.live.open, a.proof))!;
   const pending = await request();
+  expect(await t.query(api.live.watch, { ...a.proof, listener })).toMatchObject({ requests: [pending.requestId] });
   const substitute = p256().publicKey;
   expect(phrase(substitute)).not.toBe(phrase(pending.client.pairing.publicKey));
   expect(await approve(a, pending.requestId, pending.deviceId, substitute)).toBe("denied");

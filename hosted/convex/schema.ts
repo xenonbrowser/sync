@@ -128,6 +128,8 @@ export default defineSchema({
     frame: v.optional(frame),
     sender: v.optional(v.id("devices")),
     frameExpiry: v.optional(v.number()),
+    // The ID of the last frame it collected.
+    taken: v.optional(v.string()),
   })
     .index("by_device", ["accountId", "deviceId"])
     .index("by_expiry", ["expiresAt"])

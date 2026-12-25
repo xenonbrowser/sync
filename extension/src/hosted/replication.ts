@@ -3,7 +3,7 @@
 // already takes from a custom server.
 import { ApiError, ReauthRequiredError } from "../api/http";
 import { buildOperationAad, type EncryptionEnvelope } from "../crypto";
-import { getDevice, type DeviceRecord } from "../storage/db";
+import { getDevice, getSyncState, type DeviceRecord } from "../storage/db";
 import type {
   DownloadResponse,
   HeldReason,
@@ -15,6 +15,7 @@ import type {
 } from "../sync/types";
 import { isSelected, selectedCollections } from "./collections";
 import { underCurrentKey } from "./crypto";
+import { RENEW_MS } from "./live";
 import { callFunction } from "./service";
 import { callAsDevice, callPaced, proofOf, vaultState } from "./vault";
 
@@ -43,6 +44,8 @@ async function wireOperation(op: LocalOperation, device: DeviceRecord) {
 
 /** Uploads up to `HOSTED_UPLOAD_BATCH` operations made by `deviceId`. */
 export async function appendOperations(operations: LocalOperation[], deviceId?: string): Promise<UploadResponse> {
+  const { cursor } = await getSyncState();
+  let sent: Array<Awaited<ReturnType<typeof wireOperation>> & { deviceId: string }> = [];
   const { accepted, duplicate, rejected, serverCursor } = await callPaced<UploadResponse>(
     "mutation",
     "sync:append",
@@ -50,11 +53,21 @@ export async function appendOperations(operations: LocalOperation[], deviceId?: 
       if (deviceId !== undefined && device.deviceId !== deviceId) {
         throw new ReauthRequiredError("the device was disconnected");
       }
-      return { operations: await Promise.all(operations.map((op) => wireOperation(op, device))) };
+      const wired = await Promise.all(operations.map((op) => wireOperation(op, device)));
+      sent = wired.map((op) => ({ ...op, deviceId: device.deviceId }));
+      return { operations: wired, cursor };
     },
   );
   const byId = new Map(operations.map((op) => [op.operationId, op]));
   const verdict: UploadResponse = { accepted, duplicate, rejected: [], serverCursor };
+  // Nothing came between what this browser had and its own changes, so there is nothing to fetch.
+  if (accepted.length > 0 && serverCursor === cursor + accepted.length) {
+    const own = accepted.map((id, i) => ({
+      ...sent.find((op) => op.operationId === id)!,
+      serverCursor: cursor + 1 + i,
+    }));
+    verdict.own = { operations: own as unknown as OperationOut[], nextCursor: serverCursor, hasMore: false };
+  }
   const held: string[] = [];
   const outOfSequence: string[] = [];
   let reselect = false;
@@ -117,9 +130,14 @@ export async function hostedChanges(cursor: number): Promise<DownloadResponse> {
   return { ...page, operations: await chosen(page.operations) };
 }
 
-/** Tells the service how far this device has durably applied the log. Only a
- * hint for compaction: a lost one is made up for by the next. */
+let acknowledgedAt = -Infinity;
+
+/** Tells the service how far this device has durably applied the log, for
+ * compaction and for how the portal shows it. The first of a burst goes at
+ * once. The next renewal of the live channel carries the rest. */
 export async function acknowledge(device: DeviceRecord, cursor: number): Promise<void> {
+  if (Date.now() - acknowledgedAt < RENEW_MS) return;
+  acknowledgedAt = Date.now();
   await callFunction("mutation", "sync:acknowledge", { ...proofOf(device), cursor }).catch((err) =>
     console.warn("Xenon Sync: could not acknowledge the changes", err),
   );
@@ -129,14 +147,17 @@ const MAX_COMPACT_CALLS = 60;
 
 /** Has the service fold what every device applied into its snapshot, which
  * frees space. It does a page per call. Stops at the shared rate limit: this
- * is upkeep, and waits for the next time. */
-export async function compactLog(): Promise<void> {
-  let floor = -1;
+ * is upkeep, and waits for the next time. Returns up to where it is folded. */
+export async function compactLog(): Promise<number | undefined> {
+  const { cursor } = await getSyncState();
+  let floor: number | undefined;
   for (let calls = 0; calls < MAX_COMPACT_CALLS; calls++) {
     const next = await callAsDevice<number | object>("mutation", "sync:compact");
-    if (typeof next !== "number" || next <= floor) return;
+    if (typeof next !== "number" || next <= (floor ?? -1)) break;
     floor = next;
+    if (floor >= cursor) break;
   }
+  return floor;
 }
 
 interface SnapshotPage {

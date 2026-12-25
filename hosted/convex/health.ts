@@ -16,7 +16,7 @@ import { healthComponent, healthState } from "./schema";
 // The service checks itself on a schedule and publishes only the latest result
 // (deployment.md, Service health). A request for it starts no check.
 const minute = 60_000;
-const intervals = { "sign-in": minute, sync: minute, storage: 5 * minute, email: 60 * minute } as const;
+const intervals = { "sign-in": 5 * minute, sync: 5 * minute, storage: 5 * minute, email: 60 * minute } as const;
 type Component = Infer<typeof healthComponent>;
 
 const latest = (db: DatabaseReader, component: Component) =>
@@ -169,65 +169,55 @@ const sync = (ctx: ActionCtx) =>
     if ((await ctx.runMutation(internal.health.take, {})) !== ciphertext) throw Error();
   });
 
-// One run and one report for both, because Convex bills every function call.
-export const signInAndSync = internalAction({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx): Promise<null> =>
-    ctx.runMutation(internal.health.report, { outcomes: await Promise.all([signIn(ctx), sync(ctx)]) }),
-});
-
-export const storage = internalAction({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx): Promise<null> => {
-    const outcomes = [
-      await check("storage", async (at) => {
-        const bytes = kibibyte();
-        at("store a file");
-        const id = await ctx.storage.store(new Blob([bytes]));
-        try {
-          at("read the file back");
-          const kept = await (await ctx.storage.get(id))!.arrayBuffer();
-          if (String(new Uint8Array(kept)) !== String(bytes)) throw Error();
-        } catch (error) {
-          await ctx.storage.delete(id).catch(() => {});
-          throw error;
-        }
-        // Bytes that stay behind are orphans, which the storage sweep removes (points.ts).
-        at("delete the file");
-        await ctx.storage.delete(id);
-      }),
-    ];
-    return ctx.runMutation(internal.health.report, { outcomes });
-  },
-});
+const storage = (ctx: ActionCtx) =>
+  check("storage", async (at) => {
+    const bytes = kibibyte();
+    at("store a file");
+    const id = await ctx.storage.store(new Blob([bytes]));
+    try {
+      at("read the file back");
+      const kept = await (await ctx.storage.get(id))!.arrayBuffer();
+      if (String(new Uint8Array(kept)) !== String(bytes)) throw Error();
+    } catch (error) {
+      await ctx.storage.delete(id).catch(() => {});
+      throw error;
+    }
+    // Bytes that stay behind are orphans, which the storage sweep removes (points.ts).
+    at("delete the file");
+    await ctx.storage.delete(id);
+  });
 
 // Resend accepts mail to this address as delivered, without harm to the
 // sender's reputation. It counts toward the account's sending quota.
 const recipient = "delivered@resend.dev";
 
-// Sends once an interval, and at the next run while email is down or once codes start to fail. Codes that keep
-// failing bring no more checks forward: the messages would use up the quota the codes need.
-export const email = internalAction({
+const email = () =>
+  check("email", async (at) => {
+    at("find its settings");
+    const { mail } = emailTransport()!;
+    at("send a message");
+    // A new key each time: Resend refuses a used key with a new message, and no two messages are the same (message.ts).
+    if ((await deliver(mail, recipient, "000000", random())) !== "sent") throw Error();
+  });
+
+// A message goes out once an interval, and at the next run while email is down or once codes start to fail. Codes that
+// keep failing bring no more checks forward: the messages would use up the quota the codes need.
+function emailDue(rows: Array<Infer<typeof result>>) {
+  const row = rows.find(({ component }) => component === "email");
+  // The minute allows for a run that starts slightly early.
+  const recent = row && Date.now() - row.measuredAt < intervals.email - minute;
+  const failing = row?.state === "up" && (row.failures ?? 0) > 1;
+  return !recent || row.state === "down" || failing;
+}
+
+// One run and one report for all of them, because Convex bills every function call.
+export const run = internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx): Promise<null> => {
-    const row = (await ctx.runQuery(internal.health.results, {})).find(({ component }) => component === "email");
-    // The minute allows for a run that starts slightly early.
-    const recent = row && Date.now() - row.measuredAt < intervals.email - minute;
-    const failing = row?.state === "up" && (row.failures ?? 0) > 1;
-    if (recent && row.state !== "down" && !failing) return null;
-    const outcomes = [
-      await check("email", async (at) => {
-        at("find its settings");
-        const { mail } = emailTransport()!;
-        at("send a message");
-        // A new key each time: Resend refuses a used key with a new message, and no two messages are the same (message.ts).
-        if ((await deliver(mail, recipient, "000000", random())) !== "sent") throw Error();
-      }),
-    ];
-    return ctx.runMutation(internal.health.report, { outcomes });
+    const mail = emailDue(await ctx.runQuery(internal.health.results, {}));
+    const checks = [signIn(ctx), sync(ctx), storage(ctx), ...(mail ? [email()] : [])];
+    return ctx.runMutation(internal.health.report, { outcomes: await Promise.all(checks) });
   },
 });
 

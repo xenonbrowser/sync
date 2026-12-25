@@ -384,20 +384,22 @@ const publicRequest = v.object({
   expiresAt: v.number(),
 });
 
-// The approver's hint channel. It never carries a grant or decision.
+export async function openRequests(db: DatabaseReader, args: { accountId: string; generation: number }) {
+  const rows = await db
+    .query("pairings")
+    .withIndex("by_account", (q) => q.eq("accountId", args.accountId).gt("expiresAt", Date.now()))
+    .take(livePairings);
+  return rows.filter((row) => undecided(row, args));
+}
+
+// It never carries a grant or decision. `live:watch` says when to ask.
 export const pending = query({
   args: proof,
   returns: v.union(v.null(), v.array(publicRequest)),
   handler: async ({ db }, args) => {
     if (!(await authenticate(db, args))) return null;
-    const now = Date.now();
-    const rows = await db
-      .query("pairings")
-      .withIndex("by_account", (q) => q.eq("accountId", args.accountId).gt("expiresAt", now))
-      .take(livePairings);
-    return rows
-      .filter((row) => undecided(row, args))
-      .map(({ requestId, deviceId, publicKey, expiresAt }) => ({ requestId, deviceId, publicKey, expiresAt }));
+    const rows = await openRequests(db, args);
+    return rows.map(({ requestId, deviceId, publicKey, expiresAt }) => ({ requestId, deviceId, publicKey, expiresAt }));
   },
 });
 

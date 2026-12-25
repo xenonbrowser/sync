@@ -5,6 +5,7 @@ import { internalMutation, query, type QueryCtx } from "./_generated/server";
 import { available, accountBytes, caller, deviceLimit, findAccount, maxDevices, signedIn } from "./access";
 import { signOut } from "./auth";
 import { findEmail, retireFingerprints } from "./email";
+import { expireListeners } from "./live";
 import { count } from "./metrics";
 import { maxPoints, pointBytes } from "./points";
 import { limit } from "./policy";
@@ -152,6 +153,7 @@ export const sweep = internalMutation({
     const window = await db.query("windows").unique();
     if (window && window.expiresAt <= now) await db.delete(window._id);
     await retireFingerprints(db);
+    await expireListeners(db, now);
     // One per minute the scheduler runs: the service's own availability signal.
     await count(db, "service.heartbeat_minutes");
     // A fence outlives the last backup that could restore what it retired,

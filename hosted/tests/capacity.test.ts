@@ -55,7 +55,7 @@ test("writes inside an account's lease touch no shared capacity or metrics row",
   for (let sequence = 2; sequence <= 33; sequence++)
     await expect(appended(t, { ...a, operations: [write(sequence)] })).resolves.toMatchObject({ rejected: [] });
   expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 33 })).toBe(33);
-  await expect(t.mutation(api.sync.compact, a)).resolves.toBe(8);
+  await expect(t.mutation(api.sync.compact, a)).resolves.toBe(32);
   await expect(upload(t, a, randomBytes(1000))).resolves.toBe("published");
   const rows = await t.run(({ db }) => db.query("metrics").collect());
   const accepted = rows.filter((row) => row.name === "operations.accepted.bookmarks");

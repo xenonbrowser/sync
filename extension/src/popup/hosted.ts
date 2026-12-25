@@ -71,7 +71,9 @@ export interface HostedContext {
 }
 
 const PAIRING_KEY = "pendingHostedPairing";
+// Each question is billed, and an approval can take its 15 minutes: ask less often the longer it takes.
 const COLLECT_MS = 3_000;
+const MAX_COLLECT_MS = 15_000;
 
 interface WaitingPairing extends PendingPairing {
   name: string;
@@ -302,6 +304,7 @@ export async function renderPairingWait(p: WaitingPairing, ctx: HostedContext): 
   setStatus(status, t("devicewait_waiting"));
   byId("cancel-pairing").addEventListener("click", () => void abandonPairing(ctx));
 
+  let wait = COLLECT_MS;
   const tick = async () => {
     try {
       const answer = await collect(p.requestId);
@@ -313,10 +316,11 @@ export async function renderPairingWait(p: WaitingPairing, ctx: HostedContext): 
     } catch (err) {
       showError(status, t("devicewait_stillWaiting", { message: errorMessage(err) }));
     }
-    collectTimer = setTimeout(() => void tick(), COLLECT_MS);
+    wait = Math.min(wait * 1.2, MAX_COLLECT_MS);
+    collectTimer = setTimeout(() => void tick(), wait);
   };
   stopCollecting();
-  collectTimer = setTimeout(() => void tick(), COLLECT_MS);
+  collectTimer = setTimeout(() => void tick(), wait);
 }
 
 // --- Recovery kit ----------------------------------------------------------------

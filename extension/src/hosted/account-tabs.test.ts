@@ -128,15 +128,15 @@ it("ends a shared tab for the others while it shows a page it must not share", a
 });
 
 it("sends a tab to a connected device at once", async () => {
-  const { laptop, desktop } = await twoBrowsers({ tabs: false });
-
+  const { account, laptop, desktop } = await twoBrowsers({ tabs: false });
+  const target = await deviceId(desktop);
   // The listener opens on its own after joining.
-  await vi.waitFor(async () => {
-    const target = await deviceId(desktop);
-    expect(
-      await laptop.send({ type: "SEND_TAB", deviceId: target, url: "https://read.example/", title: "Read" }),
-    ).toEqual({ ok: true });
-  });
+  const listeners = () => account.t.run(async ({ db }) => (await db.query("listeners").collect()).length);
+  await vi.waitFor(async () => expect(await listeners()).toBe(2));
+
+  expect(
+    await laptop.send({ type: "SEND_TAB", deviceId: target, url: "https://read.example/", title: "Read" }),
+  ).toEqual({ ok: true });
 
   await vi.waitFor(() => expect(desktop.fake.tabUrls()).toEqual(["https://read.example/"]));
   await vi.waitFor(() => expect(desktop.fake.notifications).toMatchObject([{ message: "Read" }]));

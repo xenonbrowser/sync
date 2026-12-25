@@ -9,8 +9,7 @@ import { hostedBrowser, hostedDevice, stubService } from "../test-support/hosted
 
 /** One subscription client the extension opened. */
 interface Channel {
-  watch: (hint: { head: number } | null) => void;
-  pending: (requests: Array<{ requestId: string }>) => void;
+  watch: (hint: { head: number; requests?: string[] } | null) => void;
   connection: (connected: boolean) => void;
   closed: boolean;
 }
@@ -18,12 +17,13 @@ const channels: Channel[] = [];
 
 vi.mock("convex/browser", () => ({
   ConvexClient: class {
-    channel: Channel = { watch: () => {}, pending: () => {}, connection: () => {}, closed: false };
+    channel: Channel = { watch: () => {}, connection: () => {}, closed: false };
     constructor() {
       channels.push(this.channel);
     }
-    onUpdate(query: FunctionReference<"query">, _args: unknown, update: (value: never) => void) {
-      this.channel[getFunctionName(query) === "live:watch" ? "watch" : "pending"] = update as never;
+    onUpdate(query: FunctionReference<"query">, _args: unknown, update: (value: unknown) => void) {
+      expect(getFunctionName(query)).toBe("live:watch");
+      this.channel.watch = (hint) => update(hint && { tab: null, requests: [], ...hint });
     }
     subscribeToConnectionState(update: (state: { isWebSocketConnected: boolean }) => void) {
       this.channel.connection = (isWebSocketConnected) => update({ isWebSocketConnected });
@@ -121,10 +121,13 @@ it("applies each change once across lost, repeated and reordered signals", async
   await append();
   await append();
   for (const head of [3, 3, 2]) channel.watch({ head });
-  await vi.waitFor(() => expect(acknowledged()).toEqual([1, 3]));
+  await vi.waitFor(async () => expect(await cursor()).toBe(3));
 
   expect(applied).toEqual(["bookmark-1", "bookmark-2", "bookmark-3"]);
-  expect(await cursor()).toBe(3);
+  // One acknowledgement for a burst. The next renewal has the rest.
+  expect(acknowledged()).toEqual([1]);
+  await vi.advanceTimersByTimeAsync(4 * 60_000);
+  await vi.waitFor(() => expect(calls.find((c) => c.name === "live:renew")?.body.cursor).toBe(3));
 });
 
 it("gets a new listener after a dropped connection and pulls what was missed", async () => {
@@ -150,15 +153,16 @@ it("gets a new listener after a dropped connection and pulls what was missed", a
 
 it("ends a channel whose renewal is not answered before its lease runs out", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
-  const { browser, connect, replies } = await connectedBrowser();
+  const { browser, connect, replies, names } = await connectedBrowser();
   const channel = await connect();
   channel.watch({ head: 0 });
-  await vi.advanceTimersByTimeAsync(20_000);
+  await vi.advanceTimersByTimeAsync(4 * 60_000);
+  await vi.waitFor(() => expect(names()).toContain("live:renew"));
   replies["live:renew"] = () => new Promise(() => {});
-  await vi.advanceTimersByTimeAsync(29_000);
+  await vi.advanceTimersByTimeAsync(5 * 60_000 - 1_000);
   expect(channel.closed).toBe(false);
 
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersByTimeAsync(2_000);
 
   expect(channel.closed).toBe(true);
   expect(browser.socket.isConnected()).toBe(false);
@@ -174,8 +178,7 @@ it("ignores every callback of a channel once it is disconnected or replaced", as
 
   await browser.socket.disconnect();
   const stale = () => {
-    first.watch({ head: 2 });
-    first.pending([{ requestId: "request-1" }]);
+    first.watch({ head: 2, requests: ["request-1"] });
     first.connection(true);
     first.connection(false);
     first.watch(null);
@@ -186,7 +189,8 @@ it("ignores every callback of a channel once it is disconnected or replaced", as
   stale();
 
   expect(signals).toHaveBeenCalledTimes(2);
-  expect(requests).not.toHaveBeenCalled();
+  // Once for each channel's first answer, and none of them had a request.
+  expect(requests.mock.calls).toEqual([[0], [0]]);
   expect(second.closed).toBe(false);
   expect(browser.socket.isConnected()).toBe(true);
 });

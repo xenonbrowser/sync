@@ -1978,7 +1978,7 @@ false or `denied`.
 
 | Function | Arguments | Result |
 | --- | --- | --- |
-| `vault:pending` (query) | Proof | Undecided, unexpired requests at this generation: `requestId`, `deviceId`, `publicKey`, `expiresAt`. The approver's hint channel. |
+| `vault:pending` (query) | Proof | Undecided, unexpired requests at this generation: `requestId`, `deviceId`, `publicKey`, `expiresAt`. |
 | `vault:approve` | Proof, `requestId`, the compared requester `publicKey`, `approverKey` and sealed `grant` | `approved`. `expired` for a decided, expired or voided request. `denied` for a different key. |
 | `vault:deny` | Proof and `requestId` | True if the request was undecided. |
 | `vault:collect` | `accountId`, `requestId`, `generation` and the requester's device `token`, no proof | `pending`, `denied`, `expired`, `quota`, or once `{deviceId, approverKey, grant, keyring?}`. A stale generation returns `denied`. Another account or a wrong token returns `expired`, the same as an unknown `requestId`. Only the requester sees `denied` for a denied request. |
@@ -1996,7 +1996,7 @@ A client that asks to join shows the approval phrase and a QR code of
 `vault:pending` and refuses unless all three match. The code holds nothing
 secret, but only the user's own scan or comparison shows that a request is theirs.
 
-Pairing hints come from `vault:pending`. A decision never travels in a hint.
+`live:watch` (§18.5) hints that these requests changed. A decision never travels in a hint.
 After a lost `vault:approve` reply, read `vault:pending` again. After a
 lost `vault:collect` reply, call it again: `expired` means it was consumed,
 so check the device secret and pair again if needed. After `vault:rotate`
@@ -2152,9 +2152,13 @@ The public functions never issue grants.
   after it, in cursor order. `operations` contains only selected entries.
   `nextCursor` covers the scanned prefix, even on an empty filtered page.
   Continue while `hasMore`. A non-null `error` uses §10.1's snapshot
-  recovery. Only `sync:acknowledge` with the durable `cursor` advances
-  the device acknowledgement. It cannot lower it or exceed the head.
-- `sync:compact` folds at most eight entries through the minimum current
+  recovery. Only a durable `cursor` advances the device acknowledgement:
+  the one given to `sync:acknowledge`, or the optional `cursor` of
+  `sync:append` and `live:renew`. It cannot lower it or exceed the head.
+  When an append's `cursor` was the head, it also acknowledges the
+  entries that append accepted. A connected client acknowledges by itself
+  at most once per renewal and lets `live:renew` carry the rest.
+- `sync:compact` folds at most 32 entries, or about 4 MiB, through the minimum current
   grant acknowledgement into the snapshot. It returns the new retained
   floor. Repeat while the floor advances. The transaction retires the
   corresponding log entries, keeps the ownership and sequence ledgers
@@ -2296,7 +2300,10 @@ a client and an operator can observe, for every provider.
    processed prefix, monotonically and within the account head.
 2. A WebSocket change frame or subscription head is a hint to repeat that
    pull. Hints can be lost, duplicated, coalesced, delayed or reordered.
-   Neither a hint, page receipt nor upload response advances the cursor.
+   Neither a hint nor page receipt advances the cursor. An upload response
+   does so only when its `serverCursor` is exactly the applied cursor plus
+   the operations it accepted. Nothing else came between, so the client
+   applies its own operations as that page instead of downloading them.
    Reconcile periodically while connected even if no hint arrives. Stop
    listeners and timers on disconnect, account switch, expiry or revocation.
    Ignore callbacks from earlier connections. Never poll before opt-in.
@@ -2324,13 +2331,15 @@ a client and an operator can observe, for every provider.
 
 Call `live:open` for a fresh `listener` on every connection. Subscribe to
 `live:watch` with that listener before catch-up. The query returns only
-`{head, tab}`, where `tab` is a pending frame ID or null. Use §18.5's
-same pull loop for every head change. Call `live:renew` before the
-30-second listener lease ends. The grant can shorten it. End the local
-listener at expiry even without a subscription update. On disconnect,
+`{head, tab, requests}`, where `tab` is a pending frame ID or null and
+`requests` holds the IDs `vault:pending` would list. Use one
+subscription, because the provider bills each update of each. Use §18.5's
+same pull loop for every head change. Call `live:renew` every 4 minutes,
+before the 5-minute listener lease ends, with the applied `cursor`. The
+grant can shorten the lease. End the local listener at expiry even without a subscription update. On disconnect,
 unsubscribe and call `live:close`. Replacement discards the old slot.
 An unclean disconnect can appear online until the sweep after lease
-expiry, about a minute later at most. Always open anew before accepting
+expiry, about 6 minutes later at most. Always open anew before accepting
 any further callbacks after transport loss.
 
 `live:send` takes the target device ID as `target`, a fresh UUID `id`
@@ -2341,6 +2350,12 @@ returns `denied`. An absent, expired or full listener returns
 `unavailable`. After a device removal and before rotation, it returns
 `rotation_required`. A successful write returns `delivered`. The encrypted
 frame expires after 30 seconds at most, even if the listener renews.
+A browser that vanished keeps its listener until the lease ends, so that
+`delivered` does not prove receipt. Ask `live:settle` with the same
+`target` and `id`, and with `last` false. It returns `delivered` once the
+receiver took the frame, `waiting` before that and `unavailable` when the
+frame is gone. With `last` true it withdraws a waiting frame and returns
+`unavailable`. Report the tab as sent only after `delivered`.
 `live:take` with the current listener checks both grants and consumes the
 frame atomically, returning `{id, fromDeviceId, envelope}` or null. Apply
 §12.5's receiver checks. No frame joins the replication log or snapshot.
