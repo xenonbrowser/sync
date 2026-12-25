@@ -2,11 +2,12 @@ import type { SendTabResult } from "./send";
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
-/** The text a user sees for a failed send, in the popup and in notifications. */
-export function failureMessage(t: Translate, result: Extract<SendTabResult, { ok: false }>, name: string): string {
+/** The text a user sees after a send, in the popup and in notifications. */
+export function resultMessage(t: Translate, result: SendTabResult, name: string): string {
+  if (result.ok) return t(result.delivered ? "sendtab_sent" : "sendtab_waiting", { device: name });
   switch (result.reason) {
-    case "offline":
-      return t("sendtab_offline", { device: name });
+    case "inbox_full":
+      return t("sendtab_inboxFull", { device: name });
     case "not_connected":
       return t("sendtab_notConnected");
     case "unsupported":

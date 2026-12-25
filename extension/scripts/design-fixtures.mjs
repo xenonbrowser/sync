@@ -305,6 +305,23 @@ export const PAGES = {
           if ((await page.getByRole("switch", { name, exact: true }).count()) !== 1) problem(`No switch named ${name}`);
       },
     },
+    // The window the shortcut opens.
+    {
+      name: "send",
+      path: "popup.html?send=1",
+      device,
+      // Return sends to the first device.
+      ready: "button:focus:has(.item-meta)",
+    },
+    {
+      name: "send-waiting",
+      path: "popup.html?send=1",
+      device,
+      messages: { SEND_TAB: { ok: true, delivered: false } },
+      sends: ["SEND_TAB"],
+      ready: "[role=status]:not(:empty)",
+      prepare: async (page) => page.getByRole("button", { name: /^Linux workstation/u }).click(),
+    },
     {
       name: "about",
       device,
@@ -682,6 +699,11 @@ export function installChrome({ language, largeText, local, session, replies: an
     i18n: { getUILanguage: () => language },
     tabs: {
       query: async () => [{ url: "https://example.test/", title: "Example" }],
+      get: async (id) => ({
+        id,
+        url: "https://example.test/journal",
+        title: "A long read about night trains through the mountains, with every timetable since 1952",
+      }),
       create: async () => ({}),
     },
   };

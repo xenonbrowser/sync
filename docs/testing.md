@@ -425,7 +425,7 @@ state. Fixed keys and nonces are synthetic. Never use them for live data.
 | `pair`, `requests`, `approve`, `expirePair`, `collect` | Open one device request for a fresh requester, list pending IDs as b, approve as b, advance past request expiry, or redeem as the requester. With `loseReply`, commit approval and disconnect b before the response. Normalize refusal of any other collector, even the approver, to `denied` without disclosing request state. |
 | `compact`, `snapshot` | Advance the fixture past retention with required acknowledgements satisfied and the stale reader outside the active set. Replace the log with a snapshot of the specified byte charge and return the floor. Snapshot reconciles and returns [cursor, winning edit ID or deleted]. |
 | `reserve`, `write`, `publish`, `readFile`, `expire`, `remove` | Use the file fixture's length and digest. Write the indicated prefix of the decoded bookmark ciphertext. Only a complete verified publication reads back as `file` (exact bytes). Expire abandons the stage. A new reservation after expiry gets a fresh upload ID. Remove deletes the publication. |
-| `signals`, `revoke`, `send`, `receive` | Drain committed cursor hints for b under reliable test delivery, revoke b (including completion of hosted key rotation before subsequent writes), send a live tab, or drain b's live inbox. Simulate loss and delay separately. No sent-tab history or replay. Hosted permits the single expiring encrypted slot in §18.5. |
+| `signals`, `revoke`, `send`, `receive`, `acknowledge` | Drain committed cursor hints for b under reliable test delivery, revoke b (including completion of hosted key rotation before subsequent writes), send a link to b, list what b's current connection was handed since the last `receive`, or acknowledge a link as b. A new connection is handed everything not acknowledged. Simulate loss and delay separately. |
 
 For Convex, extension and Swift adapters, start with listener 1 active
 unless `initiallyConnected` is false (no opt-in or listener yet). Number
@@ -434,7 +434,7 @@ step's optional `listener` selects the captured connection. Otherwise use
 the current one. Drive periodic reads with `pull` and supply hints explicitly
 instead of relying on network timing. Return `ignored` for stopped or stale
 callbacks. A revoked target yields `denied` on send, distinct from
-`unavailable` for an authorized peer with no live channel. These normalized
+`waiting` for an authorized peer with no live channel. These normalized
 results describe adapter observations and add no wire fields.
 
 The extension reads both files. `extension/src/api/negotiate.test.ts` runs the

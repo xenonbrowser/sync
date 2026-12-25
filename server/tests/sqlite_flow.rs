@@ -127,7 +127,7 @@ async fn upgrades_once_and_refuses_incompatible_databases() {
             .fetch_one(&mut probe)
             .await
             .unwrap(),
-        5
+        6
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT event_type FROM audit_logs")

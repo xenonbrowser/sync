@@ -1,18 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
-import {
-  appended,
-  as,
-  backend,
-  compacted,
-  device,
-  expectBalanced,
-  rp,
-  signup,
-  stored,
-  trace as fixture,
-} from "./backend";
+import type { Id } from "../convex/_generated/dataModel";
+import { appended, as, backend, compacted, device, expectBalanced, rp, signup, stored } from "./backend";
 
 const token = () => randomBytes(32).toString("base64url");
 const envelope = (bytes = 48) => ({
@@ -50,41 +40,18 @@ async function setup() {
   return { t, a, b };
 }
 
-test("negotiated live send has no offline queue", async () => {
-  const { t, a, b } = await setup();
-  const offer = await t.query(api.version.version, {});
-  expect(offer.sendTab).toBe(true);
-  const trace = fixture("live send has no offline queue");
-  const frame = { id: randomUUID(), envelope: envelope() };
-  let listener = await t.mutation(api.live.open, b);
-  for (const { action, expect: expected } of trace.steps) {
-    switch (action) {
-      case "send":
-        expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, ...frame })).toBe(expected);
-        break;
-      case "receive": {
-        const signal = await t.query(api.live.watch, { ...b, listener: listener! });
-        const received = await t.mutation(api.live.take, { ...b, listener: listener! });
-        if (received) expect(received).toEqual({ ...frame, fromDeviceId: a.deviceId });
-        expect(signal?.tab).toBe(received?.id ?? null);
-        expect(received ? ["tab"] : []).toEqual(expected);
-        break;
-      }
-      case "disconnect":
-        expect(await t.mutation(api.live.close, { ...b, listener: listener! })).toBe(expected);
-        break;
-      case "reconnect":
-        listener = await t.mutation(api.live.open, b);
-        expect(listener).toBeTruthy();
-        expect((await t.query(api.sync.changes, { ...b, cursor: 0 }))?.operations).toEqual(expected);
-        break;
-      default:
-        throw Error(action);
-    }
-  }
-  const rows = await stored(t);
-  expect(JSON.stringify(rows)).not.toContain(frame.envelope.ciphertext);
-});
+/** Sends links from `a` to `b`, and says what waits for `b`. */
+function links({ t, a, b }: Awaited<ReturnType<typeof setup>>) {
+  return {
+    send: async (id = randomUUID(), sealed = envelope()) => ({
+      id,
+      outcome: await t.mutation(api.live.send, { ...a, target: b.deviceId, id, envelope: sealed }),
+    }),
+    take: async (listener: Id<"listeners">) =>
+      (await t.mutation(api.live.take, { ...b, listener }))?.map(({ id }) => id) ?? null,
+    waiting: () => t.run(async ({ db }) => (await db.query("links").collect()).map(({ id }) => id)),
+  };
+}
 
 function operation(
   deviceSequence = 1,
@@ -282,7 +249,7 @@ test.each(["revoke", "rotate", "expire"])(
     expect((await appended(t, { ...a, operations: [op] }))?.accepted).toEqual([op.operationId]);
     expect(await watch()).toBeNull();
     // A rotated device stays a valid target, but its old listener is gone.
-    expect(await send()).toBe(action === "rotate" ? "unavailable" : "denied");
+    expect(await send()).toBe(action === "rotate" ? "waiting" : "denied");
     expect(await t.mutation(api.live.open, b)).toBeNull();
     expect(await t.mutation(api.live.take, { ...b, listener })).toBeNull();
     expect(await t.query(api.sync.changes, { ...b, cursor: 0 })).toBeNull();
@@ -313,78 +280,117 @@ test("a different account cannot use a listener or read another account's change
   expect(await t.query(api.sync.changes, { ...foreign, accountId: a.accountId, cursor: 0 })).toBeNull();
 });
 
-test("replacing the listener discards a full slot and fences a delayed close", async () => {
-  const { t, a, b } = await setup();
+test("links wait across connections, and a full inbox refuses the next one", async () => {
+  const ctx = await setup();
+  const { t, b } = ctx;
+  const { send, take } = links(ctx);
+  expect((await t.query(api.version.version, {})).sendTab).toBe(true);
+  const early = [await send(), await send()];
+  expect(early.map(({ outcome }) => outcome)).toEqual(["waiting", "waiting"]);
   const old = (await t.mutation(api.live.open, b))!;
-  const send = () => t.mutation(api.live.send, { ...a, target: b.deviceId, id: randomUUID(), envelope: envelope() });
-  expect(await send()).toBe("delivered");
-  expect(await send()).toBe("unavailable");
+  // The subscription says so from its first answer on, so that nothing has to ask.
+  expect(early.map(({ id }) => id)).toContain((await t.query(api.live.watch, { ...b, listener: old }))?.tab);
   const listener = (await t.mutation(api.live.open, b))!;
   expect(await t.mutation(api.live.close, { ...b, listener: old })).toBeNull();
-  expect(await t.mutation(api.live.take, { ...b, listener })).toBeNull();
-  expect(await send()).toBe("delivered");
-  expect(await t.mutation(api.live.take, { ...b, listener: old })).toBeNull();
-  const results = await Promise.all([1, 2].map(() => t.mutation(api.live.take, { ...b, listener })));
-  expect(results.filter(Boolean)).toHaveLength(1);
+  expect(await take(old)).toBeNull();
+  expect(await take(listener)).toEqual(early.map(({ id }) => id));
+  for (let count = 2; count < 50; count++) expect((await send()).outcome).toBe("delivered");
+  expect((await send()).outcome).toBe("full");
+  // Repeating one that waits takes no more room.
+  expect((await send(early[0].id)).outcome).toBe("delivered");
+  expect(await t.mutation(api.live.acknowledge, { ...b, id: early[0].id })).toBe("acknowledged");
+  expect((await send()).outcome).toBe("delivered");
 });
 
-test("a sent tab counts as delivered only once its receiver collected it", async () => {
-  const { t, a, b } = await setup();
+test("removing a device deletes the links to and from it, and a key change keeps the others", async () => {
+  const ctx = await setup();
+  const { t, a, b } = ctx;
+  const { send, take, waiting } = links(ctx);
+  const c = await device(t, a.accountId);
+  const between = async (from: typeof a, target: string) => {
+    const id = randomUUID();
+    expect(await t.mutation(api.live.send, { ...from, target, id, envelope: envelope() })).toBe("waiting");
+    return id;
+  };
+  const kept = (await send()).id;
+  await between(c, b.deviceId);
+  await between(a, c.deviceId);
+  expect(await t.mutation(api.vault.revoke, { ...a, target: c.deviceId })).toBe(true);
+  expect(await waiting()).toEqual([kept]);
+  expect(await t.mutation(api.live.send, { ...c, target: b.deviceId, id: randomUUID(), envelope: envelope() })).toBe(
+    "denied",
+  );
+  expect(await t.mutation(api.live.acknowledge, { ...c, id: kept })).toBeNull();
+  const generation = await t.mutation(api.vault.rotate, {
+    ...a,
+    wraps: [a, b].map(({ deviceId }) => ({ deviceId, wrap: token() })),
+    kit: { kitId: token(), verifier: createHash("sha256").update(token()).digest("hex"), wrap: token() },
+  });
+  b.generation = generation!;
+  expect(await take((await t.mutation(api.live.open, b))!)).toEqual([kept]);
+});
+
+test("a sent link counts as delivered only once its receiver collected it", async () => {
+  const ctx = await setup();
+  const { t, a, b } = ctx;
+  const { send: sendLink, take } = links(ctx);
   const listener = (await t.mutation(api.live.open, b))!;
   const send = async () => {
-    const id = randomUUID();
-    expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, id, envelope: envelope() })).toBe("delivered");
+    const { id, outcome } = await sendLink();
+    expect(outcome).toBe("delivered");
     return { id, settle: (by = a) => t.mutation(api.live.settle, { ...by, target: b.deviceId, id }) };
   };
   const sender = (await t.mutation(api.live.open, a))!;
   const arrived = async () => (await t.query(api.live.watch, { ...a, listener: sender }))?.arrived;
   const first = await send();
-  expect(await first.settle(b)).toBe("unavailable");
+  expect(await first.settle(b)).toBe("waiting");
   expect(await arrived()).toEqual([]);
-  expect(await t.mutation(api.live.take, { ...b, listener })).not.toBeNull();
-  // The sender's own subscription says so. Asking says the same.
+  expect(await take(listener)).toEqual([first.id]);
+  // The sender's own subscription says so. Asking says the same, also after the receiver acknowledged it.
   expect(await arrived()).toEqual([first.id]);
+  expect(await first.settle()).toBe("delivered");
+  await t.mutation(api.live.acknowledge, { ...b, id: first.id });
   expect(await first.settle()).toBe("delivered");
   // The next one collected does not hide it: one update may stand for both.
   const next = await send();
-  await t.mutation(api.live.take, { ...b, listener });
+  expect(await take(listener)).toEqual([next.id]);
   expect(await arrived()).toEqual([first.id, next.id]);
-  expect(await first.settle()).toBe("delivered");
-  // One that a new connection replaced can no longer be collected.
-  const second = await send();
-  const reopened = (await t.mutation(api.live.open, b))!;
-  expect(await second.settle()).toBe("unavailable");
-  // Neither can one that nobody collected in time. Its receiver is gone, so the next one is refused at once.
+  // Nobody collected this one in time. Its receiver counts as gone, and it waits for the next connection.
   const third = await send();
-  expect(await third.settle()).toBe("unavailable");
-  expect(await t.mutation(api.live.take, { ...b, listener: reopened })).toBeNull();
-  expect(await t.query(api.live.watch, { ...b, listener: reopened })).toBeNull();
-  const late = { ...a, target: b.deviceId, id: randomUUID(), envelope: envelope() };
-  expect(await t.mutation(api.live.send, late)).toBe("unavailable");
+  expect(await third.settle()).toBe("waiting");
+  expect(await t.query(api.live.watch, { ...b, listener })).toBeNull();
+  expect((await sendLink()).outcome).toBe("waiting");
   expect(await arrived()).toEqual([first.id, next.id]);
+  expect(await take((await t.mutation(api.live.open, b))!)).toContain(third.id);
+  expect(await third.settle()).toBe("delivered");
 });
 
-test("renewing the listener cannot extend frame expiry or revive a dead connection", async () => {
+test("a link expires after seven days, however long its device stays connected", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  const { t, a, b } = await setup();
+  const ctx = await setup();
+  const { t, b } = ctx;
+  const { send, take, waiting } = links(ctx);
+  // The grants of `setup` end sooner than a link does.
+  await t.run(async ({ db }) => {
+    for (const row of await db.query("devices").collect())
+      await db.patch(row._id, { expiresAt: Date.now() + 30 * 86_400_000 });
+  });
+  const before = Date.now();
+  const { id } = await send();
+  const { expiresAt } = (await t.run(({ db }) => db.query("links").unique()))!;
+  expect(Math.round((expiresAt - before) / 60_000)).toBe(7 * 24 * 60);
+  vi.setSystemTime(expiresAt - 1000);
   const listener = (await t.mutation(api.live.open, b))!;
-  const frame = envelope();
-  expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, id: randomUUID(), envelope: frame })).toBe(
-    "delivered",
-  );
-  const devices = await t.run(({ db }) => db.query("devices").collect());
-  const expiry = devices.find((row) => row.deviceId === b.deviceId)!.frame!.expiresAt;
-  vi.setSystemTime(expiry - 10000);
+  expect(await take(listener)).toEqual([id]);
+  vi.setSystemTime(expiresAt);
   expect(await t.mutation(api.live.renew, { ...b, listener, cursor: 0 })).toEqual({ head: 0, floor: 0 });
-  vi.setSystemTime(expiry);
-  expect(await t.mutation(api.live.take, { ...b, listener })).toBeNull();
+  expect(await take(listener)).toEqual([]);
   await t.mutation(internal.accounts.sweep, {});
-  expect(JSON.stringify(await stored(t))).not.toContain(frame.ciphertext);
-  vi.setSystemTime(expiry + 31 * 60_000);
+  expect(await waiting()).toEqual([]);
+  // The connection ends by itself, too.
+  vi.setSystemTime(Date.now() + 31 * 60_000);
   expect(await t.mutation(api.live.renew, { ...b, listener, cursor: 0 })).toBeNull();
-  expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, id: randomUUID(), envelope: frame })).toBe(
-    "unavailable",
-  );
+  expect((await send()).outcome).toBe("waiting");
   await t.mutation(internal.accounts.sweep, {});
   expect(await t.run(({ db }) => db.get(listener))).toBeNull();
 });

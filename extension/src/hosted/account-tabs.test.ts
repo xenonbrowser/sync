@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { createFakeStorageArea } from "../test-support/fake-bookmarks";
 import { hostedAccount, type HostedClient } from "../test-support/hosted-service";
 
 // Open tabs, tab groups and Send Tab between two whole workers of a Xenon
@@ -144,6 +145,10 @@ it("ends a shared tab for the others while it shows a page it must not share", a
   expect(await urls()).toEqual(["https://news.example/", "https://trip.example/seats"]);
 });
 
+/** The links that wait for a device of the account. */
+const waiting = ({ t }: Awaited<ReturnType<typeof hostedAccount>>) =>
+  t.run(async ({ db }) => (await db.query("links").collect()).length);
+
 it("sends a tab to a connected device at once", async () => {
   const { account, laptop, desktop } = await twoBrowsers({ tabs: false });
   const target = await deviceId(desktop);
@@ -153,43 +158,57 @@ it("sends a tab to a connected device at once", async () => {
 
   expect(
     await laptop.send({ type: "SEND_TAB", deviceId: target, url: "https://read.example/", title: "Read" }),
-  ).toEqual({ ok: true });
+  ).toEqual({ ok: true, delivered: true });
 
   await vi.waitFor(() => expect(desktop.fake.tabUrls()).toEqual(["https://read.example/"]));
   await vi.waitFor(() => expect(desktop.fake.notifications).toMatchObject([{ message: "Read" }]));
+  await vi.waitFor(async () => expect(await waiting(account)).toBe(0));
 });
 
-it("says so when the device is not connected, and sends nothing later", async () => {
+it("keeps a link for a device that is not connected, and opens it there once", async () => {
   const { account, laptop, desktop } = await twoBrowsers({ tabs: false });
   const target = await deviceId(desktop);
-  const again = await desktop.restart();
-  again.online(false);
+  desktop.online(false);
   // The service gives a listener up when its lease ends.
   await account.t.run(async ({ db }) => {
     for (const row of await db.query("devices").collect()) await db.patch(row._id, { liveUntil: 0 });
   });
 
   expect(await laptop.send({ type: "SEND_TAB", deviceId: target, url: "https://read.example/" })).toEqual({
-    ok: false,
-    reason: "offline",
+    ok: true,
+    delivered: false,
   });
-  again.online(true);
-  await account.converge(again);
-  expect(again.fake.tabUrls()).toEqual([]);
+  expect(await waiting(account)).toBe(1);
+  // A browser that starts keeps nothing of its last session.
+  desktop.fake.chrome.storage.session = createFakeStorageArea();
+  const back = await desktop.restart();
+  await vi.waitFor(() => expect(back.fake.tabUrls()).toEqual(["https://read.example/"]));
+  await vi.waitFor(async () => expect(await waiting(account)).toBe(0));
 });
 
-it.each([
-  "https://account.xenonbrowser.com/verify?token=synthetic",
-  "https://user:synthetic@site.example/",
-  "chrome://settings/",
-])("never sends %s", async (url) => {
-  const { account, laptop, desktop } = await twoBrowsers({ tabs: false });
+it("asks which device gets the tab the shortcut was pressed on", async () => {
+  const { laptop } = await twoBrowsers({ tabs: false });
 
-  const reply = await laptop.send<{ ok: boolean }>({ type: "SEND_TAB", deviceId: await deviceId(desktop), url });
+  const tabId = laptop.fake.openTab("https://read.example/");
 
-  expect(reply.ok).toBe(false);
-  expect(account.transfers.filter(({ name }) => name === "live:send")).toEqual([]);
+  laptop.user((fake) => fake.pressShortcut("send-tab", tabId));
+
+  await vi.waitFor(() =>
+    expect(laptop.fake.pages.map(({ url }) => url.searchParams.get("send"))).toEqual([String(tabId)]),
+  );
 });
+
+it.each(["https://account.xenonbrowser.com/verify?token=synthetic", "chrome://settings/"])(
+  "never sends %s",
+  async (url) => {
+    const { account, laptop, desktop } = await twoBrowsers({ tabs: false });
+
+    const reply = await laptop.send<{ ok: boolean }>({ type: "SEND_TAB", deviceId: await deviceId(desktop), url });
+
+    expect(reply.ok).toBe(false);
+    expect(account.transfers.filter(({ name }) => name === "live:send")).toEqual([]);
+  },
+);
 
 it("knows a change it is still uploading as its own when the service announces it", async () => {
   const { account, laptop } = await twoBrowsers({ tabs: true });

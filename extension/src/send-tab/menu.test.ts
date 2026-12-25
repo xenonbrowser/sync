@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type Created = { id: string; parentId?: string; title: string; contexts: string[] };
+type Created = { id: string; title: string; contexts: string[] };
 let created: Created[] = [];
 const removeAll = vi.fn((cb: () => void) => {
   created = [];
@@ -20,7 +20,9 @@ vi.stubGlobal("chrome", {
 
 let device: { deviceId: string } | undefined = { deviceId: "self" };
 vi.mock("../storage/db", () => ({ getDevice: vi.fn(async () => device) }));
-vi.mock("../i18n", () => ({ loadTranslator: async () => ({ t: (k: string) => k }) }));
+vi.mock("../i18n", () => ({
+  loadTranslator: async () => ({ t: (k: string, p?: { device?: string }) => `${k} ${p?.device}` }),
+}));
 
 const listDevices = vi.fn();
 const serverSupportsSendTab = vi.fn(async () => true);
@@ -40,12 +42,12 @@ beforeEach(() => {
   serverSupportsSendTab.mockResolvedValue(true);
   listDevices.mockReset();
   sendTabToDevice.mockReset();
-  sendTabToDevice.mockResolvedValue({ ok: true });
+  sendTabToDevice.mockResolvedValue({ ok: true, delivered: true });
   removeAll.mockClear();
 });
 
 describe("refreshSendTabMenu", () => {
-  it("builds one child per other non-revoked device, online or not", async () => {
+  it("offers the page and the link for each other non-revoked device, online or not", async () => {
     listDevices.mockResolvedValue([
       { id: "self", name: "This one", online: true },
       { id: "a", name: "Phone & Tablet", online: true },
@@ -54,12 +56,12 @@ describe("refreshSendTabMenu", () => {
     ]);
     const others = await refreshSendTabMenu();
     expect(others.map((d) => d.id)).toEqual(["a", "b"]);
-    expect(created.map((m) => [m.id, m.parentId, m.title])).toEqual([
-      ["xenonsync-send-tab", undefined, "sendtab_menuTitle"],
-      ["xenonsync-send-tab:a", "xenonsync-send-tab", "Phone && Tablet"],
-      ["xenonsync-send-tab:b", "xenonsync-send-tab", "Desktop"],
+    expect(created).toEqual([
+      { id: "xenonsync-send-tab:page:a", title: "sendtab_menuPage Phone && Tablet", contexts: ["page"] },
+      { id: "xenonsync-send-tab:link:a", title: "sendtab_menuLink Phone && Tablet", contexts: ["link"] },
+      { id: "xenonsync-send-tab:page:b", title: "sendtab_menuPage Desktop", contexts: ["page"] },
+      { id: "xenonsync-send-tab:link:b", title: "sendtab_menuLink Desktop", contexts: ["link"] },
     ]);
-    expect(created.every((m) => m.contexts.join() === "page,link")).toBe(true);
   });
 
   it("builds no menu when there are no other devices", async () => {
@@ -92,7 +94,11 @@ describe("handleMenuClick", () => {
 
   it("sends the link when one was clicked, with no title", async () => {
     await handleMenuClick(
-      { menuItemId: "xenonsync-send-tab:a", linkUrl: "https://link.test/", pageUrl: "https://page.test/" } as never,
+      {
+        menuItemId: "xenonsync-send-tab:link:a",
+        linkUrl: "https://link.test/",
+        pageUrl: "https://page.test/",
+      } as never,
       { url: "https://page.test/", title: "Page" } as never,
       hooks,
     );
@@ -102,23 +108,27 @@ describe("handleMenuClick", () => {
 
   it("sends the page with its title otherwise", async () => {
     await handleMenuClick(
-      { menuItemId: "xenonsync-send-tab:a", pageUrl: "https://page.test/" } as never,
+      { menuItemId: "xenonsync-send-tab:page:a", pageUrl: "https://page.test/" } as never,
       { url: "https://page.test/", title: "Page" } as never,
       hooks,
     );
     expect(sendTabToDevice).toHaveBeenCalledWith("a", "https://page.test/", "Page");
   });
 
-  it("flashes a failure and ignores other menu items", async () => {
-    sendTabToDevice.mockResolvedValue({ ok: false, reason: "offline" });
+  it.each([
+    ["…", { ok: true, delivered: false }],
+    ["!", { ok: false, reason: "inbox_full" }],
+  ])("flashes %s for %o", async (badge, result) => {
+    sendTabToDevice.mockResolvedValue(result);
     await handleMenuClick(
-      { menuItemId: "xenonsync-send-tab:a", pageUrl: "https://page.test/" } as never,
+      { menuItemId: "xenonsync-send-tab:page:a", pageUrl: "https://page.test/" } as never,
       undefined,
       hooks,
     );
-    expect(hooks.flashBadge).toHaveBeenCalledWith("!");
+    expect(hooks.flashBadge).toHaveBeenCalledWith(badge);
+  });
 
-    sendTabToDevice.mockClear();
+  it("ignores other menu items", async () => {
     await handleMenuClick({ menuItemId: "something-else" } as never, undefined, hooks);
     expect(sendTabToDevice).not.toHaveBeenCalled();
   });

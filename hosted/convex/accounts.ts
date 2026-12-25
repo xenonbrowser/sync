@@ -141,7 +141,7 @@ export const sweep = internalMutation({
   handler: async ({ db, scheduler }): Promise<null> => {
     const now = Date.now();
     let more = false;
-    for (const table of ["sessionProofs", "passkeyCeremonies", "emailChallenges", "pairings"] as const) {
+    for (const table of ["sessionProofs", "passkeyCeremonies", "emailChallenges", "pairings", "links"] as const) {
       const rows = await db
         .query(table)
         .withIndex("by_expiry", (q) => q.lte("expiresAt", now))

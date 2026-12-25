@@ -757,8 +757,8 @@ export async function listDevices(): Promise<DeviceListEntry[]> {
   return res.json();
 }
 
-/** `delivered` means the server queued it on the target's open socket, not
- * that the target opened it. */
+/** `delivered` means the server put it on the target's open socket, not that
+ * the target opened it. Otherwise it waits there for the target to connect. */
 export async function sendTabToServer(
   targetDeviceId: string,
   body: { id: string; envelope: unknown },
@@ -774,6 +774,17 @@ export async function sendTabToServer(
   }
   const result = (await res.json()) as { delivered?: unknown };
   return { delivered: result.delivered === true };
+}
+
+/** Takes a link this device opened or dismissed out of its inbox. The server
+ * answers the same for one that is already gone. */
+export async function acknowledgeSentTab(id: string): Promise<void> {
+  if (isHosted(await getDevice())) {
+    await callAsDevice("mutation", "live:acknowledge", { id });
+    return;
+  }
+  const res = await authedFetch(`/devices/self/sent-links/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!res.ok) throw await buildApiError(res, `acknowledging a sent tab failed (${res.status})`);
 }
 
 let sendTabSupportCache: { serverUrl: string; supported: boolean; at: number } | undefined;

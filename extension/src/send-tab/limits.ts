@@ -4,8 +4,8 @@
 /** Largest envelope the server accepts, in bytes of its JSON. */
 export const MAX_ENVELOPE_BYTES = 8 * 1024;
 /** A received tab older than this (by its `sentAt`) is dropped, which is also
- * how long an id stays in the replay list. */
-export const REPLAY_WINDOW_MS = 10 * 60_000;
+ * how long an id stays in the replay list. The server keeps a link no longer. */
+export const RETENTION_MS = 7 * 24 * 60 * 60_000;
 /** Tabs this device opens per minute at most, so a compromised peer can't
  * flood the browser with tabs. */
 export const RECEIVE_LIMIT_PER_MINUTE = 10;

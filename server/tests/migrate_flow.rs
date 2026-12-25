@@ -277,6 +277,18 @@ async fn library(state: &AppState) -> Client {
     let later = client.next_op(1, "later".into());
     client.upload(&devices, vec![later]).await;
 
+    // Waits for a phone that is not connected.
+    let (phone, _) = register_device(&devices, EMAIL, "Phone").await;
+    devices
+        .post(&format!("/api/xenon/v1/devices/{phone}/send-tab"))
+        .add_header("x-protocol-version", "1")
+        .authorization_bearer(&client.token)
+        .json(
+            &json!({ "id": Uuid::now_v7(), "envelope": envelope("xchacha20poly1305", 32, "link") }),
+        )
+        .await
+        .assert_status_ok();
+
     let rules = Uuid::now_v7();
     web.post("/api/xenon/v1/rulesets")
         .add_header("x-csrf-token", &csrf)

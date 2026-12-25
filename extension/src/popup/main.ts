@@ -86,7 +86,7 @@ import { openPopupWindow } from "../util/popup-window";
 import { button, iconButton, setStatus, STATUS_LINE_HTML, statusLine } from "./controls";
 import { renderRestorePointsView } from "./restore-points";
 import { otherDevices } from "../send-tab/devices";
-import { failureMessage } from "../send-tab/messages";
+import { resultMessage } from "../send-tab/messages";
 import type { SendTabResult } from "../send-tab/send";
 import { isSyncableUrl } from "../util/url-scheme";
 import { platform } from "@platform";
@@ -98,7 +98,7 @@ const headerActions = document.getElementById("header-actions")!;
 
 // The popup is the extension's only UI; "settings" is reached from "status"
 // through the header gear.
-type ConnectedView = "status" | "settings" | "restorePoints";
+type ConnectedView = "status" | "settings" | "restorePoints" | "send";
 /** What the portal asked the restore screen to start with. */
 let restorePreset: RestorePreset | undefined;
 let connectedView: ConnectedView = "status";
@@ -114,7 +114,10 @@ let handoff = params.has("handoff")
     }
   : undefined;
 if (params.has("account")) connectedView = "settings";
-const isOwnWindow = params.has("handoff") || params.has("account");
+// The tab the keyboard shortcut was pressed on (background/index.ts).
+const sendTabId = params.get("send");
+if (sendTabId) connectedView = "send";
+const isOwnWindow = !!handoff || params.has("account") || !!sendTabId;
 
 // Registration happens server-side before the slow key derivation finishes,
 // so a double submit (or a click racing the pending-connect resume) would
@@ -462,6 +465,9 @@ async function render(): Promise<void> {
       renderHeaderButtons(backButton());
       await renderHostedSettings(device, hostedContext);
     } else await renderSettings(device);
+  } else if (connectedView === "send") {
+    renderHeaderButtons();
+    app.replaceChildren(renderSendTabSection());
   } else if (connectedView === "restorePoints") {
     renderHeaderButtons(backButton());
     const preset = restorePreset;
@@ -1145,10 +1151,19 @@ function renderSendTabSection(): HTMLElement {
   list.className = "item-meta";
   const message = statusLine();
   section.append(list, message);
+  if (sendTabId) document.addEventListener("keydown", (event) => event.key === "Escape" && window.close());
 
   void (async () => {
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tab = sendTabId
+        ? await chrome.tabs.get(Number(sendTabId))
+        : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+      if (sendTabId) {
+        const page = document.createElement("p");
+        page.className = "item-meta";
+        page.textContent = tab.title ?? "";
+        list.before(page);
+      }
       const response = await chrome.runtime.sendMessage({ type: "LIST_SEND_TARGETS" });
       if (!response?.ok) throw new Error(response?.error ?? t("sendtab_listFailed"));
       const devices = response.devices as SendTarget[];
@@ -1186,14 +1201,12 @@ function renderSendTabSection(): HTMLElement {
               url: tab.url,
               title: tab.title,
             })) as SendTabResult | undefined;
-            if (result?.ok) message.textContent = t("sendtab_sent", { device: device.name });
-            else
-              showError(
-                message,
-                result
-                  ? failureMessage(t, result, device.name)
-                  : t("sendtab_failed", { message: t("statusview_restoreRequestFailed") }),
-              );
+            const text = result
+              ? resultMessage(t, result, device.name)
+              : t("sendtab_failed", { message: t("statusview_restoreRequestFailed") });
+            setStatus(message, text, result?.ok ? undefined : "error");
+            // Long enough to read. A failure stays.
+            if (sendTabId && result?.ok) setTimeout(() => window.close(), 3_000);
           } catch (err) {
             showError(message, t("sendtab_failed", { message: errorMessage(err) }));
           } finally {
@@ -1202,6 +1215,7 @@ function renderSendTabSection(): HTMLElement {
         });
         list.appendChild(send);
       }
+      if (sendTabId) list.querySelector("button")?.focus();
     } catch (err) {
       list.textContent = "";
       showError(message, t("sendtab_failed", { message: errorMessage(err) }));

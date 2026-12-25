@@ -623,8 +623,14 @@
   "rp_err_generic": {
     "message": "Algo salió mal."
   },
-  "sendtab_menuTitle": {
-    "message": "Enviar a dispositivo"
+  "sendtab_menuPage": {
+    "message": "Enviar página a {device}"
+  },
+  "sendtab_menuLink": {
+    "message": "Enviar enlace a {device}"
+  },
+  "sendtab_command": {
+    "message": "Enviar esta pestaña a otro dispositivo"
   },
   "sendtab_label": {
     "message": "Enviar esta pestaña a"
@@ -644,8 +650,11 @@
   "sendtab_sent": {
     "message": "Enviada a {device}."
   },
-  "sendtab_offline": {
-    "message": "{device} está sin conexión. No se envió nada."
+  "sendtab_waiting": {
+    "message": "{device} está sin conexión. El enlace se abrirá allí cuando vuelva a conectarse."
+  },
+  "sendtab_inboxFull": {
+    "message": "Hay demasiados enlaces en espera para {device}. Ábrelo para recibirlos e inténtalo de nuevo."
   },
   "sendtab_failed": {
     "message": "No se pudo enviar la pestaña: {message}"

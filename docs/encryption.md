@@ -494,15 +494,18 @@ server from redirecting the ciphertext to another device or relabelling who sent
 it; the receiver builds the AAD from the frame's `id` and `fromDeviceId` and its
 own device id. The `id` is client generated, and `sentAt` inside the ciphertext
 lets a receiver reject a stale replay. The envelope format is unchanged (`v: 2`).
-An envelope of any other version is dropped, not retried: a sent tab is
-ephemeral. The custom server discards frames still in its queue on listener
-replacement, expiry or revocation. It cannot recall a write in progress
-or a frame already received. The AAD binds devices, so it cannot distinguish
+
+The server keeps the envelope until the target acknowledges it, for at most 7
+days, and knows its sender, target and expiry, not the address, the title or
+whether the link was opened or dismissed. The key may be rotated while a link
+waits, so a receiver picks the key by the envelope's `keyVersion`. It drops an
+envelope of any other version, or one it has no key for, and acknowledges it. A
+server cannot recall a frame already received. The AAD binds devices, so it cannot distinguish
 two connections from the same device. Clients implementing the
 [subscription contract](protocol.md#185-delivery-and-reconciliation) must
 carry the local listener identity through asynchronous processing and
 check it again before opening a tab, including after an account switch.
-Never copy the envelope into the operation log or retry it on a new connection.
+Never copy the envelope into the operation log.
 
 **What the server sees.** That a device sent something to another at a given
 time, and the envelope's size. The URL and title are inside the ciphertext.
@@ -1250,8 +1253,8 @@ before enabling the service.
 | Account name and picture | Optional text of at most 40 characters and optional JPEG of at most 64 KiB, chosen by the user and readable, for recognizing the account. Returned only to the account's own sessions and devices, never at a URL. | Replace on change. Delete on removal, reset or account deletion. |
 | Optional email | In-request delivery address only. Versioned keyed fingerprint of conservatively normalized address for lookup, verification flag, challenge verifier and bounded attempt count. Keep the lookup key outside the database. Treat fingerprints as personal data. | Discard address on return. Consume or expire challenge and attempt window. Purge prior fingerprint on replacement, removal or key retirement. Never queue the address. |
 | Pairing and recovery | Request ID, ephemeral public keys, purpose, proof verifier, recipient, generation, status, expiry and opaque grant for pairing. Kit ID, confirmation, verifier and wrapped AK for recovery. | Purge requests on consumption, denial or expiry. Invalidate kits on use, replacement, reset or generation change. |
-| Devices | Random device ID, account binding, grant verifier, scope, generation, acknowledgement and encrypted label with revision. The times of its last accepted change and last connection, only the latest of each, tell the account's owner whether it still syncs. An expiring listener ID binds one connection. It holds the newest cursor the device was told of, the ID of the last tab sent to it, and when its device list last changed or was last looked at. Collection opt-ins control reads and writes. Show generic aliases outside installed clients. | Drop the listener on disconnect, and credentials and both times on revocation. Keep only replay and deletion fences while stale state could return. |
-| Live Send Tab | One §6.4 encrypted frame with its ID, sender and expiry on the recipient's device record. The IDs of the last eight frames a device took, on that record, and of the last eight it sent that arrived, on its listener. No history, retry or analytics. | Consume once. Discard the frame on close or replacement. Unreadable after loss of access or 30 seconds at most. A bounded sweep clears expired slots every 6 hours. IDs of frames sent end with the listener, IDs of frames taken with the device's grant. Provider backups can outlive deletion. |
+| Devices | Random device ID, account binding, grant verifier, scope, generation, acknowledgement and encrypted label with revision. The times of its last accepted change and last connection, only the latest of each, tell the account's owner whether it still syncs. An expiring listener ID binds one connection. It holds the newest cursor the device was told of, the ID of a link that waits for it, and when its device list last changed or was last looked at. Collection opt-ins control reads and writes. Show generic aliases outside installed clients. | Drop the listener on disconnect, and credentials and both times on revocation. Keep only replay and deletion fences while stale state could return. |
+| Sent links | One §6.4 encrypted envelope per link with its ID, sender, target, expiry and whether the target collected it. At most 50 wait for a device. The IDs of the last eight links a device sent that arrived, on its listener. No history or analytics, and no record of whether a link was opened or dismissed. | Delete when the target acknowledges it, and when either device or the account is removed. Unreadable 7 days after it was sent at most. A bounded sweep clears expired links every 6 hours. IDs of links that arrived end with the listener. Provider backups can outlive deletion. |
 | Operations and snapshots | Routing IDs, allowed collection and verb, sequence, Lamport value, ruleset revision, cursor, envelope parameters, ciphertext, byte lengths, ownership and tombstone markers for ordering, reconciliation and validation. | Compact covered records under protocol §§9–11. Replace snapshots after a verified successor. Keep necessary ownership, high-water marks and opaque replay receipts for the namespace lifetime. |
 | Files and quotas | Logical IDs, owner, purpose, version, ciphertext digest, size, reservation, publication state, retention class and expiry. Current byte, device and request limits and usage enforce capacity. | Expire abandoned stages and rate windows. Release on retirement or deletion. Keep user points only to expiry or explicit removal under pin policy. |
 | Diagnostics | Bounded error category, coarse latency and short-lived keyed abuse counters. Process network addresses only as needed to deliver and limit requests. | Drop raw request context on return. Expire counters at window end. Retain only suppressed aggregate results. |

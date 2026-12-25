@@ -41,6 +41,7 @@ export function createFakeBrowser(kind: BrowserKind = "chromium") {
     groupRemoved: createFakeEvent<[chrome.tabGroups.TabGroup]>(),
     message: createFakeEvent<[unknown, chrome.runtime.MessageSender, (reply: unknown) => void]>(),
     alarm: createFakeEvent<[{ name: string }]>(),
+    command: createFakeEvent<[string, chrome.tabs.Tab]>(),
     unused: createFakeEvent<[]>(),
   };
 
@@ -98,6 +99,7 @@ export function createFakeBrowser(kind: BrowserKind = "chromium") {
       get: async (name: string) => (alarms.has(name) ? { name } : undefined),
       onAlarm: events.alarm,
     },
+    commands: { onCommand: events.command },
     action: badge,
     browserAction: badge,
     storage: { local: createFakeStorageArea(), session: createFakeStorageArea() },
@@ -187,6 +189,8 @@ export function createFakeBrowser(kind: BrowserKind = "chromium") {
     closeTab,
     groupTabs,
     tabUrls: () => [...tabs.values()].map((tab) => tab.url),
+    /** The user presses a shortcut of the extension with this tab in front. */
+    pressShortcut: (command: string, tabId: number) => events.command.emit(command, tabs.get(tabId)!),
     /** What the popup sends the worker. */
     fromPopup: <T>(message: { type: string } & Record<string, unknown>) =>
       deliver<T>(message, { url: chromeApi.runtime.getURL("popup.html") }),

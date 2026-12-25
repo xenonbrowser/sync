@@ -16,6 +16,7 @@ use crate::{
     devices::model::{DevicePublic, IssuedDevice, NewDevice, RefreshCredential},
     error::AppResult,
     files::Files,
+    notifications::SentLink,
     restore_points::model::{RestorePointMeta, UploadRequest},
     rulesets::model::{CreateRequest, DeviceRuleset, RulesetEntry, RulesetMeta, UpdateRequest},
     sync::{
@@ -150,6 +151,7 @@ impl Database {
         pub(crate) fn delete_expired_device_credentials(config: &Config) -> AppResult<()>;
         pub(crate) fn delete_expired_web_sessions() -> AppResult<()>;
         pub(crate) fn delete_expired_auth_requests() -> AppResult<()>;
+        pub(crate) fn delete_expired_sent_links() -> AppResult<()>;
         pub(crate) fn delete_old_audit_logs(config: &Config) -> AppResult<()>;
         pub(crate) fn delete_old_ephemeral_tombstones(config: &Config) -> AppResult<()>;
         pub(crate) fn delete_old_history_visit_hours() -> AppResult<()>;
@@ -164,6 +166,9 @@ impl Database {
         pub(crate) fn rename_device(user_id: Uuid, id: Uuid, name: String) -> AppResult<DevicePublic>;
         pub(crate) fn revoke_device(user_id: Uuid, id: Uuid) -> AppResult<Option<DevicePublic>>;
         pub(crate) fn touch_last_seen(device_id: Uuid);
+        pub(crate) fn save_sent_link(target: Uuid, link: &SentLink) -> AppResult<()>;
+        pub(crate) fn sent_links(target: Uuid) -> AppResult<Vec<SentLink>>;
+        pub(crate) fn delete_sent_link(target: Uuid, id: Uuid) -> AppResult<()>;
         pub(crate) fn sweep_files() -> AppResult<u64>;
         pub fn migrate() -> anyhow::Result<()>;
         pub fn close();

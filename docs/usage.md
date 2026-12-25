@@ -12,6 +12,23 @@ password form. When another browser or the dashboard asks to log in with this
 device, the toolbar icon shows **!** and the popup lists the request with its
 phrase, to approve or deny.
 
+### Send a page or link to another device
+
+Three ways send what you are looking at to another of your devices:
+
+- **Send this tab to** in the popup lists them.
+- A right click on a page or a link offers **Send Page to** and **Send Link to**
+  each device.
+- **Alt+Shift+L** (**Option+Shift+L** on a Mac) opens the list of devices for
+  the current tab. Change the keys on your browser's page for extension
+  shortcuts, also when another extension already uses these.
+
+The other device opens it at once. If it is offline, the link waits for it up to 7
+days, and at most 50 can wait for one device. Afterwards the toolbar icon shows
+**✓** for sent, **…** for waiting or **!** for an error. Only web pages can be
+sent, and a user name or password in the address is removed first. The server
+cannot read the address or title.
+
 ### With a Xenon Account
 
 A browser that joined a Xenon Account syncs nothing until you turn it on in the

@@ -91,6 +91,27 @@ impl Database {
         Ok(())
     }
 
+    // Links their device never collected (docs/protocol.md §12.5).
+    pub(crate) async fn delete_expired_sent_links(&self) -> AppResult<()> {
+        let now = Utc::now();
+        let total_rows = delete_in_chunks("sent_links", || async move {
+            let result = sqlx::query(
+                "DELETE FROM sent_links WHERE (target_device_id, id) IN ( \
+                SELECT target_device_id, id FROM sent_links WHERE expires_at < $1 \
+                ORDER BY expires_at ASC LIMIT $2 \
+             )",
+            )
+            .bind(now)
+            .bind(DELETE_CHUNK_SIZE)
+            .execute(&self.pool)
+            .await?;
+            Ok(result.rows_affected())
+        })
+        .await?;
+        tracing::debug!(rows = total_rows, "housekeeping: pruned sent_links");
+        Ok(())
+    }
+
     pub(crate) async fn delete_old_audit_logs(&self, config: &Config) -> AppResult<()> {
         let cutoff = Utc::now() - chrono::Duration::seconds(config.audit_log_retention_secs);
         let total_rows = delete_in_chunks("audit_logs", || async move {

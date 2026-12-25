@@ -41,6 +41,12 @@
     "contextMenus",
     "favicon"
   ],
+  "commands": {
+    "send-tab": {
+      "suggested_key": { "default": "Alt+Shift+L" },
+      "description": "__MSG_sendtab_command__"
+    }
+  },
   "optional_permissions": [
     "tabGroups",
     "notifications"

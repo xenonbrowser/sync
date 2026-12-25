@@ -1,6 +1,6 @@
 // Background cleanup for tables that would otherwise grow forever:
-// `device_credentials`, `web_sessions`, `audit_logs`, and tab/window
-// `tombstones`. Nothing depends on these rows once they're past retention.
+// `device_credentials`, `web_sessions`, `sent_links`, `audit_logs`, and
+// tab/window `tombstones`. Nothing depends on these rows once they're past retention.
 //
 // Deletes run in small chunks, oldest first (so the timestamp indexes are
 // used), with a short pause between chunks and a cap per pass. This keeps
@@ -51,6 +51,10 @@ pub async fn run_once(state: &AppState) {
 
     if let Err(e) = state.db.delete_expired_auth_requests().await {
         tracing::error!(error = %e, "housekeeping: auth_requests cleanup failed");
+    }
+
+    if let Err(e) = state.db.delete_expired_sent_links().await {
+        tracing::error!(error = %e, "housekeeping: sent_links cleanup failed");
     }
 
     if let Err(e) = state.db.delete_old_audit_logs(&state.config).await {

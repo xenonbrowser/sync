@@ -4,12 +4,14 @@ import { internalMutation, mutation, query, type DatabaseReader, type DatabaseWr
 import type { Doc } from "./_generated/dataModel";
 import { activeGrant, authenticate, caller, connected, digest, findDevice, leaseMs, listenersOf } from "./access";
 import { uuid, validEnvelope } from "./policy";
-import { proof, envelope, frame } from "./schema";
+import { envelope, frame, proof } from "./schema";
 import { confirm } from "./sync";
 import { openRequests } from "./vault";
 
 const binding = { ...proof, listener: v.id("listeners") };
-const frameLease = 30_000;
+// How long a sent link waits for its device, and how many may wait for one. The next is refused, so none is lost silently.
+const linkMs = 7 * 86_400_000;
+const maxLinks = 50;
 // How long a connected browser has to answer `look`.
 const answerMs = 5_000;
 
@@ -20,7 +22,7 @@ function channel(db: DatabaseReader, accountId: string, deviceId: string) {
     .unique();
 }
 
-/** The last of the frames that arrived. Several can before anyone asks about the first. */
+/** The last of the links that arrived. Several can before anyone asks about the first. */
 const recent = (ids: string[] = [], id: string) => [...ids, id].slice(-8);
 
 async function current(db: DatabaseReader, { listener, ...credentials }: ObjectType<typeof binding>) {
@@ -29,15 +31,20 @@ async function current(db: DatabaseReader, { listener, ...credentials }: ObjectT
   return row && row.enrollment === auth.device._id && connected(auth.device) ? { ...auth, row } : null;
 }
 
-async function pending(db: DatabaseReader, { frame, generation }: Doc<"devices">) {
-  if (!frame || frame.expiresAt <= Date.now()) return null;
-  const { sender, expiresAt: _, ...content } = frame;
-  return activeGrant(await db.get(sender), generation) ? content : null;
-}
+type Address = { accountId: string; deviceId: string };
+
+const inbox = (db: DatabaseReader, { accountId, deviceId }: Address) =>
+  db.query("links").withIndex("by_device", (q) => q.eq("accountId", accountId).eq("deviceId", deviceId));
+
+const link = (db: DatabaseReader, { accountId, deviceId }: Address, id: string) =>
+  db
+    .query("links")
+    .withIndex("by_device", (q) => q.eq("accountId", accountId).eq("deviceId", deviceId).eq("id", id))
+    .unique();
 
 /** Ends a connection, keeping when its device was last there. */
 async function hangUp(db: DatabaseWriter, device: Doc<"devices">, seenAt?: number) {
-  await db.patch(device._id, { seenAt, liveUntil: undefined, frame: undefined });
+  await db.patch(device._id, { seenAt, liveUntil: undefined });
   const row = await channel(db, device.accountId, device.deviceId);
   if (row) await db.delete(row._id);
 }
@@ -56,11 +63,12 @@ export const open = mutation({
     const { accountId, deviceId, generation, verifier, expiresAt } = auth.device;
     const old = await channel(db, accountId, deviceId);
     if (old) await db.delete(old._id);
-    // What waited for an earlier connection never opens on this one.
-    await db.patch(auth.device._id, { liveUntil: Date.now() + leaseMs, frame: undefined });
+    await db.patch(auth.device._id, { liveUntil: Date.now() + leaseMs, frame: undefined, taken: undefined });
+    // Its subscription starts by saying that something waits.
+    const tab = (await inbox(db, auth.device).first())?.id;
     const head = auth.account.head ?? 0;
     const grant = { accountId, deviceId, generation, verifier, expiresAt, enrollment: auth.device._id };
-    return db.insert("listeners", { ...grant, head });
+    return db.insert("listeners", { ...grant, head, tab });
   },
 });
 
@@ -88,7 +96,7 @@ export const close = mutation({
   },
 });
 
-// Subscribe only to hints. The fresh transaction taking a tab rechecks both grants.
+// Subscribe only to hints. The fresh transaction taking links rechecks both grants.
 // Each change to what this reads is a function call, so it reads the browser's own row and no other:
 // whatever ends a grant (vault.ts) deletes that row in the same transaction.
 export const watch = query({
@@ -125,8 +133,9 @@ export const send = mutation({
   args: { ...proof, target: v.string(), id: v.string(), envelope },
   returns: v.union(
     v.literal("denied"),
-    v.literal("unavailable"),
+    v.literal("waiting"),
     v.literal("delivered"),
+    v.literal("full"),
     v.literal("rotation_required"),
   ),
   handler: async ({ db }, { target, id, envelope, ...args }) => {
@@ -137,48 +146,73 @@ export const send = mutation({
     if (!activeGrant(receiver, args.generation)) return "denied" as const;
     // Encryption §10.2: no new content under a root a removed device still holds.
     if (auth.account.rotate) return "rotation_required" as const;
+    const now = Date.now();
+    if (!(await link(db, receiver, id))) {
+      const waiting = (await inbox(db, receiver).collect()).filter((row) => row.expiresAt > now);
+      if (waiting.length >= maxLinks) return "full" as const;
+      const { accountId, deviceId: fromDeviceId } = args;
+      await db.insert("links", { accountId, deviceId: target, id, fromDeviceId, envelope, expiresAt: now + linkMs });
+    }
     const row = connected(receiver) && (await channel(db, args.accountId, target));
-    if (!row || (await pending(db, receiver))) return "unavailable" as const;
-    const expiresAt = Math.min(Date.now() + frameLease, auth.device.expiresAt, receiver.expiresAt);
-    await db.patch(receiver._id, {
-      frame: { id, fromDeviceId: args.deviceId, envelope, sender: auth.device._id, expiresAt },
-    });
+    if (!row) return "waiting" as const;
     await db.patch(row._id, { tab: id });
     return "delivered" as const;
   },
 });
 
+// Everything that waits for this browser, oldest first, again until it acknowledges each: what it took may
+// have been lost with its worker, or be kept for later.
 export const take = mutation({
   args: binding,
-  returns: v.union(frame, v.null()),
+  returns: v.union(v.array(frame), v.null()),
   handler: async ({ db }, args) => {
     const auth = await current(db, args);
-    if (!auth?.device.frame) return null;
-    const result = await pending(db, auth.device);
-    // Not on the listener: its own subscription would run again for what this browser just did.
-    await db.patch(auth.device._id, {
-      frame: undefined,
-      ...(result && { taken: recent(auth.device.taken, result.id) }),
-    });
-    const from = result && (await channel(db, args.accountId, result.fromDeviceId));
-    if (from) await db.patch(from._id, { arrived: recent(from.arrived, result.id) });
-    return result;
+    if (!auth) return null;
+    const { accountId, generation } = auth.device;
+    const links = [];
+    const rows = await inbox(db, auth.device).collect();
+    for (const row of rows.sort((a, b) => a._creationTime - b._creationTime)) {
+      const { id, fromDeviceId, envelope } = row;
+      if (row.expiresAt <= Date.now()) continue;
+      if (!activeGrant(await findDevice(db, { accountId, deviceId: fromDeviceId }), generation)) continue;
+      links.push({ id, fromDeviceId, envelope });
+      if (row.taken) continue;
+      await db.patch(row._id, { taken: true });
+      const from = await channel(db, accountId, fromDeviceId);
+      if (from) await db.patch(from._id, { arrived: recent(from.arrived, id) });
+    }
+    return links;
   },
 });
 
-// Whether the receiver collected the frame, for a sender that has not heard so. A browser that
-// vanished keeps its listener until the lease ends, so accepting a frame does not prove it arrives.
-// One still waiting is withdrawn and can no longer be collected. Its receiver counts as gone, so that
-// the next tab fails at once. Should it only have been slow, it finds its listener gone and opens another.
+// This device opened or dismissed a link sent to it. The same answer for one that is already gone.
+export const acknowledge = mutation({
+  args: { ...proof, id: v.string() },
+  returns: v.union(v.literal("acknowledged"), v.null()),
+  handler: async ({ db }, { id, ...args }) => {
+    const auth = await authenticate(db, args);
+    if (!auth) return null;
+    const row = await link(db, auth.device, id);
+    if (row) await db.delete(row._id);
+    return "acknowledged" as const;
+  },
+});
+
+// Whether the receiver collected a link, for a sender that has not heard so. A browser that vanished keeps
+// its listener until the lease ends, so telling it does not prove the link arrived. Its receiver then counts
+// as gone, and the link waits. Should it only have been slow, it finds its listener gone and opens another.
 export const settle = mutation({
   args: { ...proof, target: v.string(), id: v.string() },
-  returns: v.union(v.literal("delivered"), v.literal("unavailable")),
+  returns: v.union(v.literal("delivered"), v.literal("waiting"), v.literal("denied")),
   handler: async ({ db }, { target, id, ...args }) => {
     const auth = await authenticate(db, args);
     const receiver = auth && (await findDevice(db, { accountId: args.accountId, deviceId: target }));
-    if (receiver?.taken?.includes(id)) return "delivered" as const;
-    if (receiver?.frame?.id === id && receiver.frame.sender === auth?.device._id) await lost(db, receiver);
-    return "unavailable" as const;
+    if (!receiver) return "denied" as const;
+    const row = await link(db, receiver, id);
+    // It acknowledged one that is gone.
+    if (!row || row.taken) return "delivered" as const;
+    if (row.fromDeviceId === args.deviceId) await lost(db, receiver);
+    return "waiting" as const;
   },
 });
 
@@ -211,17 +245,12 @@ export const missed = internalMutation({
   },
 });
 
-/** Part of the account sweep: ends connections and discards frames that expired. Returns whether there may be more. */
+/** Part of the account sweep: ends connections that expired. Returns whether there may be more. */
 export async function expireListeners(db: DatabaseWriter, now: number) {
   const expired = await db
     .query("devices")
     .withIndex("by_lease", (q) => q.gt("liveUntil", undefined).lte("liveUntil", now))
     .take(500);
   for (const device of expired) await lost(db, device);
-  const frames = await db
-    .query("devices")
-    .withIndex("by_frame", (q) => q.gt("frame.expiresAt", undefined).lte("frame.expiresAt", now))
-    .take(100);
-  for (const device of frames) await db.patch(device._id, { frame: undefined });
-  return expired.length === 500 || frames.length === 100;
+  return expired.length === 500;
 }

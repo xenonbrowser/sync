@@ -103,6 +103,7 @@ import { sendTabToDevice } from "../send-tab/send";
 import { refreshSendTabMenu, registerSendTabMenu } from "../send-tab/menu";
 import { createRuntimeMessageRouter, portalBridge } from "../portal/bridge";
 import { dropLinkAccess } from "../portal/links";
+import { openPopupWindow } from "../util/popup-window";
 import { singleFlight } from "../util/single-flight";
 import { platform } from "@platform";
 
@@ -199,6 +200,15 @@ function flashSendBadge(text: string): void {
 }
 
 registerSendTabMenu({ flashBadge: flashSendBadge });
+
+// The shortcut asks which device: the toolbar popup can't be opened from here
+// in every browser, so the same page opens in a window.
+chrome.commands?.onCommand.addListener((command, tab) => {
+  if (command !== "send-tab" || !tab?.id) return;
+  void openPopupWindow({ send: String(tab.id) }, 360).catch((e) =>
+    console.error("Xenon Sync: could not open the device list", e),
+  );
+});
 
 /** Whether the menu may show old names, because the last refresh failed. */
 let sendTabMenuStale = false;

@@ -604,11 +604,12 @@ Controls in the code:
 - **Synced URLs.** Tab and bookmark URLs received from other devices are applied
   only if they use `http:` or `https:`, so a peer or a hostile server cannot
   plant a `javascript:` bookmarklet or another script-running scheme.
-- **Sent tabs.** A tab pushed by another device is opened only if its envelope
+- **Sent links.** A link sent by another device is opened only if its envelope
   decrypts under an AAD naming this device and the sender (so the server cannot
   redirect, relabel or replay it as a sync operation), its id is new, it is less
-  than 10 minutes old and its URL is `http:` or `https:`. The server relays
-  ciphertext, stores nothing and cannot read the URL.
+  than 7 days old and its URL is `http:` or `https:`. The sender removes a user
+  name and password from the URL. The server keeps only ciphertext, for at most 7
+  days, and cannot read the URL or title.
 - **Server-supplied parameters.** The client rejects out-of-range key-derivation
   parameters and salts before deriving anything (`docs/encryption.md` §2), and
   halts rather than skips data in an envelope version it does not understand

@@ -707,8 +707,14 @@
   "rp_err_generic": {
     "message": "حدث خطأ ما."
   },
-  "sendtab_menuTitle": {
-    "message": "إرسال إلى جهاز"
+  "sendtab_menuPage": {
+    "message": "إرسال الصفحة إلى {device}"
+  },
+  "sendtab_menuLink": {
+    "message": "إرسال الرابط إلى {device}"
+  },
+  "sendtab_command": {
+    "message": "إرسال هذا التبويب إلى جهاز آخر"
   },
   "sendtab_label": {
     "message": "إرسال هذا التبويب إلى"
@@ -728,8 +734,11 @@
   "sendtab_sent": {
     "message": "تم الإرسال إلى {device}."
   },
-  "sendtab_offline": {
-    "message": "{device} غير متصل. لم يتم إرسال أي شيء."
+  "sendtab_waiting": {
+    "message": "{device} غير متصل. سيُفتح الرابط هناك عند اتصاله التالي."
+  },
+  "sendtab_inboxFull": {
+    "message": "هناك روابط كثيرة تنتظر {device}. افتحه ليستلمها، ثم حاول مرة أخرى."
   },
   "sendtab_failed": {
     "message": "تعذّر إرسال التبويب: {message}"
