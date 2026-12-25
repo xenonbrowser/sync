@@ -138,6 +138,19 @@ async function inspectPage() {
     )
       issues.push(`Autofill is not told what this is for: ${node.outerHTML.slice(0, 120)}`);
   }
+  // Firefox and macOS lay the scrollbar over the content while it scrolls. It
+  // takes every press on the last 16px, so no control may reach into them.
+  for (const scroller of document.querySelectorAll("body *")) {
+    const { overflowY, direction } = getComputedStyle(scroller);
+    if (!/auto|scroll/u.test(overflowY) || scroller.scrollHeight <= scroller.clientHeight) continue;
+    const left = scroller.getBoundingClientRect().left + scroller.clientLeft;
+    for (const node of scroller.querySelectorAll("button, a, input, select, textarea, summary")) {
+      if (!node.checkVisibility()) continue;
+      const rect = node.getBoundingClientRect();
+      const gap = direction === "rtl" ? rect.left - left : left + scroller.clientWidth - rect.right;
+      if (gap < 15.5) issues.push(`The scrollbar covers ${node.outerHTML.slice(0, 120)} (${gap}px from the edge)`);
+    }
+  }
   if (
     document.querySelector("[data-xn-font]") &&
     ![...document.fonts].some((face) => face.family.includes("Unbounded") && face.status === "loaded")
