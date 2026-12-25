@@ -18,6 +18,16 @@ export function serviceOrigin(raw: string | undefined): string | null {
   return url.origin;
 }
 
+/** Apple's association file for the one app that may use this site's passkeys
+ * and receive its sign-in callback (docs/protocol.md §18.2), or null without an app. */
+export function appleAssociation(appId: string | undefined): string | null {
+  const app = appId?.trim();
+  if (!app) return null;
+  if (!/^[A-Z0-9]{10}(\.[A-Za-z0-9-]+)+$/.test(app))
+    throw new Error("XENON_APPLE_APP_ID must be one app identifier, <team ID>.<bundle ID>");
+  return JSON.stringify({ webcredentials: { apps: [app] } });
+}
+
 /** The narrowing policy the hosted build puts in index.html. The site's
  * response header carries the rest of the policy; a browser enforces both, so
  * scripts can reach only this origin and the accounts service. */

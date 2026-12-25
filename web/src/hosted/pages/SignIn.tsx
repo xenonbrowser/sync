@@ -22,6 +22,16 @@ export function FinishingSignIn() {
   );
 }
 
+/** An app's sign-in that ended here instead of in the app. */
+export function ReturnToApp() {
+  const { t } = useTranslation();
+  return (
+    <Layout variant="auth" title={t("hosted.signIn.returnToApp")}>
+      <p className="text-center text-sm text-xn-text-secondary">{t("hosted.signIn.returnToAppHint")}</p>
+    </Layout>
+  );
+}
+
 /** Sign-in and account creation: a passkey first, then the other methods as
  * icons. An email code only signs in to an account that already has the
  * address, so creating an account does not offer it. */

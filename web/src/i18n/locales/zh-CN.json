@@ -506,6 +506,8 @@
       "emailHint": "仅当你已将此地址添加到账户时可用。",
       "emailSent": "如果此地址已绑定账户，验证码已在发送途中。有效期 10 分钟。几分钟后仍未收到邮件？此地址可能未绑定任何账户。",
       "finishing": "正在登录…",
+      "returnToApp": "返回 Xenon Browser",
+      "returnToAppHint": "此页面无法完成登录。请关闭它，然后在应用中重试。",
       "ended": {
         "signedOut": "你已退出登录。",
         "expired": "你的会话已结束。请重新登录以继续。",

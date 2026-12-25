@@ -8,6 +8,9 @@ import { OAUTH_PROVIDERS, type OAuthProvider } from "./api";
 export const OAUTH_CODE_PARAM = "convexAuthCode";
 export const OAUTH_ERROR_PARAM = "convexAuthError";
 const OAUTH_FLOW_PARAM = "flow";
+/** Where a provider returns a sign-in that Xenon Browser started (docs/protocol.md, "Sign-in in Xenon Browser"). The
+ * system hands this address to the app, so the portal sees it only when that failed. */
+export const APP_CALLBACK_PATH = "/oauth/app";
 const PENDING_KEY = "xenon.oauth.pending";
 const CHANNEL_NAME = "xenon-oauth";
 const POPUP_TIMEOUT_MS = 5 * 60_000;
@@ -51,7 +54,9 @@ export function randomFlowNonce(): string {
 }
 
 /** Reads `@convex-dev/auth` callback query params and strips them from the URL
- * immediately so a one-time ticket never lingers in browser history. */
+ * immediately so a one-time ticket never lingers in browser history. Only
+ * `/sign-in` is the portal's own callback: a ticket on any other page is not
+ * the portal's to use. */
 export function takeCallbackParams(): OAuthCallbackParams | null {
   const url = new URL(window.location.href);
   const code = url.searchParams.get(OAUTH_CODE_PARAM);
@@ -63,7 +68,7 @@ export function takeCallbackParams(): OAuthCallbackParams | null {
   url.searchParams.delete(OAUTH_FLOW_PARAM);
   const clean = `${url.pathname}${url.search}${url.hash}`;
   window.history.replaceState(null, "", clean);
-  return { code, error, flow };
+  return url.pathname === signInCallbackUrl().pathname ? { code, error, flow } : null;
 }
 
 export function savePendingSignIn(provider: OAuthProvider, state: string): void {

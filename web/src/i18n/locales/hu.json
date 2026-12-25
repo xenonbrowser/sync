@@ -506,6 +506,8 @@
       "emailHint": "Csak akkor működik, ha ezt a címet hozzáadtad a fiókodhoz.",
       "emailSent": "Ha ez a cím egy fiókhoz tartozik, a kód már úton van. 10 percig érvényes. Néhány perc után sem jött e-mail? Akkor ez a cím valószínűleg egyik fiókhoz sem tartozik.",
       "finishing": "Bejelentkezés folyamatban…",
+      "returnToApp": "Térj vissza a Xenon Browserbe",
+      "returnToAppHint": "Ez az oldal nem tudja befejezni a bejelentkezést. Zárd be, és próbáld újra az alkalmazásban.",
       "ended": {
         "signedOut": "Kijelentkeztél.",
         "expired": "A munkameneted lejárt. A folytatáshoz jelentkezz be újra.",

@@ -1,0 +1,890 @@
+{
+  "_comment": "Synthetic only. How Xenon Browser signs in to a hosted Xenon Account (docs/protocol.md, Sign-in in Xenon Browser). hosted/tests/native.test.ts runs every case against the service. See docs/testing.md, Native sign-in examples.",
+  "schema": 1,
+  "basePath": "/api/xenon/v1/accounts/",
+  "relyingPartyId": "sync.example.test",
+  "callback": { "host": "sync.example.test", "path": "/oauth/app" },
+  "issued": ["accountId", "token", "expiresAt", "renewAt", "redirect", "state", "challenge", "id", "code"],
+  "cases": [
+    {
+      "name": "social: create an account, then sign in to it again",
+      "registration": true,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-1",
+            "expiresAt": 1767229200001,
+            "renewAt": 1767227400001,
+            "method": "github",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-2-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-2-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-2",
+            "expiresAt": 1767229200002,
+            "renewAt": 1767227400002,
+            "method": "github",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "logout",
+          "token": "synthetic-token-2",
+          "body": { "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA" },
+          "status": 200,
+          "reply": {}
+        }
+      ]
+    },
+    {
+      "name": "social: re-authenticate with the linked identity only",
+      "registration": true,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-1",
+            "expiresAt": 1767229200001,
+            "renewAt": 1767227400001,
+            "method": "github",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "oauth/begin",
+          "body": {
+            "provider": "github",
+            "redirectTo": "https://sync.example.test/oauth/app",
+            "reauth": true
+          },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-2-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "token": "synthetic-token-1",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-2-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "mode": "reauth",
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-2",
+            "expiresAt": 1767229200002,
+            "renewAt": 1767227400002,
+            "method": "github",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "oauth/begin",
+          "body": {
+            "provider": "github",
+            "redirectTo": "https://sync.example.test/oauth/app",
+            "reauth": true
+          },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1002",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-3-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "token": "synthetic-token-2",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-3-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "mode": "reauth",
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 401,
+          "reply": { "error": "denied" }
+        }
+      ]
+    },
+    {
+      "name": "social: link a provider to a signed-in account",
+      "registration": true,
+      "steps": [
+        {
+          "path": "begin",
+          "body": { "purpose": "register" },
+          "status": 200,
+          "reply": {
+            "challenge": "synthetic-challenge-1-AAAAAAAAAAAAAAAAAAAAA",
+            "rp": { "name": "Xenon Sync", "id": "sync.example.test" },
+            "user": {
+              "id": "synthetic-user-handle-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "name": "Xenon Account",
+              "displayName": "Xenon Account"
+            },
+            "pubKeyCredParams": [{ "alg": -7, "type": "public-key" }],
+            "timeout": 120000,
+            "attestation": "none",
+            "excludeCredentials": [],
+            "authenticatorSelection": {
+              "residentKey": "required",
+              "requireResidentKey": true,
+              "userVerification": "required"
+            },
+            "extensions": { "credProps": true }
+          }
+        },
+        {
+          "path": "finish",
+          "credential": {
+            "type": "create",
+            "challenge": "synthetic-challenge-1-AAAAAAAAAAAAAAAAAAAAA"
+          },
+          "body": {
+            "id": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "rawId": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "c3ludGhldGljLWNsaWVudC1kYXRh",
+              "attestationObject": "c3ludGhldGljLWF0dGVzdGF0aW9u"
+            }
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-1",
+            "expiresAt": 1767229200001,
+            "renewAt": 1767227400001,
+            "method": "passkey",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-2-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "token": "synthetic-token-1",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-2-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "mode": "link",
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {}
+        },
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-3-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-3-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-3",
+            "expiresAt": 1767229200003,
+            "renewAt": 1767227400003,
+            "method": "github",
+            "scope": "manage"
+          }
+        }
+      ]
+    },
+    {
+      "name": "social: an identity on another account is not linked",
+      "registration": true,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-2-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-2-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-other-account-AAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-2",
+            "expiresAt": 1767229200002,
+            "renewAt": 1767227400002,
+            "method": "github",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "begin",
+          "body": { "purpose": "register" },
+          "status": 200,
+          "reply": {
+            "challenge": "synthetic-challenge-1-AAAAAAAAAAAAAAAAAAAAA",
+            "rp": { "name": "Xenon Sync", "id": "sync.example.test" },
+            "user": {
+              "id": "synthetic-user-handle-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "name": "Xenon Account",
+              "displayName": "Xenon Account"
+            },
+            "pubKeyCredParams": [{ "alg": -7, "type": "public-key" }],
+            "timeout": 120000,
+            "attestation": "none",
+            "excludeCredentials": [],
+            "authenticatorSelection": {
+              "residentKey": "required",
+              "requireResidentKey": true,
+              "userVerification": "required"
+            },
+            "extensions": { "credProps": true }
+          }
+        },
+        {
+          "path": "finish",
+          "credential": {
+            "type": "create",
+            "challenge": "synthetic-challenge-1-AAAAAAAAAAAAAAAAAAAAA"
+          },
+          "body": {
+            "id": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "rawId": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "c3ludGhldGljLWNsaWVudC1kYXRh",
+              "attestationObject": "c3ludGhldGljLWF0dGVzdGF0aW9u"
+            }
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-1",
+            "expiresAt": 1767229200001,
+            "renewAt": 1767227400001,
+            "method": "passkey",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-3-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "token": "synthetic-token-1",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-3-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-3-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "mode": "link",
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 409,
+          "reply": { "error": "conflict" }
+        }
+      ]
+    },
+    {
+      "name": "social: a code answers only to its own state",
+      "registration": true,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-2-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 401,
+          "reply": { "error": "denied" }
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-1",
+            "expiresAt": 1767229200001,
+            "renewAt": 1767227400001,
+            "method": "github",
+            "scope": "manage"
+          }
+        }
+      ]
+    },
+    {
+      "name": "social: a code works once",
+      "registration": true,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-1",
+            "expiresAt": 1767229200001,
+            "renewAt": 1767227400001,
+            "method": "github",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 401,
+          "reply": { "error": "denied" }
+        }
+      ]
+    },
+    {
+      "name": "social: a code expires after two minutes",
+      "registration": true,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        { "wait": 121000 },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 401,
+          "reply": { "error": "denied" }
+        }
+      ]
+    },
+    {
+      "name": "social: cancelled at the provider",
+      "registration": true,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": null,
+          "returns": "https://sync.example.test/oauth/app?convexAuthError=access_denied"
+        }
+      ]
+    },
+    {
+      "name": "social: expired at the provider after ten minutes",
+      "registration": true,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        { "wait": 601000 },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthError=expired"
+        }
+      ]
+    },
+    {
+      "name": "social: only the account origin can receive the code",
+      "registration": true,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://evil.example.test/oauth/app" },
+          "status": 401,
+          "reply": { "error": "denied" }
+        },
+        {
+          "path": "oauth/begin",
+          "body": {
+            "provider": "github",
+            "redirectTo": "https://sync.example.test.evil.test/oauth/app"
+          },
+          "status": 401,
+          "reply": { "error": "denied" }
+        },
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "http://sync.example.test/oauth/app" },
+          "status": 401,
+          "reply": { "error": "denied" }
+        },
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "xenon://oauth/app" },
+          "status": 401,
+          "reply": { "error": "denied" }
+        }
+      ]
+    },
+    {
+      "name": "social: closed registration refuses a new account and spends the code",
+      "registration": false,
+      "steps": [
+        {
+          "path": "oauth/begin",
+          "body": { "provider": "github", "redirectTo": "https://sync.example.test/oauth/app" },
+          "status": 200,
+          "reply": {
+            "redirect": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        },
+        {
+          "open": "https://github.com/login/oauth/authorize?response_type=code&client_id=synthetic-client&redirect_uri=https%3A%2F%2Fxenon-test.convex.site%2Foauth%2Fgithub%2Fcallback&state=synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge=synthetic-challenge-AAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&scope=user%3Aemail",
+          "as": "1001",
+          "returns": "https://sync.example.test/oauth/app?convexAuthCode=synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 403,
+          "reply": { "error": "closed" }
+        },
+        {
+          "path": "oauth/finish",
+          "body": {
+            "provider": "github",
+            "code": "synthetic-code-1-AAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "state": "synthetic-state-1-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 401,
+          "reply": { "error": "denied" }
+        }
+      ]
+    },
+    {
+      "name": "passkey: create an account, then sign in to it again",
+      "registration": true,
+      "steps": [
+        {
+          "path": "begin",
+          "body": { "purpose": "register" },
+          "status": 200,
+          "reply": {
+            "challenge": "synthetic-challenge-1-AAAAAAAAAAAAAAAAAAAAA",
+            "rp": { "name": "Xenon Sync", "id": "sync.example.test" },
+            "user": {
+              "id": "synthetic-user-handle-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "name": "Xenon Account",
+              "displayName": "Xenon Account"
+            },
+            "pubKeyCredParams": [{ "alg": -7, "type": "public-key" }],
+            "timeout": 120000,
+            "attestation": "none",
+            "excludeCredentials": [],
+            "authenticatorSelection": {
+              "residentKey": "required",
+              "requireResidentKey": true,
+              "userVerification": "required"
+            },
+            "extensions": { "credProps": true }
+          }
+        },
+        {
+          "path": "finish",
+          "credential": {
+            "type": "create",
+            "challenge": "synthetic-challenge-1-AAAAAAAAAAAAAAAAAAAAA"
+          },
+          "body": {
+            "id": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "rawId": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "c3ludGhldGljLWNsaWVudC1kYXRh",
+              "attestationObject": "c3ludGhldGljLWF0dGVzdGF0aW9u"
+            }
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-1",
+            "expiresAt": 1767229200001,
+            "renewAt": 1767227400001,
+            "method": "passkey",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "begin",
+          "body": { "purpose": "login" },
+          "status": 200,
+          "reply": {
+            "challenge": "synthetic-challenge-2-AAAAAAAAAAAAAAAAAAAAA",
+            "timeout": 120000,
+            "rpId": "sync.example.test",
+            "allowCredentials": [],
+            "userVerification": "required"
+          }
+        },
+        {
+          "path": "finish",
+          "credential": {
+            "type": "get",
+            "challenge": "synthetic-challenge-2-AAAAAAAAAAAAAAAAAAAAA"
+          },
+          "body": {
+            "id": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "rawId": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "c3ludGhldGljLWNsaWVudC1kYXRh",
+              "userHandle": "synthetic-user-handle-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "authenticatorData": "c3ludGhldGljLWF1dGhlbnRpY2F0b3I",
+              "signature": "c3ludGhldGljLXNpZ25hdHVyZQ"
+            }
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-2",
+            "expiresAt": 1767229200002,
+            "renewAt": 1767227400002,
+            "method": "passkey",
+            "scope": "manage"
+          }
+        }
+      ]
+    },
+    {
+      "name": "passkey: closed registration refuses to begin",
+      "registration": false,
+      "steps": [
+        {
+          "path": "begin",
+          "body": { "purpose": "register" },
+          "status": 403,
+          "reply": { "error": "closed" }
+        }
+      ]
+    },
+    {
+      "name": "email: attach an address, then sign in with a code",
+      "registration": true,
+      "steps": [
+        {
+          "path": "begin",
+          "body": { "purpose": "register" },
+          "status": 200,
+          "reply": {
+            "challenge": "synthetic-challenge-1-AAAAAAAAAAAAAAAAAAAAA",
+            "rp": { "name": "Xenon Sync", "id": "sync.example.test" },
+            "user": {
+              "id": "synthetic-user-handle-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "name": "Xenon Account",
+              "displayName": "Xenon Account"
+            },
+            "pubKeyCredParams": [{ "alg": -7, "type": "public-key" }],
+            "timeout": 120000,
+            "attestation": "none",
+            "excludeCredentials": [],
+            "authenticatorSelection": {
+              "residentKey": "required",
+              "requireResidentKey": true,
+              "userVerification": "required"
+            },
+            "extensions": { "credProps": true }
+          }
+        },
+        {
+          "path": "finish",
+          "credential": {
+            "type": "create",
+            "challenge": "synthetic-challenge-1-AAAAAAAAAAAAAAAAAAAAA"
+          },
+          "body": {
+            "id": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "rawId": "synthetic-credential-AAAAAAAAAAAAAAAAAAAAAA",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "c3ludGhldGljLWNsaWVudC1kYXRh",
+              "attestationObject": "c3ludGhldGljLWF0dGVzdGF0aW9u"
+            }
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-1",
+            "expiresAt": 1767229200001,
+            "renewAt": 1767227400001,
+            "method": "passkey",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "email/begin",
+          "token": "synthetic-token-1",
+          "body": {
+            "email": "alex@example.test",
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {
+            "challenge": "synthetic-email-1-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "expiresAt": 1767226200001
+          }
+        },
+        { "mail": "alex@example.test", "code": "123456" },
+        {
+          "path": "email/finish",
+          "token": "synthetic-token-1",
+          "body": {
+            "challenge": "synthetic-email-1-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "code": "123456",
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA"
+          },
+          "status": 200,
+          "reply": {}
+        },
+        {
+          "path": "email/begin",
+          "body": { "email": "alex@example.test" },
+          "status": 200,
+          "reply": {
+            "challenge": "synthetic-email-2-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "expiresAt": 1767226200002
+          }
+        },
+        { "mail": "alex@example.test", "code": "654321" },
+        {
+          "path": "email/finish",
+          "body": {
+            "challenge": "synthetic-email-2-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "code": "654321"
+          },
+          "status": 200,
+          "reply": {
+            "accountId": "synthetic-account-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "token": "synthetic-token-2",
+            "expiresAt": 1767229200002,
+            "method": "email",
+            "scope": "manage"
+          }
+        },
+        {
+          "path": "email/finish",
+          "body": {
+            "challenge": "synthetic-email-2-AAAAAAAAAAAAAAAAAAAAAAAAA",
+            "code": "654321"
+          },
+          "status": 401,
+          "reply": { "error": "denied" }
+        }
+      ]
+    }
+  ]
+}

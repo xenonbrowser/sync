@@ -6,7 +6,7 @@
   "buildCommand": "bash scripts/deploy-vercel.sh",
   "outputDirectory": "dist",
   "trailingSlash": false,
-  "rewrites": [{ "source": "/((?!assets/).*)", "destination": "/index.html" }],
+  "rewrites": [{ "source": "/((?!assets/|\\.well-known/).*)", "destination": "/index.html" }],
   "headers": [
     {
       "source": "/(.*)",
@@ -32,6 +32,10 @@
     {
       "source": "/assets/(.*)",
       "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+    },
+    {
+      "source": "/\\.well-known/apple-app-site-association",
+      "headers": [{ "key": "Content-Type", "value": "application/json" }]
     }
   ]
 }

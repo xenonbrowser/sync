@@ -143,7 +143,8 @@ origins to accommodate previews.
 For Apple clients, configure the same relying party in AuthenticationServices
 and the signed app's `webcredentials:<rp-id>` associated domain. Serve
 `/.well-known/apple-app-site-association` over HTTPS on that domain with
-only approved application identifiers in `webcredentials.apps`. Verify
+only approved application identifiers in `webcredentials.apps`. The portal's
+build [writes that file](#xenon-browser-sign-in). Verify
 both sides of [Apple's association](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys)
 before enabling native sign-in. An application identifier alone cannot
 authenticate a request.
@@ -259,6 +260,7 @@ To set up the project:
    | `CONVEX_DEPLOY_KEY` | Deploy key of the environment's account deployment. |
    | `CONVEX_LEDGER_DEPLOY_KEY` | Optional. Deployment-scoped key of its [deletion ledger](#independent-deletion-ledger). Unset skips the ledger. A project key or one of the account deployment is refused. |
    | `VITE_XENON_ACCOUNTS_URL` | The account deployment's HTTP actions origin, for example `https://<deployment>.convex.site`, with no path. |
+   | `XENON_APPLE_APP_ID` | Optional. The app that may [sign in natively](#xenon-browser-sign-in): `<team ID>.dev.kil.xenon`. |
 
    Save both keys as Sensitive variables.
 
@@ -282,6 +284,45 @@ with `hosted.backups` and `hosted.privacy.provider` in every locale of
 `web/src/i18n/locales/` in the same release. `pnpm --dir web run design:check` builds the portal and serves
 it under `vercel.json` against a synthetic account service and a synthetic
 installed client, so the configuration is checked without a deployment.
+
+### Xenon Browser sign-in
+
+Xenon Browser signs in with a passkey, Apple, Google or GitHub on the portal's
+host ([protocol §18.2](protocol.md#sign-in-in-xenon-browser)). iOS allows that
+only if the host names the app in `/.well-known/apple-app-site-association`.
+
+Set `XENON_APPLE_APP_ID` in each Vercel environment to the app's identifier,
+`<team ID>.dev.kil.xenon`. The team ID is the ten characters shown under
+Membership details in the Apple developer account. The portal's build writes
+the file with that one app under `webcredentials` and nothing else. The value
+is public. Without it the build writes no file and the path answers 404. The
+build fails if the value is not a single app identifier. The self-hosted
+dashboard never contains the file.
+
+After the deployment, check the live file:
+
+```sh
+curl --silent --show-error --dump-header - https://<account host>/.well-known/apple-app-site-association
+```
+
+Expect status 200 from the first response, `content-type: application/json`, no
+`location` header, and exactly:
+
+```json
+{"webcredentials":{"apps":["<team ID>.dev.kil.xenon"]}}
+```
+
+A 401 or a redirect to `vercel.com` means that Deployment Protection still
+covers the site. Apple then cannot read the file, and native sign-in cannot work until it
+is off for this host. iPhones get the file from Apple's cache, which can lag
+behind a change. See what Apple has:
+
+```sh
+curl --silent --show-error https://app-site-association.cdn-apple.com/a/v1/<account host>
+```
+
+Then sign in on a real device with each method. The automated tests run the
+requests and the callback, and cannot run Apple's association check.
 
 ### Xenon Accounts in the extension
 

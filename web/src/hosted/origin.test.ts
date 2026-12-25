@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { serviceOrigin } from "./origin";
+import { appleAssociation, serviceOrigin } from "./origin";
 
 describe("serviceOrigin", () => {
   it.each([
@@ -24,5 +24,27 @@ describe("serviceOrigin", () => {
     "javascript:alert(1)",
   ])("refuses %j", (raw) => {
     expect(serviceOrigin(raw)).toBeNull();
+  });
+});
+
+describe("appleAssociation", () => {
+  it("names only the configured app, for passkeys and the sign-in callback", () => {
+    expect(JSON.parse(appleAssociation(" ABC123TEST.test.example.browser ")!)).toEqual({
+      webcredentials: { apps: ["ABC123TEST.test.example.browser"] },
+    });
+  });
+
+  it.each([undefined, "", " "])("is absent without an app (%j)", (raw) => {
+    expect(appleAssociation(raw)).toBeNull();
+  });
+
+  it.each([
+    "test.example.browser",
+    "ABC123TEST",
+    "ABC123TEST.*",
+    "ABC123TEST.test.example.browser,ABC123TEST.other",
+    "abc123test.test.example.browser",
+  ])("refuses %j", (raw) => {
+    expect(() => appleAssociation(raw)).toThrow("XENON_APPLE_APP_ID");
   });
 });
