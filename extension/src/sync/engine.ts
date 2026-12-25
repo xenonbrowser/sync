@@ -1045,10 +1045,13 @@ export async function runSyncCycle(): Promise<void> {
           emitStatus("idle");
         } else {
           peerNotified = false;
+          // One that fails or stops with more to come is tried again by the next cycle.
+          const emptyPollAt = lastEmptyPollAt;
+          lastEmptyPollAt = 0;
           moreDownload = await downloadAndApply();
+          if (!moreDownload) lastEmptyPollAt = cycleMovedOps === 0 ? Date.now() : emptyPollAt;
           if (held) throw held;
           emitStatus("idle");
-          if (cycleMovedOps === 0 && !moreDownload) lastEmptyPollAt = Date.now();
         }
         if (cycleMovedSignificantOps === 0) {
           emptyCycleStreak++;

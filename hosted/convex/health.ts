@@ -60,12 +60,17 @@ export function published(rows: Array<Infer<typeof result>>, now: number) {
 
 const outcome = v.object({ component: healthComponent, up: v.boolean() });
 
-async function store(db: DatabaseWriter, outcomes: Array<Infer<typeof outcome>>) {
+// The random content of a run's record also tells the runs apart.
+const runOf = (ciphertext: string) => ciphertext.slice(0, 22);
+const finished = async (db: DatabaseReader, ciphertext: string) =>
+  (await latest(db, "sync"))?.run === runOf(ciphertext);
+
+async function store(db: DatabaseWriter, ciphertext: string, outcomes: Array<Infer<typeof outcome>>) {
   for (const { component, up } of outcomes) {
     const row = await latest(db, component);
     // One message lost to a slow answer is no fault of the service. Two are.
     const state = !up ? ("down" as const) : (row?.failures ?? 0) > 1 ? ("degraded" as const) : ("up" as const);
-    const next = { component, state, measuredAt: Date.now() };
+    const next = { component, state, measuredAt: Date.now(), run: runOf(ciphertext) };
     if (row) await db.replace(row._id, next);
     else await db.insert("health", next);
   }
@@ -103,10 +108,12 @@ async function removeProbes(db: DatabaseWriter) {
 // The first of a run's two transactions: writes a record, and signs in without an account. The rehearsal
 // always throws, which rolls back all it did and hands over only the token. Also says which checks are due.
 export const begin = internalMutation({
-  args: { ciphertext: v.string(), rpId: v.string() },
-  returns: v.object({ token: v.union(v.string(), v.null()), due: v.array(healthComponent) }),
+  args: { ciphertext: v.string(), rpId: v.optional(v.string()) },
+  // Null when an earlier attempt of this run did store its results, and only its reply was lost.
+  returns: v.union(v.null(), v.object({ token: v.union(v.string(), v.null()), due: v.array(healthComponent) })),
   handler: async (ctx, { ciphertext, rpId }) => {
     const { db } = ctx;
+    if (await finished(db, ciphertext)) return null;
     try {
       // What a check that failed halfway left behind.
       await removeProbes(db);
@@ -129,7 +136,7 @@ export const begin = internalMutation({
     }
     let token: string | null = null;
     try {
-      await ctx.runMutation(internal.auth.rehearse, { rpId });
+      if (rpId) await ctx.runMutation(internal.auth.rehearse, { rpId });
     } catch (error) {
       if (error instanceof ConvexError && typeof error.data === "string") token = error.data;
     }
@@ -158,7 +165,7 @@ export const confirm = mutation({
   returns: v.boolean(),
   handler: async ({ auth, db }, { ciphertext, outcomes }) => {
     if (!(await auth.getUserIdentity()) || !(await collect(db, ciphertext))) return false;
-    await store(db, [...outcomes, { component: "sign-in", up: true }, { component: "sync", up: true }]);
+    await store(db, ciphertext, [...outcomes, { component: "sign-in", up: true }, { component: "sync", up: true }]);
     return true;
   },
 });
@@ -168,9 +175,10 @@ export const conclude = internalMutation({
   args: { ...evidence, signIn: v.boolean() },
   returns: v.null(),
   handler: async ({ db }, { ciphertext, outcomes, signIn }) => {
+    if (await finished(db, ciphertext)) return null;
     const sync = await collect(db, ciphertext);
     if (!sync) failed("sync", "read the record back and remove it");
-    await store(db, [...outcomes, { component: "sign-in", up: signIn }, { component: "sync", up: sync }]);
+    await store(db, ciphertext, [...outcomes, { component: "sign-in", up: signIn }, { component: "sync", up: sync }]);
     return null;
   },
 });
@@ -252,8 +260,9 @@ export const run = internalAction({
     // Sign-in and sync get a second attempt before they count as failed.
     for (let attempt = 0; attempt < 2; attempt++) {
       const begun = await ctx
-        .runMutation(internal.health.begin, { ciphertext, rpId: relyingParty()!.id })
-        .catch(() => null);
+        .runMutation(internal.health.begin, { ciphertext, rpId: relyingParty()?.id })
+        .catch(() => undefined);
+      if (begun === null) return null;
       if (!begun) continue;
       outcomes ??= await Promise.all(begun.due.map((name) => (name === "email" ? email() : storage(ctx))));
       if (!begun.token) continue;

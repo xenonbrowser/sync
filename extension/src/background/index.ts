@@ -199,8 +199,17 @@ function flashSendBadge(text: string): void {
 
 registerSendTabMenu({ flashBadge: flashSendBadge });
 
+/** Whether the menu may show old names, because the last refresh failed. */
+let sendTabMenuStale = false;
+
 function refreshSendTabMenuQuietly(): void {
-  void refreshSendTabMenu().catch((e) => console.warn("Xenon Sync: send-tab menu refresh failed", e));
+  void refreshSendTabMenu().then(
+    () => (sendTabMenuStale = false),
+    (e) => {
+      sendTabMenuStale = true;
+      console.warn("Xenon Sync: send-tab menu refresh failed", e);
+    },
+  );
 }
 
 /** Re-checks the account's waiting sign-in requests. Runs on the WebSocket
@@ -494,8 +503,8 @@ async function runPeriodicSync(): Promise<void> {
   if (!device) return;
   void ensureWebSocketConnected();
   const hosted = isHosted(device);
-  // A Xenon Account says by itself when its devices change.
-  if (!hosted) refreshSendTabMenuQuietly();
+  // A Xenon Account says by itself when its devices change, once.
+  if (!hosted || sendTabMenuStale) refreshSendTabMenuQuietly();
   try {
     if (captureSetupIncomplete) {
       await initializeCaptureForSettings();

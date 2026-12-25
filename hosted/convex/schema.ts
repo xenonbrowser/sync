@@ -139,8 +139,8 @@ export default defineSchema({
     frame: v.optional(frame),
     sender: v.optional(v.id("devices")),
     frameExpiry: v.optional(v.number()),
-    // The ID of the last frame it collected.
-    taken: v.optional(v.string()),
+    // The IDs of the last frames it collected. A row from before this kept several has one.
+    taken: v.optional(v.union(v.string(), v.array(v.string()))),
   })
     .index("by_device", ["accountId", "deviceId"])
     .index("by_frame", ["frameExpiry"]),
@@ -334,6 +334,8 @@ export default defineSchema({
     state: healthState,
     measuredAt: v.number(),
     failures: v.optional(v.number()),
+    // Which run stored it, so that one whose reply was lost is not repeated.
+    run: v.optional(v.string()),
   }).index("by_component", ["component"]),
   // Progress of the sweep's bounded passes over stored bytes and old points.
   scans: defineTable({ name: v.union(v.literal("orphans"), v.literal("retention")), after: v.number() }).index(

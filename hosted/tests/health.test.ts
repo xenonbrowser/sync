@@ -19,7 +19,11 @@ beforeEach(() => {
 // The two services the checks reach over the network: Convex's own API, which
 // verifies the bearer token of every call, and Resend.
 function network(t: Backend) {
-  const net = { mail: [] as string[], resend: 200 as number | "silent" | "lost", convex: "ok" as "ok" | "wrong keys" };
+  const net = {
+    mail: [] as string[],
+    resend: 200 as number | "silent" | "lost",
+    convex: "ok" as "ok" | "wrong keys" | "lost",
+  };
   const keys = new Map<string | null, unknown>();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     if (String(url) === "https://api.resend.com/emails") {
@@ -43,7 +47,9 @@ function network(t: Backend) {
       return Response.json({ code: "InvalidAuthHeader", message: "synthetic provider text" }, { status: 401 });
     const { path, args } = JSON.parse(String(init!.body));
     expect(path).toBe("health:confirm");
-    return Response.json({ status: "success", value: await client.mutation(api.health.confirm, args) });
+    const value = await client.mutation(api.health.confirm, args);
+    if (net.convex === "lost") throw Error("synthetic lost answer");
+    return Response.json({ status: "success", value });
   });
   return net;
 }
@@ -152,6 +158,28 @@ test("a check message goes out once an hour, and every six minutes while email i
   expect(await runs(6)).toHaveLength(4);
   net.resend = 200;
   expect(await runs(30)).toHaveLength(1);
+});
+
+test("a missing service address takes down sign-in and email, which need it, and no other check", async () => {
+  const t = backend();
+  network(t);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubEnv("XENON_RP_ID", "");
+  await run(t);
+  expect(await health(t)).toEqual({ ...allUp, "sign-in": "down", email: "down" });
+});
+
+test("a run whose confirmation was stored but never answered counts once, as passed", async () => {
+  const t = backend();
+  const net = network(t);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  net.convex = "lost";
+  await run(t);
+  expect(await health(t)).toEqual(allUp);
+  const minutes = await t.run(async ({ db }) =>
+    (await db.query("metrics").collect()).filter((row) => row.name === "service.heartbeat_minutes"),
+  );
+  expect(minutes.reduce((sum, row) => sum + row.value, 0)).toBe(2);
 });
 
 test("codes that keep failing bring one check forward, not one at every run", async () => {

@@ -24,7 +24,10 @@ function channel(db: DatabaseReader, accountId: string, deviceId: string) {
     .unique();
 }
 
-export const connected = (device: Doc<"devices">) => (device.liveUntil ?? 0) > Date.now();
+export const connected = (device: Doc<"devices">) => Math.min(device.liveUntil ?? 0, device.expiresAt) > Date.now();
+
+/** The last of the frames that arrived. Several can before anyone asks about the first. */
+const recent = (ids: string | string[] = [], id?: string) => [ids, id ?? []].flat().slice(-8);
 
 async function current(db: DatabaseReader, { listener, ...credentials }: ObjectType<typeof binding>) {
   const auth = await authenticate(db, credentials);
@@ -38,18 +41,19 @@ async function pending(db: DatabaseReader, row: Doc<"listeners">) {
   return activeGrant(sender, row.generation) ? row.frame : null;
 }
 
-const extend = (db: DatabaseWriter, device: Doc<"devices">) =>
-  db.patch(device._id, { liveUntil: Math.min(Date.now() + lease, device.expiresAt) });
+const extend = (db: DatabaseWriter, device: Doc<"devices">) => db.patch(device._id, { liveUntil: Date.now() + lease });
 
 /** Ends a connection, keeping when its device was last there. */
-async function hangUp(db: DatabaseWriter, device: Doc<"devices">, seenAt: number) {
+async function hangUp(db: DatabaseWriter, device: Doc<"devices">, seenAt?: number) {
   await db.patch(device._id, { seenAt, liveUntil: undefined });
   const row = await channel(db, device.accountId, device.deviceId);
   if (row) await db.delete(row._id);
 }
 
-// It was there when it last renewed, one lease before the end.
-const lost = (db: DatabaseWriter, device: Doc<"devices">) => hangUp(db, device, device.liveUntil! - lease);
+// It was there when it last renewed, one lease before the end. A connection from before a deployment that
+// added the lease has none.
+const lost = (db: DatabaseWriter, device: Doc<"devices">) =>
+  hangUp(db, device, device.liveUntil ? device.liveUntil - lease : device.seenAt);
 
 export const open = mutation({
   args: proof,
@@ -159,9 +163,9 @@ export const take = mutation({
     const auth = await current(db, args);
     if (!auth || !auth.row.frame) return null;
     const result = await pending(db, auth.row);
-    await db.patch(auth.row._id, { ...cleared, taken: result?.id });
+    await db.patch(auth.row._id, { ...cleared, taken: recent(auth.row.taken, result?.id) });
     const from = result && (await channel(db, args.accountId, result.fromDeviceId));
-    if (from) await db.patch(from._id, { arrived: [...(from.arrived ?? []), result.id].slice(-8) });
+    if (from) await db.patch(from._id, { arrived: recent(from.arrived, result.id) });
     return result;
   },
 });
@@ -175,9 +179,7 @@ export const settle = mutation({
   handler: async ({ db }, { target, id, ...args }) => {
     const auth = await authenticate(db, args);
     const row = auth && (await channel(db, args.accountId, target));
-    // The receiver keeps only the last one it took. The sender's own listener, if it has one, names more.
-    const own = auth && (await channel(db, args.accountId, args.deviceId));
-    if (row?.taken === id || own?.arrived?.includes(id)) return "delivered" as const;
+    if (recent(row?.taken).includes(id)) return "delivered" as const;
     if (row?.frame?.id === id && row.sender === auth?.device._id) await db.patch(row._id, cleared);
     return "unavailable" as const;
   },
@@ -206,7 +208,7 @@ export const missed = internalMutation({
     for (const row of await listenersOf(db, accountId)) {
       const device = row.asked === asked ? await db.get(row.enrollment) : null;
       // A live browser that was slow finds its listener gone and opens another.
-      if (device && (device.liveUntil ?? 0) < Math.min(asked + lease, device.expiresAt)) await lost(db, device);
+      if (device && (device.liveUntil ?? 0) < asked + lease) await lost(db, device);
     }
     return null;
   },

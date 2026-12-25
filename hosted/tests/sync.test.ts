@@ -643,4 +643,21 @@ test("looking at the portal keeps the browsers that answer and ends the ones tha
   expect(await asked()).toBe(first);
   await t.finishAllScheduledFunctions(vi.runAllTimers);
   expect(await online()).toEqual([true, false]);
+  // Neither the end of its grant nearby nor a connection from before there were leases hides one that vanished.
+  const seen = async () => (await portal.query(api.accounts.inventory, { accountId }))!.activity[1].seenAt;
+  const before = await seen();
+  for (const fields of [{ expiresAt: Date.now() + 5 * 60_000 }, { liveUntil: undefined }]) {
+    vi.advanceTimersByTime(60_000);
+    await t.mutation(api.live.open, b);
+    await t.run(async ({ db }) => {
+      const row = (await db.query("devices").collect()).find((row) => row.deviceId === b.deviceId)!;
+      await db.patch(row._id, fields);
+    });
+    if ("expiresAt" in fields) await t.mutation(api.live.open, b);
+    vi.advanceTimersByTime(60_000);
+    await portal.mutation(api.live.look, { accountId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await online()).toEqual([false, false]);
+    expect(await seen()).toBeGreaterThanOrEqual(before!);
+  }
 });

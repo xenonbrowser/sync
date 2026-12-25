@@ -29,7 +29,7 @@ lists aggregates among the data the service keeps.
   precise time.
 - **Gauges at day close.** Account totals, the connected-device distribution
   and storage describe the moment a closed day is sealed for export. With
-  export on, that is about an hour after midnight UTC. A day sealed more than
+  export on, that is one to four hours after midnight UTC. A day sealed more than
   six hours after it closed (export was off, or an earlier day's send kept
   failing) carries its counters but no gauges, so current values never pose
   as an earlier day's. Days left unsealed for 14 days are discarded.
@@ -41,12 +41,12 @@ lists aggregates among the data the service keeps.
   reported if the deployment had fewer than 10 accounts when it was sealed,
   and nothing is sent while it has fewer than 10 now. A last check refuses the
   whole report if any field falls outside the schema; nothing is sent.
-- **One event per day.** The hourly export sends each closed day as one
+- **One event per day.** The export runs every three hours and sends each closed day as one
   `xenon_sync_daily_totals` event with the fixed distinct ID
   `xenon-sync-service`, a timestamp at midnight UTC and a UUID derived from
   the day. Person processing and GeoIP enrichment are disabled in every
   event (`$process_person_profile: false`, `$geoip_disable: true`).
-- **Retries count once.** A failed send keeps the day and the next hourly
+- **Retries count once.** A failed send keeps the day and the next
   pass sends the identical event again. If the provider stored the first
   attempt but its reply was lost, PostHog keeps one event per UUID.
 - **Bounded retention.** A reported day is deleted from Convex. Totals that
