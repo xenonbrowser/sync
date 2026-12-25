@@ -273,6 +273,9 @@
   .choices > div {
     max-block-size: 10rem;
     overflow-y: auto;
+    /* Room for a scrollbar the browser lays over the content while it scrolls:
+       it would take the press meant for the button under it. */
+    padding-inline-end: var(--xn-space-4);
   }
 
   .choices > [data-xn-check] {
