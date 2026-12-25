@@ -159,6 +159,7 @@ vi.mock("../api/websocket", () => ({
     changesListener = cb;
   }),
   onAuthRequest: vi.fn(),
+  onDevicesChanged: vi.fn(),
   onTabSend: vi.fn(),
   onRulesetChanged: vi.fn(),
 }));

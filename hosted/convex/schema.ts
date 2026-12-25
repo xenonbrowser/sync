@@ -119,12 +119,23 @@ export default defineSchema({
     "by_position",
     ["accountId", "objectId", "position"],
   ),
+  // One per connected browser, and all its subscription reads besides the account's requests to join (live.ts).
+  // Convex bills a call for each change here, so a write that this browser need not hear of goes elsewhere:
+  // the lease, for one, is on its device.
   listeners: defineTable({
-    ...account,
-    deviceId: v.string(),
-    enrollment: v.id("devices"),
-    generation: v.number(),
+    ...grant,
     ...expiry,
+    enrollment: v.id("devices"),
+    // A row from before a deployment that added this and the next field lacks them, and Convex refuses a schema its
+    // rows do not match. Without a verifier `live:watch` ends the connection, and the browser opens a new one.
+    verifier: v.optional(v.string()),
+    // The newest change this browser takes part in, as far as it was told.
+    head: v.optional(v.number()),
+    // When the account's devices last changed, and when the portal last asked whether this browser is there.
+    named: v.optional(v.number()),
+    asked: v.optional(v.number()),
+    // The ID of the last frame it sent that was collected.
+    arrived: v.optional(v.string()),
     frame: v.optional(frame),
     sender: v.optional(v.id("devices")),
     frameExpiry: v.optional(v.number()),
@@ -132,7 +143,6 @@ export default defineSchema({
     taken: v.optional(v.string()),
   })
     .index("by_device", ["accountId", "deviceId"])
-    .index("by_expiry", ["expiresAt"])
     .index("by_frame", ["frameExpiry"]),
   accounts: defineTable({
     ...account,
@@ -252,6 +262,8 @@ export default defineSchema({
     // When it last had a change accepted, and when its last connection ended.
     sentAt: v.optional(v.number()),
     seenAt: v.optional(v.number()),
+    // While it is connected: when that ends unless it is renewed.
+    liveUntil: v.optional(v.number()),
     collections: v.optional(v.array(collection)),
     // The device's static P-256 key, so a rotating client can wrap a new root to it.
     publicKey: v.optional(v.string()),
@@ -259,6 +271,7 @@ export default defineSchema({
     rekey: v.optional(v.string()),
   })
     .index("by_account_device", ["accountId", "deviceId"])
+    .index("by_lease", ["liveUntil"])
     .index("by_device", ["deviceId"]),
   // Restore points (protocol §16, §18.4). The bytes live in Convex File
   // Storage as fixed-size chunks; only these rows know their storage IDs.

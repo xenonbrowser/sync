@@ -52,14 +52,14 @@ test("writes inside an account's lease touch no shared capacity or metrics row",
   // The first write leases a slab. Everything after it fits that slab.
   expect((await appended(t, { ...a, operations: [write(1)] }))?.accepted).toHaveLength(1);
   await t.run(async ({ db }) => db.delete((await db.query("capacity").unique())!._id));
-  for (let sequence = 2; sequence <= 33; sequence++)
+  for (let sequence = 2; sequence <= 65; sequence++)
     await expect(appended(t, { ...a, operations: [write(sequence)] })).resolves.toMatchObject({ rejected: [] });
-  expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 33 })).toBe(33);
-  await expect(t.mutation(api.sync.compact, a)).resolves.toBe(32);
+  expect(await t.mutation(api.sync.acknowledge, { ...a, cursor: 65 })).toBe(65);
+  await expect(t.mutation(api.sync.compact, a)).resolves.toBe(64);
   await expect(upload(t, a, randomBytes(1000))).resolves.toBe("published");
   const rows = await t.run(({ db }) => db.query("metrics").collect());
   const accepted = rows.filter((row) => row.name === "operations.accepted.bookmarks");
-  expect(accepted.reduce((sum, row) => sum + row.value, 0)).toBe(33);
+  expect(accepted.reduce((sum, row) => sum + row.value, 0)).toBe(65);
   expect(accepted.length).toBeGreaterThan(1);
 });
 

@@ -20,6 +20,7 @@ import {
   isConnected as isWebSocketConnected,
   onAuthRequest,
   onChangesAvailable,
+  onDevicesChanged,
   onRulesetChanged,
   onTabSend,
 } from "../api/websocket";
@@ -142,6 +143,8 @@ onAuthRequest((waiting) => {
     .then((changed) => (changed ? updateBadge(true) : undefined))
     .catch((e) => console.error("Xenon Sync: sign-in request badge update failed", e));
 });
+
+onDevicesChanged(refreshSendTabMenuQuietly);
 
 // A tab another device sent to this one (docs/protocol.md §12.5).
 onTabSend((frame) => {
@@ -470,16 +473,14 @@ const UPKEEP_KEY = "hostedUpkeep";
 /** Fewer changes than this are not worth a compaction. */
 const COMPACT_MIN_CHANGES = 32;
 
-/** What a Xenon Account needs now and then, at most once an hour: the names in
- * the Send Tab menu and a short log. A full account is asked every time, since
- * that is what can make room again. */
+/** A Xenon Account needs a short log, checked at most once an hour. A full
+ * account is asked every time, since that is what can make room again. */
 async function hostedUpkeepIfDue(): Promise<void> {
   const last = (await chrome.storage.session.get(UPKEEP_KEY))[UPKEEP_KEY] as { at: number; floor?: number } | undefined;
   const full = lastErrorCode === "storage_quota_exceeded";
   const due = !last || Date.now() - last.at >= UPKEEP_INTERVAL_MS;
   if (!full && !due) return;
   await chrome.storage.session.set({ [UPKEEP_KEY]: { ...last, at: Date.now() } });
-  if (due) refreshSendTabMenuQuietly();
   const { cursor } = await getSyncState();
   if (!full && last?.floor !== undefined && cursor - last.floor < COMPACT_MIN_CHANGES) return;
   const floor = await compactLog();
@@ -493,6 +494,7 @@ async function runPeriodicSync(): Promise<void> {
   if (!device) return;
   void ensureWebSocketConnected();
   const hosted = isHosted(device);
+  // A Xenon Account says by itself when its devices change.
   if (!hosted) refreshSendTabMenuQuietly();
   try {
     if (captureSetupIncomplete) {

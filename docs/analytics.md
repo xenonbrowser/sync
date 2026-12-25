@@ -169,7 +169,7 @@ clear text. Object content, titles and URLs stay encrypted.
 | `requests.<route>.<outcome>` | counter | requests | Admitted account HTTP requests. |
 | `requests.latency.lt_100ms`, `requests.latency.lt_300ms`, `requests.latency.lt_1s`, `requests.latency.lt_3s`, `requests.latency.ge_3s` | counter | requests | Handling time of admitted requests, after admission. |
 | `requests.limited_minutes` | counter | minutes | Rate windows that filled. Requests refused in a full window are not counted individually. |
-| `service.heartbeat_minutes` | counter | minutes | Minutes in which the scheduled account sweep ran. |
+| `service.heartbeat_minutes` | counter | minutes | Minutes covered by the service's own [checks](deployment.md#service-health), which run every 2 minutes. |
 
 `<route>` is one of `begin`, `finish`, `inventory`, `logout`, `renew`, `email_begin`,
 `email_finish`, `email_remove`, `passkeys_begin`, `passkeys_remove`, `oauth_begin`,

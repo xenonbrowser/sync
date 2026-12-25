@@ -198,11 +198,10 @@ In each deployment review `npx convex deployment usage --json` and
 `npx convex deployment usage-limits list --json` with the explicit
 `--deployment` selector. A daily warning at 40,000 function calls is a
 prelaunch signal, not a hard cap. With no users, the scheduled jobs and the
-status page's reads of `/health` make about 4,500 calls a day: Convex counts
+status page's reads of the health results make about 3,200 calls a day: Convex counts
 every run of a job, every function an action calls and every update of a
-subscription. A connected browser adds about one call every 2 minutes while
-nothing changes. Check
-delivery with a temporary staging warning just above current usage and
+subscription. A connected browser adds about 6 calls an hour while nothing
+changes. Check delivery with a temporary staging warning just above current usage and
 remove it after receipt. Review
 [team allowances](https://www.convex.dev/pricing), database I/O, egress,
 actions, storage, backup growth and failed jobs before raising admission.
@@ -305,7 +304,8 @@ chooses Xenon Account.
 The public status page, `status.xenonbrowser.com`, has its own repository,
 [`xenonbrowser/status`](https://github.com/xenonbrowser/status). Nothing here
 builds or deploys it. It reads the [service's health](#service-health) every
-5 minutes, and every minute during an outage.
+2 minutes, and every minute during an outage. Every 10 minutes it also reads
+`/health`, since sign-in uses that origin.
 
 ### Service health
 
@@ -319,14 +319,17 @@ with the latest results and starts no check:
 
 It needs no credential or `Origin`, and answers `200` whatever the states are.
 Any other answer means the deployment could not read its results, so treat all
-four parts as down.
+four parts as down. The public query `health:status` holds the same results
+for a client that can call Convex, such as the status page, and saves the call
+an HTTP action adds. It lists `{component, state, until}`. Count a part as down
+when its `until` has passed or it is missing.
 
 | Part | Runs every | Does |
 | --- | --- | --- |
-| `sign-in` | 5 minutes | Stores and uses up a passkey challenge, opens a session, and has the deployment accept its access token. The challenge and session are rolled back. |
-| `sync` | 5 minutes | Writes a synthetic change, then reads it back and removes it in a later transaction. |
-| `storage` | 5 minutes | Stores a 1 KiB file, reads it back, compares it and deletes it. |
-| `email` | hour | Sends a code message to `delivered@resend.dev`, Resend's test address. Runs again within 5 minutes while email is down, and once when account codes start to fail. |
+| `sign-in` | 2 minutes | Stores and uses up a passkey challenge, opens a session, and has the deployment accept its access token. The challenge and session are rolled back. |
+| `sync` | 2 minutes | Writes a synthetic change, then reads it back and removes it in a later transaction. |
+| `storage` | 6 minutes | Stores a 1 KiB file, reads it back, compares it and deletes it. |
+| `email` | hour | Sends a code message to `delivered@resend.dev`, Resend's test address. Runs again within 6 minutes while email is down, and once when account codes start to fail. |
 
 - `up`: the last check passed.
 - `degraded`, only for `email`: the check passed, but Resend refused or did not
@@ -341,7 +344,7 @@ request or storage allowance. Each deployment's check messages do count toward
 the Resend account's quota, which they share with the account codes. That is 24
 a day while email works, of 100 on Resend's free plan. It is more when codes
 fail or email recovers, and most when Resend accepts messages but its answers
-are lost: then up to two count every 5 minutes.
+are lost: then up to two count every 6 minutes.
 
 ### Automated deployments
 
@@ -432,7 +435,7 @@ ledger. Only authenticated writes are available over HTTP.
    checkpoint older than one interval.
 5. The receiver accepts the hosted 35-day window or shorter. It retains
    each kind and random ID with its change time and original expiry. Expired
-   entries disappear from reads immediately and are swept every ten minutes.
+   entries disappear from reads immediately and are swept once a day.
    Review this ceiling before lengthening backup retention.
 
 ### Incidents and restore

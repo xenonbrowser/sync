@@ -28,8 +28,9 @@ const scheduledMs = 20 * hourMs;
 const liveStages = 2;
 const maxChunks = 64;
 const batch = 16;
-// The sweep runs every 15 minutes, and this many cost it no more calls than one.
-const scanSize = 240;
+// The sweep runs every hour, and this many cost it no more calls than one. Each
+// reads up to two index ranges, of the 4,096 a transaction may.
+const scanSize = 960;
 const chunkBytes = () => limit("CHUNK_BYTES", 1024 * 1024, 4 * 1024 * 1024);
 export const pointBytes = () => limit("ACCOUNT_POINT_BYTES", 10 * 1024 * 1024);
 export const maxPoints = () => limit("ACCOUNT_POINTS", 50, 1000);

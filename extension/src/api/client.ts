@@ -399,8 +399,8 @@ export async function downloadChanges(cursor: number, limit = 500, generation?: 
 
 /** Called once a page is durably applied. A custom server learns the cursor
  * from the next download instead. */
-export async function acknowledgeChanges(device: DeviceRecord, cursor: number): Promise<void> {
-  if (isHosted(device)) await acknowledge(device, cursor);
+export function acknowledgeChanges(device: DeviceRecord): void {
+  if (isHosted(device)) acknowledge();
 }
 
 export async function fetchSnapshot(): Promise<SnapshotResponse> {

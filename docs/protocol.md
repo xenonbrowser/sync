@@ -1754,6 +1754,7 @@ run and never answer for another account. An installed client keeps using the
 | Function | Kind | Arguments | Result |
 | --- | --- | --- | --- |
 | `accounts:inventory` | Query | `accountId` | The `inventory` reply, or null once the session has ended. The portal then signs out. |
+| `live:look` | Mutation | `accountId` | Null. Asks the connected devices to answer (§18.5), so that the inventory shows who is there now. |
 | `profile:mine` | Query | `accountId` | `name` and `image` (bytes), each null when not set, or null once the session has ended |
 | `profile:set` | Mutation | `accountId` and `name`, `image` or both, with any live session. Null removes one, and one left out stays. | `saved`, `denied`, `invalid`, or the rate limit reply of the vault API |
 | `profile:forDevice` | Query | A device's proof | The same as `profile:mine`, or null for a refused grant |
@@ -2128,7 +2129,7 @@ The public functions never issue grants.
 
   An operation queued before a key change is sealed again under the current keys
   before it is sent ([encryption §10.3](encryption.md#103-record-protection)).
-- `sync:append` takes 1–16 `operations` in §10.2 order and returns that
+- `sync:append` takes 1–64 `operations` in §10.2 order and returns that
   section's receipt. Use canonical lowercase UUIDs, UUIDv7 object IDs,
   positive safe integer sequence and Lamport values, `encryptionVersion: 1`
   and the exact v2 envelope. The ciphertext is at most 24,576 unpadded
@@ -2148,7 +2149,7 @@ The public functions never issue grants.
   rulesets carry `revision`, starting at 1 and advancing by exactly one
   per write. A conflict requires reading and reconciling the latest
   revision first. Installed devices perform matching after decryption.
-- `sync:changes` takes `cursor`. It scans up to eight entries strictly
+- `sync:changes` takes `cursor`. It scans up to 64 entries strictly
   after it, in cursor order. `operations` contains only selected entries.
   `nextCursor` covers the scanned prefix, even on an empty filtered page.
   Continue while `hasMore`. A non-null `error` uses §10.1's snapshot
@@ -2156,9 +2157,11 @@ The public functions never issue grants.
   the one given to `sync:acknowledge`, or the optional `cursor` of
   `sync:append` and `live:renew`. It cannot lower it or exceed the head.
   When an append's `cursor` was the head, it also acknowledges the
-  entries that append accepted. A connected client acknowledges by itself
-  at most once per renewal and lets `live:renew` carry the rest.
-- `sync:compact` folds at most 32 entries, or about 4 MiB, through the minimum current
+  entries that append accepted. A connected client acknowledges about 10
+  seconds after the pages it applied, at most once a minute, and only when
+  no append or renewal said so meanwhile. It does so at once before it
+  compacts.
+- `sync:compact` folds at most 64 entries, or about 4 MiB, through the minimum current
   grant acknowledgement into the snapshot. It returns the new retained
   floor. Repeat while the floor advances. The transaction retires the
   corresponding log entries, keeps the ownership and sequence ledgers
@@ -2190,8 +2193,8 @@ The public functions never issue grants.
   lease, and removed restore point bytes return once they are gone. Near
   the global limit an account can therefore get `storage_quota_exceeded`
   while other accounts still hold up to two slabs each unspent.
-- Start `sync:readSnapshot` without a page key. Each page scans four
-  objects. Each non-null `nextId` is an opaque page key independent of
+- Start `sync:readSnapshot` without a page key. Each page scans up to
+  32 objects, or about 4 MiB. Each non-null `nextId` is an opaque page key independent of
   the object UUID. Continue with that key as `afterId` and
   the original `snapshotCursor` as `floor`. If the floor changes, discard
   the partial result and restart. Stage all pages before replacing local
@@ -2205,7 +2208,8 @@ The public functions never issue grants.
   after many subsequent updates. A full replacement fences superseded
   pages immediately. Retiring a deletion starts a new layer epoch, so
   even a move with a larger Lamport value cannot survive the deletion.
-  Charge obsolete layers until the bounded sweep removes them. Each
+  Charge obsolete layers until the bounded sweep removes them. A
+  compaction that supersedes layers schedules the sweep, and each
   sweep schedules another pass while work remains.
   Preserve the latest deletion candidate, including after compaction.
   Moves cannot defeat deletes. Closed device objects stay closed. A
@@ -2331,16 +2335,33 @@ a client and an operator can observe, for every provider.
 
 Call `live:open` for a fresh `listener` on every connection. Subscribe to
 `live:watch` with that listener before catch-up. The query returns only
-`{head, tab, requests}`, where `tab` is a pending frame ID or null and
-`requests` holds the IDs `vault:pending` would list. Use one
-subscription, because the provider bills each update of each. Use §18.5's
-same pull loop for every head change. Call `live:renew` every 4 minutes,
-before the 5-minute listener lease ends, with the applied `cursor`. The
-grant can shorten the lease. End the local listener at expiry even without a subscription update. On disconnect,
-unsubscribe and call `live:close`. Replacement discards the old slot.
-An unclean disconnect can appear online until the sweep after lease
-expiry, about 6 minutes later at most. Always open anew before accepting
-any further callbacks after transport loss.
+
+| Field | Meaning |
+| --- | --- |
+| `head` | The newest change this device was told of. A change wakes only the other devices that selected its collection. Pull on every new value. |
+| `tab` | A pending frame ID, or null. Collect it with `live:take`. |
+| `arrived` | The ID of the last tab from this device that its receiver collected, or null. |
+| `requests` | The IDs `vault:pending` would list. |
+| `named` | Changes when another device joined, left or was renamed. Read the device list again, also after connecting. |
+| `asked` | Changes when someone looks at the account's devices. Renew at once. |
+
+Use one subscription, because the provider bills each update of each.
+Call `live:renew` every 10 minutes, before the 11-minute listener lease
+ends, with the applied `cursor`. It returns the account's head, or null
+when the listener is gone. A head above `cursor` means changes no hint
+announced, such as those to a collection this device did not select. Pull
+them, so that its acknowledgement does not hold back compaction. The
+grant can shorten the lease. End the local listener at expiry even
+without a subscription update. On disconnect, unsubscribe and call
+`live:close`. Replacement discards the old slot. Always open anew before
+accepting any further callbacks after transport loss.
+
+A device that vanished without `live:close` counts as connected until its
+lease ends. Whoever needs to know sooner asks. The portal calls
+`live:look` when its page opens or becomes visible, and every 5 minutes
+while it stays visible. That changes `asked` for each connected device, at
+most every 30 seconds per account, and ends the listener of each one that
+has not renewed within 5 seconds. A sender asks with `live:settle`.
 
 `live:send` takes the target device ID as `target`, a fresh UUID `id`
 and the §12.5 `envelope` with at most 8,192 ciphertext characters. Send
@@ -2351,11 +2372,11 @@ returns `denied`. An absent, expired or full listener returns
 `rotation_required`. A successful write returns `delivered`. The encrypted
 frame expires after 30 seconds at most, even if the listener renews.
 A browser that vanished keeps its listener until the lease ends, so that
-`delivered` does not prove receipt. Ask `live:settle` with the same
-`target` and `id`, and with `last` false. It returns `delivered` once the
-receiver took the frame, `waiting` before that and `unavailable` when the
-frame is gone. With `last` true it withdraws a waiting frame and returns
-`unavailable`. Report the tab as sent only after `delivered`.
+`delivered` does not prove receipt. Report the tab as sent once the
+sender's own `live:watch` names it in `arrived`. After 2 seconds without
+that, call `live:settle` with the same `target` and `id`. It returns
+`delivered` when the receiver took the frame. Otherwise it withdraws the
+waiting frame and returns `unavailable`, and the tab can no longer arrive.
 `live:take` with the current listener checks both grants and consumes the
 frame atomically, returning `{id, fromDeviceId, envelope}` or null. Apply
 §12.5's receiver checks. No frame joins the replication log or snapshot.

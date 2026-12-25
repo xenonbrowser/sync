@@ -1,11 +1,11 @@
 import { v, type Infer } from "convex/values";
-import { components } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, query, type QueryCtx } from "./_generated/server";
 import { available, accountBytes, caller, deviceLimit, findAccount, maxDevices, signedIn } from "./access";
 import { signOut } from "./auth";
 import { findEmail, retireFingerprints } from "./email";
-import { expireListeners } from "./live";
+import { connected, expireListeners } from "./live";
 import { count } from "./metrics";
 import { maxPoints, pointBytes } from "./points";
 import { limit } from "./policy";
@@ -72,15 +72,6 @@ async function inventoryOf(
       .withIndex("by_account_device", (q) => q.eq("accountId", accountId))
       .take(maxDevices)
   ).sort((a, b) => a._creationTime - b._creationTime);
-  // The sweep removes a listener soon after its device is gone.
-  const listening = new Set(
-    (
-      await ctx.db
-        .query("listeners")
-        .withIndex("by_device", (q) => q.eq("accountId", accountId))
-        .take(maxDevices)
-    ).map((row) => row.enrollment),
-  );
   const points = await ctx.db
     .query("files")
     .withIndex("by_created", (q) => q.eq("accountId", accountId).eq("published", true))
@@ -94,7 +85,7 @@ async function inventoryOf(
     devices: devices.length,
     enrolled: devices.map((row) => row.deviceId),
     activity: devices.map((row) => ({
-      online: listening.has(row._id),
+      online: connected(row),
       sync: !row.collections?.length ? "off" : (row.ack ?? 0) < (account.head ?? 0) ? "behind" : "current",
       sentAt: row.sentAt ?? null,
       seenAt: row.seenAt ?? null,
@@ -137,13 +128,15 @@ export const manage = internalMutation({
 export const sweep = internalMutation({
   args: {},
   returns: v.null(),
-  handler: async ({ db }) => {
+  handler: async ({ db, scheduler }): Promise<null> => {
     const now = Date.now();
+    let more = false;
     for (const table of ["sessionProofs", "passkeyCeremonies", "emailChallenges", "pairings"] as const) {
       const rows = await db
         .query(table)
         .withIndex("by_expiry", (q) => q.lte("expiresAt", now))
         .take(1000);
+      more ||= rows.length === 1000;
       for (const row of rows) {
         // A denied request was counted when denied; any other expired unused.
         if (table === "pairings" && !("denied" in row && row.denied)) await count(db, "pairing.expired");
@@ -153,9 +146,7 @@ export const sweep = internalMutation({
     const window = await db.query("windows").unique();
     if (window && window.expiresAt <= now) await db.delete(window._id);
     await retireFingerprints(db);
-    await expireListeners(db, now);
-    // One per minute the scheduler runs: the service's own availability signal.
-    await count(db, "service.heartbeat_minutes");
+    more = (await expireListeners(db, now)) || more;
     // A fence outlives the last backup that could restore what it retired,
     // and an erased account's fence also outlives its erasure.
     const fences = await db
@@ -163,6 +154,7 @@ export const sweep = internalMutation({
       .withIndex("by_expiry", (q) => q.lte("expiresAt", now))
       .take(1000);
     for (const row of fences) if (row.kind !== "account" || !(await findAccount(db, row.id))) await db.delete(row._id);
+    if (more) await scheduler.runAfter(0, internal.accounts.sweep, {});
     return null;
   },
 });

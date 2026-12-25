@@ -18,6 +18,7 @@ type ChangesAvailableHandler = (head?: number) => void;
 /** `waiting` is how many wait for an answer, if the service says so. */
 type AuthRequestHandler = (waiting?: number) => void;
 type RulesetChangedHandler = () => void;
+type DevicesChangedHandler = () => void;
 
 /** A `tab_send` frame as received; nothing in it is trusted until the
  * envelope decrypts (send-tab/receive.ts). */
@@ -55,6 +56,7 @@ let changesHandler: ChangesAvailableHandler | undefined;
 let authRequestHandler: AuthRequestHandler | undefined;
 let tabSendHandler: TabSendHandler | undefined;
 let rulesetChangedHandler: RulesetChangedHandler | undefined;
+let devicesChangedHandler: DevicesChangedHandler | undefined;
 // Raised by `disconnect`, so an attempt begun before it never opens a socket.
 let epoch = 0;
 
@@ -107,6 +109,12 @@ export function onAuthRequest(handler: AuthRequestHandler): void {
  * periodic sync. */
 export function onRulesetChanged(handler: RulesetChangedHandler): void {
   rulesetChangedHandler = handler;
+}
+
+/** Called when a hosted account's devices or their names changed, and on every
+ * new connection to one. A custom server sends no such hint. */
+export function onDevicesChanged(handler: DevicesChangedHandler): void {
+  devicesChangedHandler = handler;
 }
 
 /** Called for a tab another of the account's devices sent to this one. */
@@ -185,6 +193,7 @@ async function connect(startedIn: number): Promise<void> {
       changesAvailable: (head) => changesHandler?.(head),
       pairingRequestsChanged: (waiting) => authRequestHandler?.(waiting),
       tabSent: (frame) => tabSendHandler?.(frame),
+      devicesChanged: () => devicesChangedHandler?.(),
       closed: () => {
         if (socket !== channel) return;
         socket = undefined;

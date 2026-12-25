@@ -13,6 +13,7 @@ import {
 import {
   activeGrant,
   adjustUsage,
+  announceDevices,
   release,
   authenticate,
   deviceCount,
@@ -22,6 +23,7 @@ import {
   findAccount,
   findDevice,
   grantMs,
+  listenersOf,
   maxDevices,
   signedIn,
 } from "./access";
@@ -68,11 +70,7 @@ function accountRows(db: DatabaseReader, accountId: string) {
         .query("devices")
         .withIndex("by_account_device", (q) => q.eq("accountId", accountId))
         .take(maxDevices),
-    listeners: () =>
-      db
-        .query("listeners")
-        .withIndex("by_device", (q) => q.eq("accountId", accountId))
-        .take(maxDevices),
+    listeners: () => listenersOf(db, accountId),
     profiles: () =>
       db
         .query("profiles")
@@ -123,6 +121,7 @@ export async function revokeDevice(db: DatabaseWriter, account: Doc<"accounts">,
     .withIndex("by_device", (q) => q.eq("accountId", accountId).eq("deviceId", deviceId))
     .unique();
   if (listener) await db.delete(listener._id);
+  await announceDevices(db, accountId);
   await db.patch(account._id, { rotate: true });
   await count(db, "devices.revoked");
   return true;
@@ -202,7 +201,7 @@ export const pair = internalMutation({
     ctx,
     { session, accountId: expectedAccount, device: { publicKey: deviceKey, verifier }, ...args },
   ) => {
-    const { db } = ctx;
+    const { db, scheduler } = ctx;
     const account = await signedIn(ctx, session, undefined, expectedAccount);
     if (
       !account?.kit ||
@@ -223,6 +222,8 @@ export const pair = internalMutation({
     }
     const expiresAt = now + pairingMs;
     await db.insert("pairings", { ...args, accountId, generation, deviceKey, verifier, expiresAt });
+    // Browsers show the request until its row is gone: time alone wakes no subscription.
+    await scheduler.runAt(expiresAt, internal.accounts.sweep, {});
     await count(db, "pairing.requested");
     return { generation, expiresAt };
   },
@@ -365,6 +366,7 @@ export const erase = internalMutation({
     // Bytes of its retired files awaiting removal stay leased until the
     // points sweep removes them.
     await release(db, accountId);
+    await scheduler.runAfter(0, internal.points.sweep, {});
     if (!account.deleting) {
       await db.patch(account._id, { head: undefined, floor: undefined, fileBytes: undefined, erasing: undefined });
       return null;
@@ -582,7 +584,8 @@ export const rotate = mutation({
     const expiresAt = Date.now() + grantMs;
     for (const row of devices) {
       const rekey = sealedFor.get(row.deviceId);
-      if (rekey && remaining.includes(row)) await db.patch(row._id, { generation, rekey, expiresAt });
+      if (rekey && remaining.includes(row))
+        await db.patch(row._id, { generation, rekey, expiresAt, liveUntil: undefined });
       else await db.delete(row._id);
     }
     await voidPairings(db, rows);
@@ -619,6 +622,7 @@ export const describe = mutation({
     if (!row) return "denied" as const;
     if (revision !== (row.label?.revision ?? 0) + 1) return "conflict" as const;
     await db.patch(row._id, { label: { sealed: text, revision } });
+    await announceDevices(db, args.accountId, args.deviceId);
     return "accepted" as const;
   },
 });
