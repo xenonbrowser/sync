@@ -7,9 +7,10 @@ import { makeFunctionReference } from "convex/server";
 import { ApiError } from "../api/http";
 import type { TabSendFrame } from "../api/websocket";
 import { buildTabSendAad, type EncryptionEnvelope } from "../crypto";
-import { getDevice, getSyncState, type DeviceRecord } from "../storage/db";
+import { getDevice, getSyncState, updateSyncState, type DeviceRecord } from "../storage/db";
 import { assertHostedCompatible, callFunction, hostedService } from "./service";
 import { underCurrentKey } from "./crypto";
+import { heardCursor } from "./replication";
 import { announceName, callAsDevice, proofOf } from "./vault";
 
 /** What api/websocket.ts keeps of a connection, whichever service it is to. */
@@ -26,15 +27,31 @@ interface LiveHandlers {
   /** How many requests to join the account now wait for an answer. */
   pairingRequestsChanged(waiting: number): void;
   tabSent(frame: TabSendFrame): void;
+  /** The account's devices or their names changed, or may have while not connected. */
+  devicesChanged(): void;
   /** Called once, for any end but `close()`. */
   closed(): void;
 }
 
-/** The service drops a listener 5 minutes after it was last renewed, so one
+/** The service drops a listener 11 minutes after it was last renewed, so one
  * failed or late renewal ends it here too. Convex bills every renewal, and each
- * open browser makes them all day. */
-export const RENEW_MS = 4 * 60_000;
-const LEASE_MS = 5 * 60_000;
+ * open browser makes them all day. Whoever needs to know sooner whether this
+ * browser is there asks it (`asked`, `sendHostedTab`). */
+const RENEW_MS = 10 * 60_000;
+const LEASE_MS = 11 * 60_000;
+
+/** What `live:watch` answers. */
+export interface Hint {
+  head: number;
+  tab: string | null;
+  arrived: string[];
+  requests: string[];
+  named: number;
+  asked: number;
+}
+
+/** The tabs this browser sent and still waits for, by frame ID. */
+const awaited = new Map<string, () => void>();
 
 /** Opens a listener of its own. Every callback belongs to this channel: after
  * `close()` or the end of its lease none of them runs, however late the
@@ -92,26 +109,38 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
 
     client = new ConvexClient(hostedService!.deployment);
     const proof = proofOf(device);
-    let head: number | undefined;
-    let requests: string | undefined;
-    let sentTab: string | null = null;
+    let last: Hint | undefined;
+    const renew = async () => {
+      const sentAt = Date.now();
+      // Also tells the service what this browser has applied (replication.ts).
+      const { cursor } = await getSyncState();
+      const head = await callFunction<number | null>("mutation", "live:renew", { ...proof, listener, cursor });
+      if (head === null) return lost("the listener was replaced");
+      extend(sentAt);
+      if (!live()) return;
+      heardCursor(proof.deviceId, cursor);
+      // A lost hint, or changes to what this browser takes no part in, which it still has to pass.
+      if (head > cursor) on.changesAvailable(head);
+      else await updateSyncState({ lastSyncAt: new Date().toISOString() }, proof.deviceId);
+    };
     client.onUpdate(
       makeFunctionReference<"query">("live:watch"),
       { ...proof, listener },
-      (hint: { head: number; tab: string | null; requests: string[] } | null) => {
+      (hint: Hint | null) => {
         if (!live()) return;
         if (!hint) return lost("the listener expired or the device was removed");
         if (state === WebSocket.CONNECTING) {
           state = WebSocket.OPEN;
           on.connected();
         }
-        if (hint.head !== head) on.changesAvailable(head === undefined ? undefined : hint.head);
-        head = hint.head;
-        if (hint.tab && hint.tab !== sentTab) void take();
-        sentTab = hint.tab;
-        const ids = hint.requests.join();
-        if (ids !== requests) on.pairingRequestsChanged(hint.requests.length);
-        requests = ids;
+        if (hint.head !== last?.head) on.changesAvailable(last && hint.head);
+        if (hint.tab && hint.tab !== last?.tab) void take();
+        for (const id of hint.arrived) awaited.get(id)?.();
+        if (hint.requests.join() !== last?.requests.join()) on.pairingRequestsChanged(hint.requests.length);
+        if (hint.named !== last?.named) on.devicesChanged();
+        // Someone looks at the account's devices, perhaps since before this first answer. A new listener has 0.
+        if (hint.asked && hint.asked !== last?.asked) void renew().catch(lost);
+        last = hint;
       },
       lost,
     );
@@ -124,14 +153,6 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
     });
 
     extend(openedAt);
-    const renew = async () => {
-      const sentAt = Date.now();
-      // Also tells the service what this browser has applied (replication.ts).
-      const { cursor } = await getSyncState();
-      const renewed = await callFunction<boolean>("mutation", "live:renew", { ...proof, listener, cursor });
-      if (renewed) extend(sentAt);
-      else lost("the listener was replaced");
-    };
     renewal = setInterval(() => void renew().catch(lost), RENEW_MS);
   })().catch(lost);
 
@@ -143,9 +164,9 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
   };
 }
 
-/** How long after sending a tab to ask whether it arrived. A connected browser
- * collects it at once. After the last time it can no longer arrive. */
-const SETTLE_MS = [500, 3_500];
+/** How long a sent tab may take. A connected browser collects it at once, and
+ * the service then says so. After this it can no longer arrive. */
+const ARRIVE_MS = 2_000;
 
 /** Pushes a tab to another device while that one is connected. It is not
  * repeated: after a lost reply it may have arrived. */
@@ -153,24 +174,28 @@ export async function sendHostedTab(
   target: string,
   { id, envelope }: { id: string; envelope: unknown },
 ): Promise<{ delivered: boolean }> {
-  const outcome = await callAsDevice<string>("mutation", "live:send", async (device: DeviceRecord) => ({
-    target,
-    id,
-    envelope: await underCurrentKey(
-      device,
-      envelope as EncryptionEnvelope,
-      buildTabSendAad(id, device.deviceId, target),
-    ),
-  }));
-  if (outcome === "denied") throw new ApiError("that device was removed", 404, "not_found");
-  if (outcome === "rotation_required") throw new ApiError("the account's keys must change first", 409, outcome);
-  if (outcome !== "delivered") return { delivered: false };
-  // A browser that was closed or went to sleep still counts as connected until its lease ends.
-  for (const [i, ms] of SETTLE_MS.entries()) {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-    const last = i === SETTLE_MS.length - 1;
-    const arrived = await callAsDevice<string>("mutation", "live:settle", { target, id, last });
-    if (arrived !== "waiting") return { delivered: arrived === "delivered" };
+  // Listens first: the tab may arrive before the service's answer to sending it does.
+  let arrive = () => {};
+  const arrived = new Promise<true>((resolve) => (arrive = () => resolve(true)));
+  awaited.set(id, arrive);
+  try {
+    const outcome = await callAsDevice<string>("mutation", "live:send", async (device: DeviceRecord) => ({
+      target,
+      id,
+      envelope: await underCurrentKey(
+        device,
+        envelope as EncryptionEnvelope,
+        buildTabSendAad(id, device.deviceId, target),
+      ),
+    }));
+    if (outcome === "denied") throw new ApiError("that device was removed", 404, "not_found");
+    if (outcome === "rotation_required") throw new ApiError("the account's keys must change first", 409, outcome);
+    if (outcome !== "delivered") return { delivered: false };
+    // A browser that was closed or went to sleep still counts as connected until its lease ends.
+    const late = new Promise<false>((resolve) => setTimeout(() => resolve(false), ARRIVE_MS));
+    if (await Promise.race([arrived, late])) return { delivered: true };
+    return { delivered: (await callAsDevice<string>("mutation", "live:settle", { target, id })) === "delivered" };
+  } finally {
+    awaited.delete(id);
   }
-  return { delivered: false };
 }

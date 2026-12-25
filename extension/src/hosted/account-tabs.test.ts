@@ -149,7 +149,7 @@ it("says so when the device is not connected, and sends nothing later", async ()
   again.online(false);
   // The service gives a listener up when its lease ends.
   await account.t.run(async ({ db }) => {
-    for (const row of await db.query("listeners").collect()) await db.patch(row._id, { expiresAt: 0 });
+    for (const row of await db.query("devices").collect()) await db.patch(row._id, { liveUntil: 0 });
   });
 
   expect(await laptop.send({ type: "SEND_TAB", deviceId: target, url: "https://read.example/" })).toEqual({

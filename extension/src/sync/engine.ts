@@ -696,7 +696,7 @@ export async function downloadAndApply(): Promise<boolean> {
     device = await stillConnected(device);
     const moved = await applyPage(response, state, device);
     if (isHosted(device)) {
-      if (moved && !response.hasMore) await acknowledgeChanges(device, response.nextCursor);
+      if (moved && !response.hasMore) acknowledgeChanges(device);
       // The popup shows when the account last confirmed this browser is current.
       if (!moved) await updateSyncState({ lastSyncAt: new Date().toISOString() }, device.deviceId);
     }
@@ -973,7 +973,10 @@ export function shouldChainAnotherCycle(
 // gains nothing: peer changes arrive as `changes_available`. The skip only
 // lasts DOWNLOAD_SKIP_WINDOW_MS after a poll that moved nothing, so even a
 // silently broken channel delays peer changes by minutes, never forever.
+// A hosted service answers every renewal of the channel with what the account
+// holds (hosted/live.ts), which needs no poll besides.
 const DOWNLOAD_SKIP_WINDOW_MS = 15 * 60_000;
+let downloadSkipMs = DOWNLOAD_SKIP_WINDOW_MS;
 let peerNotified = false;
 let lastEmptyPollAt = 0;
 
@@ -993,7 +996,7 @@ export async function isAppliedUpTo(head: number): Promise<boolean> {
 function shouldSkipDownload(): boolean {
   if (peerNotified) return false;
   if (!isWebSocketConnected()) return false;
-  return Date.now() - lastEmptyPollAt < DOWNLOAD_SKIP_WINDOW_MS;
+  return lastEmptyPollAt > 0 && Date.now() - lastEmptyPollAt < downloadSkipMs;
 }
 
 export function resetDownloadSkipStateForTesting(): void {
@@ -1025,6 +1028,7 @@ export async function runSyncCycle(): Promise<void> {
       emitStatus("syncing");
       const device = await getDevice();
       tabPace = isHosted(device) ? HOSTED_TAB_PACE : TAB_PACE;
+      downloadSkipMs = isHosted(device) ? Infinity : DOWNLOAD_SKIP_WINDOW_MS;
       const deviceId = device?.deviceId;
       try {
         // Held uploads don't keep the account's changes from this browser.
@@ -1041,10 +1045,13 @@ export async function runSyncCycle(): Promise<void> {
           emitStatus("idle");
         } else {
           peerNotified = false;
+          // One that fails or stops with more to come is tried again by the next cycle.
+          const emptyPollAt = lastEmptyPollAt;
+          lastEmptyPollAt = 0;
           moreDownload = await downloadAndApply();
+          if (!moreDownload) lastEmptyPollAt = cycleMovedOps === 0 ? Date.now() : emptyPollAt;
           if (held) throw held;
           emitStatus("idle");
-          if (cycleMovedOps === 0 && !moreDownload) lastEmptyPollAt = Date.now();
         }
         if (cycleMovedSignificantOps === 0) {
           emptyCycleStreak++;

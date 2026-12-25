@@ -143,9 +143,10 @@ describe.each(["chromium", "firefox"] as const)("a %s browser", (kind) => {
     const { account, laptop, desktop } = await joined(oldTree);
     await laptop.user(async ({ bookmarks }) => bookmarks.api.removeTree(folder(laptop, "News")));
     await account.converge(laptop, desktop);
-    laptop.user((fake) => fake.fireAlarm("xenonsync-periodic-sync"));
-    await vi.waitFor(() =>
-      expect(account.transfers.filter((r) => r.name === "sync:compact").length).toBeGreaterThan(1),
+    // Nothing is folded before every browser has confirmed it, and this one does so first.
+    desktop.user((fake) => fake.fireAlarm("xenonsync-periodic-sync"));
+    await vi.waitFor(async () =>
+      expect(await account.t.run(({ db }) => db.query("snapshots").collect())).not.toEqual([]),
     );
     let reads = 0;
     account.network.fault = ({ name, from }) =>

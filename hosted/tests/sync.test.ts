@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
-import { appended, backend, expectBalanced, stored, trace as fixture } from "./backend";
+import { appended, as, backend, device, expectBalanced, rp, signup, stored, trace as fixture } from "./backend";
 
 const token = () => randomBytes(32).toString("base64url");
 const envelope = (bytes = 48) => ({
@@ -165,9 +165,9 @@ test("oversize, disallowed and plaintext records consume no sequence, quota or n
   ];
   const result = await appended(t, { ...a, operations });
   expect(result?.rejected).toHaveLength(operations.length);
-  expect(await appended(t, { ...a, operations: Array(17).fill(op) })).toBeNull();
+  expect(await appended(t, { ...a, operations: Array(65).fill(op) })).toBeNull();
   const signal = await t.query(api.live.watch, { ...b, listener });
-  expect(signal).toEqual({ head: 0, tab: null, requests: [] });
+  expect(signal).toMatchObject({ head: 0, tab: null, requests: [] });
   expect((await t.query(api.sync.usage, b))?.used).toBe(0);
   const rows = await stored(t);
   expect(JSON.stringify([signal, rows, result, logs.map((spy) => spy.mock.calls)])).not.toContain(marker);
@@ -200,10 +200,10 @@ test.each(["tab", "window", "tabGroup"])(
 test("simultaneous edits have stable tie ordering across page and snapshot boundaries", async () => {
   const { t, a, b } = await replicas();
   const base = operation();
-  const batch = Array.from({ length: 8 }, (_, i) => (i === 0 ? base : operation(i + 1)));
+  const batch = Array.from({ length: 64 }, (_, i) => (i === 0 ? base : operation(i + 1)));
   await appended(t, { ...a, operations: batch });
-  const right = operation(9, "bookmark", "update", base.objectId);
-  const left = operation(9, "bookmark", "update", base.objectId);
+  const right = operation(65, "bookmark", "update", base.objectId);
+  const left = operation(65, "bookmark", "update", base.objectId);
   const results = await Promise.all(
     (
       [
@@ -212,24 +212,24 @@ test("simultaneous edits have stable tie ordering across page and snapshot bound
       ] as const
     ).map(([device, op]) => appended(t, { ...device, operations: [op] })),
   );
-  expect(results.map((row) => row?.serverCursor).sort((x, y) => x! - y!)).toEqual([9, 10]);
+  expect(results.map((row) => row?.serverCursor).sort((x, y) => x! - y!)).toEqual([65, 66]);
   const page = await t.query(api.sync.changes, { ...a, cursor: 0 });
-  expect(page?.operations.map((op) => op.serverCursor)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(page?.operations.map((op) => op.serverCursor)).toEqual(batch.map((_, i) => i + 1));
   expect(page?.hasMore).toBe(true);
   expect(
     (await t.query(api.sync.changes, { ...a, cursor: page!.nextCursor }))?.operations.map((o) => o.serverCursor),
-  ).toEqual([9, 10]);
-  expect(await compact({ t, a, b }, 8)).toBe(8);
+  ).toEqual([65, 66]);
+  expect(await compact({ t, a, b }, 64)).toBe(64);
   const first = (await t.query(api.sync.readSnapshot, b))!;
-  expect(first.objects).toHaveLength(4);
-  expect(await compact({ t, a, b }, 10)).toBe(10);
+  expect(first.objects).toHaveLength(32);
+  expect(await compact({ t, a, b }, 66)).toBe(66);
   expect(
     await t.query(api.sync.readSnapshot, { ...b, afterId: first.nextId!, floor: first.snapshotCursor }),
   ).toBeNull();
   const next = (await t.query(api.sync.readSnapshot, b))!;
-  const rest = (await t.query(api.sync.readSnapshot, { ...b, afterId: next.nextId!, floor: 10 }))!;
+  const rest = (await t.query(api.sync.readSnapshot, { ...b, afterId: next.nextId!, floor: 66 }))!;
   const all = [...next.objects, ...rest.objects];
-  expect(all).toHaveLength(8);
+  expect(all).toHaveLength(64);
   expect(all.find((o) => o.objectId === base.objectId)?.layers.map((layer) => layer.operationId)).toEqual([
     base.operationId,
     left.operationId,
@@ -261,6 +261,7 @@ test.each(["revoke", "rotate", "expire"])(
           .withIndex("by_account_device", (q) => q.eq("accountId", b.accountId).eq("deviceId", b.deviceId))
           .unique())!;
         await db.patch(row._id, { expiresAt: 0 });
+        await db.patch(listener, { expiresAt: 0 });
       });
     else {
       if (action === "revoke") expect(await t.mutation(api.vault.revoke, { ...a, target: b.deviceId })).toBe(true);
@@ -322,20 +323,30 @@ test("a sent tab counts as delivered only once its receiver collected it", async
   const send = async () => {
     const id = randomUUID();
     expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, id, envelope: envelope() })).toBe("delivered");
-    return (last: boolean, by = a) => t.mutation(api.live.settle, { ...by, target: b.deviceId, id, last });
+    return { id, settle: (by = a) => t.mutation(api.live.settle, { ...by, target: b.deviceId, id }) };
   };
-  let settle = await send();
-  expect(await settle(false)).toBe("waiting");
-  expect(await settle(true, b)).toBe("unavailable");
+  const sender = (await t.mutation(api.live.open, a))!;
+  const arrived = async () => (await t.query(api.live.watch, { ...a, listener: sender }))?.arrived;
+  const first = await send();
+  expect(await first.settle(b)).toBe("unavailable");
+  expect(await arrived()).toEqual([]);
   expect(await t.mutation(api.live.take, { ...b, listener })).not.toBeNull();
-  expect(await settle(true)).toBe("delivered");
+  // The sender's own subscription says so. Asking says the same.
+  expect(await arrived()).toEqual([first.id]);
+  expect(await first.settle()).toBe("delivered");
+  // The next one collected does not hide it: one update may stand for both.
+  const next = await send();
+  await t.mutation(api.live.take, { ...b, listener });
+  expect(await arrived()).toEqual([first.id, next.id]);
+  expect(await first.settle()).toBe("delivered");
   // One nobody collected is withdrawn, so it cannot open after the sender was told.
-  settle = await send();
-  expect(await settle(true)).toBe("unavailable");
+  const second = await send();
+  expect(await second.settle()).toBe("unavailable");
   expect(await t.mutation(api.live.take, { ...b, listener })).toBeNull();
-  settle = await send();
+  const third = await send();
   await t.mutation(api.live.open, b);
-  expect(await settle(false)).toBe("unavailable");
+  expect(await third.settle()).toBe("unavailable");
+  expect(await arrived()).toEqual([first.id, next.id]);
 });
 
 test("renewing the listener cannot extend frame expiry or revive a dead connection", async () => {
@@ -348,13 +359,13 @@ test("renewing the listener cannot extend frame expiry or revive a dead connecti
   );
   const expiry = (await t.run(({ db }) => db.get(listener)))!.frameExpiry!;
   vi.setSystemTime(expiry - 10000);
-  expect(await t.mutation(api.live.renew, { ...b, listener })).toBe(true);
+  expect(await t.mutation(api.live.renew, { ...b, listener, cursor: 0 })).toBe(0);
   vi.setSystemTime(expiry);
-  expect(await t.query(api.live.watch, { ...b, listener })).toEqual({ head: 0, tab: null, requests: [] });
+  expect(await t.query(api.live.watch, { ...b, listener })).toMatchObject({ head: 0, tab: null });
   await t.mutation(internal.accounts.sweep, {});
   expect(JSON.stringify(await stored(t))).not.toContain(frame.ciphertext);
-  vi.setSystemTime(expiry + 5 * 60_000);
-  expect(await t.mutation(api.live.renew, { ...b, listener })).toBe(false);
+  vi.setSystemTime(expiry + 11 * 60_000);
+  expect(await t.mutation(api.live.renew, { ...b, listener, cursor: 0 })).toBeNull();
   expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, id: randomUUID(), envelope: frame })).toBe(
     "unavailable",
   );
@@ -460,27 +471,27 @@ test("long opaque histories page without gaps and release their charge on replac
   vi.useFakeTimers();
   const { t, a, b } = await replicas();
   const first = operation();
-  const ops = [first, ...Array.from({ length: 26 }, (_, i) => operation(i + 2, "bookmark", "update", first.objectId))];
-  for (const batch of [ops.slice(0, 16), ops.slice(16)])
+  const ops = [first, ...Array.from({ length: 89 }, (_, i) => operation(i + 2, "bookmark", "update", first.objectId))];
+  for (const batch of [ops.slice(0, 64), ops.slice(64)])
     expect((await appended(t, { ...a, operations: batch }))?.accepted).toHaveLength(batch.length);
-  for (const cursor of [8, 16, 24, 27]) expect(await compact({ t, a, b }, cursor)).toBe(cursor);
+  for (const cursor of [64, 90]) expect(await compact({ t, a, b }, cursor)).toBe(cursor);
   const page = (await t.query(api.sync.readSnapshot, b))!;
   const object = page.objects[0];
   expect(object.hasEarlier).toBe(true);
-  const lookup = { ...b, objectId: first.objectId, floor: 27 };
+  const lookup = { ...b, objectId: first.objectId, floor: 90 };
   const before = (await t.query(api.sync.earlier, lookup))!;
-  expect(before.layers).toHaveLength(8);
+  expect(before.layers).toHaveLength(64);
   const rest = (await t.query(api.sync.earlier, { ...lookup, after: before.next! }))!;
   expect(rest.next).toBeNull();
   const all = [...object.layers, ...before.layers, ...rest.layers].sort(
     (l, r) => l.lamportTimestamp - r.lamportTimestamp,
   );
   expect(all.map((op) => op.operationId)).toEqual(ops.map((op) => op.operationId));
-  const replacement = operation(28, "bookmark", "restore", first.objectId);
+  const replacement = operation(91, "bookmark", "restore", first.objectId);
   await appended(t, { ...a, operations: [replacement] });
-  expect(await compact({ t, a, b }, 28)).toBe(28);
+  expect(await compact({ t, a, b }, 91)).toBe(91);
   expect(await t.query(api.sync.earlier, lookup)).toBeNull();
-  expect((await t.query(api.sync.earlier, { ...lookup, floor: 28 }))?.layers).toEqual([]);
+  expect((await t.query(api.sync.earlier, { ...lookup, floor: 91 }))?.layers).toEqual([]);
   await t.mutation(internal.sync.sweep, {});
   await t.finishAllScheduledFunctions(vi.runAllTimers);
   expect((await t.query(api.sync.usage, b))?.used).toBe(JSON.stringify(replacement.payload).length);
@@ -503,8 +514,7 @@ test.each(["delete first", "edit first"])(
     for (const request of writes) expect((await appended(t, request))?.accepted).toHaveLength(1);
     for (const cursor of [8, 9]) expect(await compact({ t, a, b }, cursor)).toBe(cursor);
     const first = (await t.query(api.sync.readSnapshot, b))!;
-    const last = (await t.query(api.sync.readSnapshot, { ...b, afterId: first.nextId!, floor: 9 }))!;
-    const item = [...first.objects, ...last.objects].find((row) => row.objectId === base.objectId)!;
+    const item = first.objects.find((row) => row.objectId === base.objectId)!;
     expect(item.deleted).toBe(false);
     expect(item.layers.map((op) => op.payload)).toEqual([base.payload, remove.payload, edit.payload]);
   },
@@ -571,16 +581,83 @@ test.each(["ACCOUNT_RECEIPTS", "GLOBAL_RECEIPTS"])("replacement cannot recycle t
 
 test("snapshot continuation never exposes a deselected object ID", async () => {
   const { t, a, b } = await replicas();
-  const operations = Array.from({ length: 5 }, (_, i) => operation(i + 1));
+  const operations = Array.from({ length: 33 }, (_, i) => operation(i + 1));
   await appended(t, { ...a, operations });
-  await compact({ t, a, b }, 5);
+  await compact({ t, a, b }, 33);
   await t.mutation(api.sync.select, { ...b, collections: [] });
   const first = (await t.query(api.sync.readSnapshot, b))!;
   expect(first.objects).toEqual([]);
   expect(first.nextId).toBeTruthy();
   expect(operations.map((op) => op.objectId)).not.toContain(first.nextId);
-  expect(await t.query(api.sync.readSnapshot, { ...b, afterId: first.nextId!, floor: 5 })).toMatchObject({
+  expect(await t.query(api.sync.readSnapshot, { ...b, afterId: first.nextId!, floor: 33 })).toMatchObject({
     objects: [],
     nextId: null,
   });
+});
+
+test("a change wakes only the other browsers that take part in it, and a renewal tells the rest", async () => {
+  const { t, a, b } = await setup();
+  const c = await device(t, a.accountId);
+  await t.mutation(api.sync.select, { ...a, collections: ["bookmarks", "tabs"] });
+  await t.mutation(api.sync.select, { ...b, collections: ["bookmarks", "tabs"] });
+  await t.mutation(api.sync.select, { ...c, collections: ["bookmarks"] });
+  const devices = [a, b, c];
+  const listeners = await Promise.all(devices.map(async (d) => (await t.mutation(api.live.open, d))!));
+  // Convex runs a subscription again, and bills it, when a row it read changed. It reads only these.
+  const rows = () => t.run(({ db }) => Promise.all(listeners.map((id) => db.get(id))));
+  const before = await rows();
+  const tab = operation(1, "tab");
+  await appended(t, { ...a, operations: [tab], cursor: 0 });
+  await t.mutation(api.sync.acknowledge, { ...b, cursor: 1 });
+  await t.mutation(api.sync.compact, a);
+  expect(await rows()).toEqual([before[0], { ...before[1], head: 1 }, before[2]]);
+  // Without the renewal it would never pass the tab, and hold up compaction for everyone.
+  expect(await t.mutation(api.live.renew, { ...c, listener: listeners[2], cursor: 0 })).toBe(1);
+  expect((await rows())[2]).toEqual(before[2]);
+});
+
+test("looking at the portal keeps the browsers that answer and ends the ones that vanished", async () => {
+  vi.useFakeTimers();
+  vi.stubEnv("XENON_RP_ID", rp);
+  vi.stubEnv("XENON_REGISTRATION", "true");
+  const t = backend();
+  const { accountId, token: session } = await signup(t);
+  const [a, b] = [await device(t, accountId), await device(t, accountId)];
+  const portal = await as(t, session);
+  const online = async () =>
+    (await portal.query(api.accounts.inventory, { accountId }))!.activity.map((row) => row.online);
+  const listener = (await t.mutation(api.live.open, a))!;
+  await t.mutation(api.live.open, b);
+  vi.advanceTimersByTime(60_000);
+  expect(await online()).toEqual([true, true]);
+  // Only the account's own session may ask.
+  await t.mutation(api.live.look, { accountId });
+  const asked = async () => (await t.query(api.live.watch, { ...a, listener }))?.asked;
+  expect(await asked()).toBe(0);
+  await portal.mutation(api.live.look, { accountId });
+  const first = await asked();
+  expect(first).toBeGreaterThan(0);
+  await t.mutation(api.live.renew, { ...a, listener, cursor: 0 });
+  // A second page opened meanwhile asks nobody again.
+  await portal.mutation(api.live.look, { accountId });
+  expect(await asked()).toBe(first);
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect(await online()).toEqual([true, false]);
+  // Neither the end of its grant nearby nor a connection from before there were leases hides one that vanished.
+  const seen = async () => (await portal.query(api.accounts.inventory, { accountId }))!.activity[1].seenAt;
+  const before = await seen();
+  for (const fields of [{ expiresAt: Date.now() + 5 * 60_000 }, { liveUntil: undefined }]) {
+    vi.advanceTimersByTime(60_000);
+    await t.mutation(api.live.open, b);
+    await t.run(async ({ db }) => {
+      const row = (await db.query("devices").collect()).find((row) => row.deviceId === b.deviceId)!;
+      await db.patch(row._id, fields);
+    });
+    if ("expiresAt" in fields) await t.mutation(api.live.open, b);
+    vi.advanceTimersByTime(60_000);
+    await portal.mutation(api.live.look, { accountId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await online()).toEqual([false, false]);
+    expect(await seen()).toBeGreaterThanOrEqual(before!);
+  }
 });

@@ -167,8 +167,8 @@ test("erasure removes records, files and orphaned bytes through failures and rep
   expire();
   await sweep(t);
   expect(await blobCount(t)).toBe(stored);
-  expect(await t.run(({ db }) => db.query("cleanup").first())).toMatchObject({ attempts: 1 });
-  // A pass repeated after completion changes nothing.
+  expect(await t.run(({ db }) => db.query("cleanup").first())).toMatchObject({ attempts: 2 });
+  // Once by the erasure itself, once by the regular sweep. A pass repeated after completion changes nothing.
   await t.mutation(internal.vault.erase, { accountId: owner.accountId, generation: 2 });
   outage();
   await sweep(t);

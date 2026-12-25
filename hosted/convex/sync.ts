@@ -12,6 +12,7 @@ import {
   receiptBudget,
   authenticate,
   limited,
+  listenersOf,
   throttle,
   unleased,
 } from "./access";
@@ -19,12 +20,13 @@ import { count, type Rejection } from "./metrics";
 import { positive, uuid, validEnvelope } from "./policy";
 import { ordering, collection, operation, proof, record, snapshot } from "./schema";
 
-const pageSize = 8;
-// Every compaction also wakes each connected browser, so one folds as much as fits
-// well within a transaction's 16 MiB.
-const foldSize = 32;
-const foldBytes = 4 * 1024 * 1024;
-const batchSize = 16;
+// Convex bills by the call, so each one moves as much as stays well within a
+// transaction's 16 MiB. An operation is 24 KiB at most, a snapshot object 450 KiB.
+const pageSize = 64;
+const batchSize = 64;
+const foldSize = 64;
+const objectPage = 32;
+const passBytes = 4 * 1024 * 1024;
 const cleanupBytes = 256;
 const bookmark = ["create", "update", "move", "delete", "restore"];
 const vocabulary = new Map<string, string[]>([
@@ -230,6 +232,13 @@ export const append = mutation({
     if (accepted.length) {
       await db.patch(account._id, { head });
       await db.patch(device._id, { sequence, sentAt: Date.now() });
+      // Wake the others that take part in what changed. This browser has it, and one
+      // that does not take part learns the new head when it renews.
+      const changed = operations.filter((op) => accepted.includes(op.operationId)).map((op) => op.objectType);
+      for (const row of await listenersOf(db, accountId)) {
+        const peer = row.deviceId === deviceId ? null : await db.get(row.enrollment);
+        if (peer && changed.some((type) => selected(peer, type))) await db.patch(row._id, { head });
+      }
     }
     if (cursor !== undefined) {
       const contiguous = cursor === (account.head ?? 0);
@@ -396,7 +405,7 @@ function snapshotFor(db: DatabaseReader, accountId: string, objectId: string) {
 export const compact = mutation({
   args: proof,
   returns: v.union(v.null(), v.number(), limited),
-  handler: async ({ db }, args) => {
+  handler: async ({ db, scheduler }, args): Promise<null | number | Infer<typeof limited>> => {
     const auth = await authenticate(db, args);
     if (!auth) return null;
     const refused = await throttle(db, auth.account);
@@ -412,6 +421,7 @@ export const compact = mutation({
     let freed = 0;
     let folded = 0;
     let handled = 0;
+    let superseded = false;
     for await (const row of after(db, accountId, floor)) {
       const { entry } = row;
       if (entry.serverCursor > through) break;
@@ -442,14 +452,16 @@ export const compact = mutation({
         hasEarlier: !!old?.hasEarlier || !!spill,
         sweeping: !!old?.sweeping || (!!old?.hasEarlier && cutoff > prior),
       };
+      superseded ||= state.sweeping;
       if (old) await db.patch(old._id, state);
       else
         await db.insert("snapshots", { accountId, objectId, objectType, pageKey: await digest(owner._id), ...state });
       await db.delete(row._id);
       floor = entry.serverCursor;
       for (const op of [...previous, entry]) handled += bytes(op);
-      if (++folded === foldSize || handled > foldBytes) break;
+      if (++folded === foldSize || handled > passBytes) break;
     }
+    if (superseded) await scheduler.runAfter(0, internal.sync.sweep, {});
     if (freed) await adjustUsage(db, accountId, -freed);
     if (floor !== (auth.account.floor ?? 0)) await db.patch(auth.account._id, { floor });
     return floor;
@@ -475,10 +487,19 @@ export const readSnapshot = query({
       (floor !== undefined && floor !== snapshotCursor)
     )
       return null;
-    const rows = await db
+    const rows: Doc<"snapshots">[] = [];
+    let read = 0;
+    let nextId: string | null = null;
+    for await (const row of db
       .query("snapshots")
-      .withIndex("by_page", (q) => q.eq("accountId", args.accountId).gt("pageKey", afterId ?? ""))
-      .take(4);
+      .withIndex("by_page", (q) => q.eq("accountId", args.accountId).gt("pageKey", afterId ?? ""))) {
+      rows.push(row);
+      for (const op of row.layers) read += bytes(op);
+      if (rows.length === objectPage || read > passBytes) {
+        nextId = row.pageKey;
+        break;
+      }
+    }
     const objects = rows
       .filter((row) => selected(auth.device, row.objectType))
       .map(({ objectId, objectType, deleted, layers, hasEarlier }) => ({
@@ -488,7 +509,7 @@ export const readSnapshot = query({
         layers,
         hasEarlier,
       }));
-    return { snapshotCursor, objects, nextId: rows.length === 4 ? rows[3].pageKey : null };
+    return { snapshotCursor, objects, nextId };
   },
 });
 

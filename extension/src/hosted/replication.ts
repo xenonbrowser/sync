@@ -15,12 +15,11 @@ import type {
 } from "../sync/types";
 import { isSelected, selectedCollections } from "./collections";
 import { underCurrentKey } from "./crypto";
-import { RENEW_MS } from "./live";
-import { callFunction } from "./service";
+import { callFunction, isHosted } from "./service";
 import { callAsDevice, callPaced, proofOf, vaultState } from "./vault";
 
 /** The most operations one `sync:append` takes. */
-export const HOSTED_UPLOAD_BATCH = 16;
+export const HOSTED_UPLOAD_BATCH = 64;
 
 /** Refusals that end with the cause and hold back everything after them. */
 const HOLDING: readonly string[] = [
@@ -61,7 +60,9 @@ export async function appendOperations(operations: LocalOperation[], deviceId?: 
   const byId = new Map(operations.map((op) => [op.operationId, op]));
   const verdict: UploadResponse = { accepted, duplicate, rejected: [], serverCursor };
   // Nothing came between what this browser had and its own changes, so there is nothing to fetch.
-  if (accepted.length > 0 && serverCursor === cursor + accepted.length) {
+  const contiguous = serverCursor === cursor + accepted.length;
+  if (sent.length > 0) heardCursor(sent[0].deviceId, contiguous ? serverCursor : cursor);
+  if (accepted.length > 0 && contiguous) {
     const own = accepted.map((id, i) => ({
       ...sent.find((op) => op.operationId === id)!,
       serverCursor: cursor + 1 + i,
@@ -130,17 +131,37 @@ export async function hostedChanges(cursor: number): Promise<DownloadResponse> {
   return { ...page, operations: await chosen(page.operations) };
 }
 
-let acknowledgedAt = -Infinity;
+/** How long after a page the service is told, so that a burst takes one call, and how far apart those are. */
+const ACK_GATHER_MS = 10_000;
+const ACK_SPACING_MS = 60_000;
 
-/** Tells the service how far this device has durably applied the log, for
- * compaction and for how the portal shows it. The first of a burst goes at
- * once. The next renewal of the live channel carries the rest. */
-export async function acknowledge(device: DeviceRecord, cursor: number): Promise<void> {
-  if (Date.now() - acknowledgedAt < RENEW_MS) return;
+/** How far the service knows this device to be. */
+let heard = { deviceId: "", cursor: 0 };
+let acknowledgedAt = -Infinity;
+let acknowledging: ReturnType<typeof setTimeout> | undefined;
+
+/** An upload or a renewal told the service that `deviceId` has everything up to `cursor`. */
+export function heardCursor(deviceId: string, cursor: number): void {
+  heard = { deviceId, cursor: heard.deviceId === deviceId ? Math.max(heard.cursor, cursor) : cursor };
+}
+
+/** Tells the service soon how far this device has durably applied the log,
+ * for compaction and for how the portal shows it, unless something else does
+ * so first. If the worker stops before, the next renewal has it. */
+export function acknowledge(): void {
+  const wait = Math.max(ACK_GATHER_MS, acknowledgedAt + ACK_SPACING_MS - Date.now());
+  acknowledging ??= setTimeout(() => {
+    acknowledging = undefined;
+    void acknowledgeNow().catch((err) => console.warn("Xenon Sync: could not acknowledge the changes", err));
+  }, wait);
+}
+
+async function acknowledgeNow(): Promise<void> {
+  const [device, { cursor }] = await Promise.all([getDevice(), getSyncState()]);
+  if (!device || !isHosted(device) || (heard.deviceId === device.deviceId && heard.cursor >= cursor)) return;
   acknowledgedAt = Date.now();
-  await callFunction("mutation", "sync:acknowledge", { ...proofOf(device), cursor }).catch((err) =>
-    console.warn("Xenon Sync: could not acknowledge the changes", err),
-  );
+  if ((await callFunction("mutation", "sync:acknowledge", { ...proofOf(device), cursor })) !== null)
+    heardCursor(device.deviceId, cursor);
 }
 
 const MAX_COMPACT_CALLS = 60;
@@ -149,6 +170,8 @@ const MAX_COMPACT_CALLS = 60;
  * frees space. It does a page per call. Stops at the shared rate limit: this
  * is upkeep, and waits for the next time. Returns up to where it is folded. */
 export async function compactLog(): Promise<number | undefined> {
+  // The service folds nothing this browser has not confirmed.
+  await acknowledgeNow();
   const { cursor } = await getSyncState();
   let floor: number | undefined;
   for (let calls = 0; calls < MAX_COMPACT_CALLS; calls++) {

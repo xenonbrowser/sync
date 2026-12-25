@@ -25,6 +25,19 @@ export async function deviceCount(db: DatabaseReader, accountId: string) {
   ).length;
 }
 
+// The connected browsers of an account (live.ts). Change only the rows of those that need to know.
+export const listenersOf = (db: DatabaseReader, accountId: string) =>
+  db
+    .query("listeners")
+    .withIndex("by_device", (q) => q.eq("accountId", accountId))
+    .take(maxDevices);
+
+// The account's devices changed, or the name of `renamed`, which every other device lists.
+export async function announceDevices(db: DatabaseWriter, accountId: string, renamed?: string) {
+  for (const row of await listenersOf(db, accountId))
+    if (row.deviceId !== renamed) await db.patch(row._id, { named: Date.now() });
+}
+
 type Grant = ObjectType<typeof grant>;
 export function findDevice(db: DatabaseReader, { accountId, deviceId }: Pick<Grant, "accountId" | "deviceId">) {
   return db
@@ -45,6 +58,7 @@ export async function enroll(db: DatabaseWriter, account: Doc<"accounts">, devic
     return "quota" as const;
   }
   await db.insert("devices", { expiresAt: Date.now() + grantMs, ...device, accountId, generation });
+  await announceDevices(db, accountId);
   await count(db, "devices.enrolled");
   return "accepted" as const;
 }

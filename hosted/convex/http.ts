@@ -8,7 +8,7 @@ import {
   isoCBOR,
   parseAuthenticatorData,
 } from "@simplewebauthn/server/helpers";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { configuredProviders } from "./auth";
 import { emailRoute, emailTransport } from "./email";
@@ -388,7 +388,7 @@ http.route({
   path: "/health",
   method: "GET",
   handler: httpAction(async (ctx) =>
-    Response.json(published(await ctx.runQuery(internal.health.results, {}), Date.now()), {
+    Response.json(published(await ctx.runQuery(api.health.status, {}), Date.now()), {
       headers: { "Cache-Control": "no-store" },
     }),
   ),

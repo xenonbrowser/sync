@@ -247,9 +247,27 @@ test("the inventory follows what each device is doing", async () => {
   await t.mutation(api.live.close, { ...b.proof, listener });
   expect((await activity())[1]).toMatchObject({ online: false, seenAt: around(start + 10_000) });
   await t.mutation(api.live.open, b.proof);
-  vi.setSystemTime(start + 10_000 + 6 * 60_000);
+  vi.setSystemTime(start + 10_000 + 12 * 60_000);
   await t.mutation(internal.accounts.sweep, {});
   expect((await activity())[1]).toMatchObject({ online: false, seenAt: around(start + 10_000) });
+});
+
+test("a request to join leaves every open browser when it expires, and a changed name reaches whoever lists it", async () => {
+  vi.useFakeTimers();
+  const { t, a, join, request } = await vault();
+  const b = await join();
+  const listener = (await t.mutation(api.live.open, a.proof))!;
+  const watch = () => t.query(api.live.watch, { ...a.proof, listener });
+  const { requestId } = await request();
+  expect(await watch()).toMatchObject({ requests: [requestId], named: 0 });
+  // Its row goes at that moment, because the passing of time wakes no subscription.
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect(await t.run(({ db }) => db.query("pairings").collect())).toEqual([]);
+  await t.mutation(api.vault.describe, { ...a.proof, target: a.proof.deviceId, sealed: "own", revision: 1 });
+  expect((await watch())?.named).toBe(0);
+  // Its own menu shows the other device, whoever renamed that.
+  await t.mutation(api.vault.describe, { ...a.proof, target: b.proof.deviceId, sealed: "other", revision: 1 });
+  expect((await watch())?.named).toBeGreaterThan(0);
 });
 
 test("an approver cannot approve a substituted requester key", async () => {

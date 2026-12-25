@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { components, internal } from "../convex/_generated/api";
+import { api, components, internal } from "../convex/_generated/api";
 import { graceMs } from "../convex/points";
 import { as, backend, blobCount, failStorage, ok, post, rp, signup, stored, type Backend } from "./backend";
 
@@ -19,7 +19,11 @@ beforeEach(() => {
 // The two services the checks reach over the network: Convex's own API, which
 // verifies the bearer token of every call, and Resend.
 function network(t: Backend) {
-  const net = { mail: [] as string[], resend: 200 as number | "silent" | "lost", convex: "ok" as "ok" | "wrong keys" };
+  const net = {
+    mail: [] as string[],
+    resend: 200 as number | "silent" | "lost",
+    convex: "ok" as "ok" | "wrong keys" | "lost",
+  };
   const keys = new Map<string | null, unknown>();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     if (String(url) === "https://api.resend.com/emails") {
@@ -36,11 +40,16 @@ function network(t: Backend) {
       if (net.resend === "silent") throw Error("synthetic provider text about " + to);
       return Response.json({ message: "synthetic provider text about " + to }, { status: net.resend });
     }
-    expect(String(url)).toBe("https://xenon-test.convex.cloud/api/query");
+    expect(String(url)).toBe("https://xenon-test.convex.cloud/api/mutation");
     const token = new Headers(init!.headers).get("Authorization")!.slice("Bearer ".length);
-    if (net.convex === "wrong keys" || (await as(t, token)) === t)
+    const client = await as(t, token);
+    if (net.convex === "wrong keys" || client === t)
       return Response.json({ code: "InvalidAuthHeader", message: "synthetic provider text" }, { status: 401 });
-    return Response.json({ status: "success", value: {} });
+    const { path, args } = JSON.parse(String(init!.body));
+    expect(path).toBe("health:confirm");
+    const value = await client.mutation(api.health.confirm, args);
+    if (net.convex === "lost") throw Error("synthetic lost answer");
+    return Response.json({ status: "success", value });
   });
   return net;
 }
@@ -84,6 +93,7 @@ test.each<[string, keyof typeof allUp, (net: Net) => () => void]>([
   for (const secret of ["provider text", "resend.dev", "re_synthetic", "storage unavailable", "eyJ"])
     expect(logged).not.toContain(secret);
   heal();
+  vi.advanceTimersByTime(6 * minute);
   await run(t);
   expect(await health(t)).toEqual(allUp);
 });
@@ -95,8 +105,10 @@ test("a result older than three of its intervals is down", async () => {
   // Results are a few milliseconds apart, so look a second to either side of each deadline.
   const start = Date.now();
   const at = (time: number) => (vi.setSystemTime(start + time), health(t));
-  expect(await at(15 * minute - 1000)).toEqual(allUp);
-  expect(await at(15 * minute + 1000)).toEqual({ ...allUp, "sign-in": "down", sync: "down", storage: "down" });
+  expect(await at(6 * minute - 1000)).toEqual(allUp);
+  expect(await at(6 * minute + 1000)).toEqual({ ...allUp, "sign-in": "down", sync: "down" });
+  expect(await at(18 * minute - 1000)).toMatchObject({ storage: "up" });
+  expect(await at(18 * minute + 1000)).toMatchObject({ storage: "down" });
   expect(await at(3 * hour - 1000)).toMatchObject({ email: "up" });
   expect(await at(3 * hour + 1000)).toMatchObject({ email: "down" });
 });
@@ -116,9 +128,11 @@ test("repeated and interrupted checks leave no record, file, session, count or u
   net.convex = "ok";
   await run(t);
   await run(t);
-  // The results themselves are the only rows to stay.
+  // The results and the minutes the scheduler ran are the only rows to stay.
   await t.run(async ({ db }) => {
     for (const row of await db.query("health").collect()) await db.delete(row._id);
+    for (const row of await db.query("metrics").collect())
+      if (row.name === "service.heartbeat_minutes") await db.delete(row._id);
   });
   expect(await stored(t)).toEqual(before);
   expect(await t.run((ctx) => ctx.runQuery(components.auth.public.listSessions, { userId: "health" }))).toEqual([]);
@@ -128,29 +142,51 @@ test("repeated and interrupted checks leave no record, file, session, count or u
   expect(await blobCount(t)).toBe(0);
 });
 
-test("a check message goes out once an hour, and at every run while email is down", async () => {
+test("a check message goes out once an hour, and every six minutes while email is down", async () => {
   const t = backend();
   const net = network(t);
   vi.spyOn(console, "error").mockImplementation(() => {});
-  // The cron runs every five minutes.
+  // The cron runs every two minutes.
   const runs = async (count: number) => {
     const sent = net.mail.length;
-    for (let i = 0; i < count; i++, vi.advanceTimersByTime(5 * minute)) await run(t);
+    for (let i = 0; i < count; i++, vi.advanceTimersByTime(2 * minute)) await run(t);
     return net.mail.slice(sent);
   };
-  expect(await runs(12)).toEqual(["delivered@resend.dev"]);
+  expect(await runs(30)).toEqual(["delivered@resend.dev"]);
   net.resend = 500;
   // Each run tries twice before email counts as down.
-  expect(await runs(2)).toHaveLength(4);
+  expect(await runs(6)).toHaveLength(4);
   net.resend = 200;
-  expect(await runs(12)).toHaveLength(1);
+  expect(await runs(30)).toHaveLength(1);
+});
+
+test("a missing service address takes down sign-in and email, which need it, and no other check", async () => {
+  const t = backend();
+  network(t);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubEnv("XENON_RP_ID", "");
+  await run(t);
+  expect(await health(t)).toEqual({ ...allUp, "sign-in": "down", email: "down" });
+});
+
+test("a run whose confirmation was stored but never answered counts once, as passed", async () => {
+  const t = backend();
+  const net = network(t);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  net.convex = "lost";
+  await run(t);
+  expect(await health(t)).toEqual(allUp);
+  const minutes = await t.run(async ({ db }) =>
+    (await db.query("metrics").collect()).filter((row) => row.name === "service.heartbeat_minutes"),
+  );
+  expect(minutes.reduce((sum, row) => sum + row.value, 0)).toBe(2);
 });
 
 test("codes that keep failing bring one check forward, not one at every run", async () => {
   const t = backend();
   const net = network(t);
   await run(t);
-  for (let i = 0; i < 12; i++, vi.advanceTimersByTime(5 * minute)) {
+  for (let i = 0; i < 30; i++, vi.advanceTimersByTime(2 * minute)) {
     for (let code = 0; code < 2; code++) await t.mutation(internal.health.codeFailed, {});
     await run(t);
   }

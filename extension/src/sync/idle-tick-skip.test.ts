@@ -50,6 +50,8 @@ vi.mock("../storage/db", () => ({
 
 vi.mock("../api/client", () => ({
   ApiError: class extends Error {},
+  ReauthRequiredError: class extends Error {},
+  NetworkError: class extends Error {},
   uploadOperations: vi.fn(async () => ({ accepted: [], duplicate: [], rejected: [] })),
   downloadChanges: (...a: unknown[]) => downloadChangesMock(...(a as [])),
   fetchSnapshot: vi.fn(),
@@ -80,5 +82,26 @@ describe("idle tick skip optimizations", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("asks again after a download that failed or was cut short, however recent the last empty one", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await engine.runSyncCycle();
+    await engine.runSyncCycle();
+    expect(downloadChangesMock).toHaveBeenCalledTimes(1);
+
+    downloadChangesMock.mockRejectedValueOnce(new Error("offline"));
+    engine.notifyPeerChanges();
+    await engine.runSyncCycle();
+    await engine.runSyncCycle();
+    expect(downloadChangesMock).toHaveBeenCalledTimes(3);
+
+    // One cycle's share of pages, all with more to come. The cycle it asks for gets the rest.
+    downloadChangesMock.mockClear();
+    for (let page = 0; page < 50; page++)
+      downloadChangesMock.mockResolvedValueOnce({ operations: [], nextCursor: 1, hasMore: true });
+    engine.notifyPeerChanges();
+    await engine.runSyncCycle();
+    expect(downloadChangesMock).toHaveBeenCalledTimes(51);
   });
 });

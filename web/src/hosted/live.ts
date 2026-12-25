@@ -29,6 +29,9 @@ export interface LiveAccount {
 // A dropped connection is usually back at once. Only one that fails again is worth telling.
 const FAILED_ATTEMPTS = 2;
 
+// A browser that vanished says nothing. The service asks them all when told that someone looks.
+const LOOK_MS = 5 * 60_000;
+
 /** Connects before anyone signed in, so the account is one question away once someone does. */
 export function connect(deployment: string | null): ConvexClient {
   if (!deployment) throw new AccountError("unavailable", 0);
@@ -75,6 +78,13 @@ export function openLiveAccount(
     offline = down;
     on.trouble(down ? new AccountError("offline", 0) : null);
   });
+  const look = () => {
+    if (offline || document.visibilityState !== "visible") return;
+    void client.mutation(makeFunctionReference<"mutation">("live:look"), { accountId }).catch(() => undefined);
+  };
+  look();
+  const looking = setInterval(look, LOOK_MS);
+  document.addEventListener("visibilitychange", look);
   return {
     setProfile: async (change) => {
       // The client would keep the change and send it whenever the connection returns.
@@ -87,6 +97,8 @@ export function openLiveAccount(
     },
     close: () => {
       closed = true;
+      clearInterval(looking);
+      document.removeEventListener("visibilitychange", look);
       end();
       void client.close().catch(() => undefined);
     },

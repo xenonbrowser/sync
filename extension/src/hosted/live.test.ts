@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { buildOperationAad, encryptPayload, generateAccountKey, toB64 } from "../crypto";
 import { hostedBrowser, hostedDevice, stubService } from "../test-support/hosted-browser";
+import type { Hint } from "./live";
 
 // The hosted push channel together with the engine it wakes: the real
 // websocket.ts, live.ts, engine and database. Only the service's answers and
@@ -9,7 +10,7 @@ import { hostedBrowser, hostedDevice, stubService } from "../test-support/hosted
 
 /** One subscription client the extension opened. */
 interface Channel {
-  watch: (hint: { head: number; requests?: string[] } | null) => void;
+  watch: (hint: (Partial<Hint> & { head: number }) | null) => void;
   connection: (connected: boolean) => void;
   closed: boolean;
 }
@@ -23,7 +24,8 @@ vi.mock("convex/browser", () => ({
     }
     onUpdate(query: FunctionReference<"query">, _args: unknown, update: (value: unknown) => void) {
       expect(getFunctionName(query)).toBe("live:watch");
-      this.channel.watch = (hint) => update(hint && { tab: null, requests: [], ...hint });
+      this.channel.watch = (hint) =>
+        update(hint && { tab: null, arrived: [], requests: [], named: 0, asked: 0, ...hint });
     }
     subscribeToConnectionState(update: (state: { isWebSocketConnected: boolean }) => void) {
       this.channel.connection = (isWebSocketConnected) => update({ isWebSocketConnected });
@@ -58,7 +60,7 @@ async function connectedBrowser() {
   let listeners = 0;
   const service = stubService({
     "live:open": () => `listener-${++listeners}`,
-    "live:renew": true,
+    "live:renew": () => log.length,
     "live:close": "offline",
     "sync:changes": ({ cursor }: { cursor: number }) => ({
       error: null,
@@ -115,7 +117,7 @@ it("applies each change once across lost, repeated and reordered signals", async
   await append();
   const channel = await connect();
   channel.watch({ head: 1 });
-  await vi.waitFor(() => expect(acknowledged()).toEqual([1]));
+  await vi.waitFor(async () => expect(await cursor()).toBe(1));
 
   // The signal for 2 is lost. The one for 3 comes twice, then 2 after all.
   await append();
@@ -124,10 +126,10 @@ it("applies each change once across lost, repeated and reordered signals", async
   await vi.waitFor(async () => expect(await cursor()).toBe(3));
 
   expect(applied).toEqual(["bookmark-1", "bookmark-2", "bookmark-3"]);
-  // One acknowledgement for a burst. The next renewal has the rest.
-  expect(acknowledged()).toEqual([1]);
-  await vi.advanceTimersByTimeAsync(4 * 60_000);
-  await vi.waitFor(() => expect(calls.find((c) => c.name === "live:renew")?.body.cursor).toBe(3));
+  // One acknowledgement for a burst, once it is over.
+  expect(acknowledged()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.waitFor(() => expect(acknowledged()).toEqual([3]));
 });
 
 it("gets a new listener after a dropped connection and pulls what was missed", async () => {
@@ -156,16 +158,35 @@ it("ends a channel whose renewal is not answered before its lease runs out", asy
   const { browser, connect, replies, names } = await connectedBrowser();
   const channel = await connect();
   channel.watch({ head: 0 });
-  await vi.advanceTimersByTimeAsync(4 * 60_000);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
   await vi.waitFor(() => expect(names()).toContain("live:renew"));
   replies["live:renew"] = () => new Promise(() => {});
-  await vi.advanceTimersByTimeAsync(5 * 60_000 - 1_000);
+  await vi.advanceTimersByTimeAsync(11 * 60_000 - 1_000);
   expect(channel.closed).toBe(false);
 
   await vi.advanceTimersByTimeAsync(2_000);
 
   expect(channel.closed).toBe(true);
   expect(browser.socket.isConnected()).toBe(false);
+});
+
+it("renews when someone looks at the account's devices, and pulls what no signal said", async () => {
+  const { append, applied, browser, connect, names } = await connectedBrowser();
+  const devicesChanged = vi.fn();
+  browser.socket.onDevicesChanged(devicesChanged);
+  const renewals = () => names().filter((name) => name === "live:renew").length;
+  const channel = await connect();
+  // Someone looked between the connection and its first answer.
+  channel.watch({ head: 0, asked: 1 });
+  await vi.waitFor(() => expect(renewals()).toBe(1));
+  await append();
+
+  channel.watch({ head: 0, named: 1, asked: 2 });
+  await vi.waitFor(() => expect(applied).toEqual(["bookmark-1"]));
+
+  expect(renewals()).toBe(2);
+  // On connecting, and for the changed name.
+  expect(devicesChanged).toHaveBeenCalledTimes(2);
 });
 
 it("ignores every callback of a channel once it is disconnected or replaced", async () => {
