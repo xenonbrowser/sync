@@ -2340,10 +2340,10 @@ Call `live:open` for a fresh `listener` on every connection. Subscribe to
 | --- | --- |
 | `head` | The newest change this device was told of. A change wakes only the other devices that selected its collection. Pull on every new value. |
 | `tab` | A pending frame ID, or null. Collect it with `live:take`. |
-| `arrived` | The ID of the last tab from this device that its receiver collected, or null. |
+| `arrived` | The IDs of the last eight tabs from this device that their receivers collected. One update can add several. |
 | `requests` | The IDs `vault:pending` would list. |
 | `named` | Changes when another device joined, left or was renamed. Read the device list again, also after connecting. |
-| `asked` | Changes when someone looks at the account's devices. Renew at once. |
+| `asked` | 0, or changes when someone looks at the account's devices. Renew at once, also when the first answer already has a value. |
 
 Use one subscription, because the provider bills each update of each.
 Call `live:renew` every 10 minutes, before the 11-minute listener lease

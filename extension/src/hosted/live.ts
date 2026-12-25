@@ -44,7 +44,7 @@ const LEASE_MS = 11 * 60_000;
 export interface Hint {
   head: number;
   tab: string | null;
-  arrived: string | null;
+  arrived: string[];
   requests: string[];
   named: number;
   asked: number;
@@ -135,11 +135,11 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
         }
         if (hint.head !== last?.head) on.changesAvailable(last && hint.head);
         if (hint.tab && hint.tab !== last?.tab) void take();
-        if (hint.arrived) awaited.get(hint.arrived)?.();
+        for (const id of hint.arrived) awaited.get(id)?.();
         if (hint.requests.join() !== last?.requests.join()) on.pairingRequestsChanged(hint.requests.length);
         if (hint.named !== last?.named) on.devicesChanged();
-        // Someone looks at the account's devices.
-        if (last && hint.asked !== last.asked) void renew().catch(lost);
+        // Someone looks at the account's devices, perhaps since before this first answer. A new listener has 0.
+        if (hint.asked && hint.asked !== last?.asked) void renew().catch(lost);
         last = hint;
       },
       lost,

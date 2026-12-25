@@ -198,7 +198,7 @@ In each deployment review `npx convex deployment usage --json` and
 `npx convex deployment usage-limits list --json` with the explicit
 `--deployment` selector. A daily warning at 40,000 function calls is a
 prelaunch signal, not a hard cap. With no users, the scheduled jobs and the
-status page's reads of the health results make about 3,200 calls a day: Convex counts
+status page's reads of the health results make about 3,100 calls a day: Convex counts
 every run of a job, every function an action calls and every update of a
 subscription. A connected browser adds about 6 calls an hour while nothing
 changes. Check delivery with a temporary staging warning just above current usage and
@@ -305,7 +305,7 @@ The public status page, `status.xenonbrowser.com`, has its own repository,
 [`xenonbrowser/status`](https://github.com/xenonbrowser/status). Nothing here
 builds or deploys it. It reads the [service's health](#service-health) every
 2 minutes, and every minute during an outage. Every 10 minutes it also reads
-`/health`, since sign-in uses that origin.
+the sign-in methods, since sign-in has an origin of its own.
 
 ### Service health
 

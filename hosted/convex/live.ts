@@ -101,7 +101,7 @@ export const watch = query({
     v.object({
       head: v.number(),
       tab: v.union(v.string(), v.null()),
-      arrived: v.union(v.string(), v.null()),
+      arrived: v.array(v.string()),
       requests: v.array(v.string()),
       named: v.number(),
       asked: v.number(),
@@ -120,7 +120,7 @@ export const watch = query({
       return null;
     const tab = row.frame && row.frameExpiry! > Date.now() ? row.frame.id : null;
     const requests = (await openRequests(db, args)).map((request) => request.requestId);
-    const { head = 0, arrived = null, named = 0, asked = 0 } = row;
+    const { head = 0, arrived = [], named = 0, asked = 0 } = row;
     return { head, tab, arrived, requests, named, asked };
   },
 });
@@ -161,7 +161,7 @@ export const take = mutation({
     const result = await pending(db, auth.row);
     await db.patch(auth.row._id, { ...cleared, taken: result?.id });
     const from = result && (await channel(db, args.accountId, result.fromDeviceId));
-    if (from) await db.patch(from._id, { arrived: result.id });
+    if (from) await db.patch(from._id, { arrived: [...(from.arrived ?? []), result.id].slice(-8) });
     return result;
   },
 });
@@ -175,7 +175,9 @@ export const settle = mutation({
   handler: async ({ db }, { target, id, ...args }) => {
     const auth = await authenticate(db, args);
     const row = auth && (await channel(db, args.accountId, target));
-    if (row?.taken === id) return "delivered" as const;
+    // The receiver keeps only the last one it took. The sender's own listener, if it has one, names more.
+    const own = auth && (await channel(db, args.accountId, args.deviceId));
+    if (row?.taken === id || own?.arrived?.includes(id)) return "delivered" as const;
     if (row?.frame?.id === id && row.sender === auth?.device._id) await db.patch(row._id, cleared);
     return "unavailable" as const;
   },

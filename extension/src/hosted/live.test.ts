@@ -25,7 +25,7 @@ vi.mock("convex/browser", () => ({
     onUpdate(query: FunctionReference<"query">, _args: unknown, update: (value: unknown) => void) {
       expect(getFunctionName(query)).toBe("live:watch");
       this.channel.watch = (hint) =>
-        update(hint && { tab: null, arrived: null, requests: [], named: 0, asked: 0, ...hint });
+        update(hint && { tab: null, arrived: [], requests: [], named: 0, asked: 0, ...hint });
     }
     subscribeToConnectionState(update: (state: { isWebSocketConnected: boolean }) => void) {
       this.channel.connection = (isWebSocketConnected) => update({ isWebSocketConnected });
@@ -174,15 +174,17 @@ it("renews when someone looks at the account's devices, and pulls what no signal
   const { append, applied, browser, connect, names } = await connectedBrowser();
   const devicesChanged = vi.fn();
   browser.socket.onDevicesChanged(devicesChanged);
+  const renewals = () => names().filter((name) => name === "live:renew").length;
   const channel = await connect();
-  channel.watch({ head: 0 });
+  // Someone looked between the connection and its first answer.
+  channel.watch({ head: 0, asked: 1 });
+  await vi.waitFor(() => expect(renewals()).toBe(1));
   await append();
-  expect(names()).not.toContain("live:renew");
 
-  channel.watch({ head: 0, named: 1, asked: 1 });
+  channel.watch({ head: 0, named: 1, asked: 2 });
   await vi.waitFor(() => expect(applied).toEqual(["bookmark-1"]));
 
-  expect(names().filter((name) => name === "live:renew")).toHaveLength(1);
+  expect(renewals()).toBe(2);
   // On connecting, and for the changed name.
   expect(devicesChanged).toHaveBeenCalledTimes(2);
 });

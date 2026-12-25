@@ -329,10 +329,15 @@ test("a sent tab counts as delivered only once its receiver collected it", async
   const arrived = async () => (await t.query(api.live.watch, { ...a, listener: sender }))?.arrived;
   const first = await send();
   expect(await first.settle(b)).toBe("unavailable");
-  expect(await arrived()).toBeNull();
+  expect(await arrived()).toEqual([]);
   expect(await t.mutation(api.live.take, { ...b, listener })).not.toBeNull();
   // The sender's own subscription says so. Asking says the same.
-  expect(await arrived()).toBe(first.id);
+  expect(await arrived()).toEqual([first.id]);
+  expect(await first.settle()).toBe("delivered");
+  // The next one collected does not hide it: one update may stand for both.
+  const next = await send();
+  await t.mutation(api.live.take, { ...b, listener });
+  expect(await arrived()).toEqual([first.id, next.id]);
   expect(await first.settle()).toBe("delivered");
   // One nobody collected is withdrawn, so it cannot open after the sender was told.
   const second = await send();
@@ -341,7 +346,7 @@ test("a sent tab counts as delivered only once its receiver collected it", async
   const third = await send();
   await t.mutation(api.live.open, b);
   expect(await third.settle()).toBe("unavailable");
-  expect(await arrived()).toBe(first.id);
+  expect(await arrived()).toEqual([first.id, next.id]);
 });
 
 test("renewing the listener cannot extend frame expiry or revive a dead connection", async () => {

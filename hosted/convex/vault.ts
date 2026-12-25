@@ -622,7 +622,7 @@ export const describe = mutation({
     if (!row) return "denied" as const;
     if (revision !== (row.label?.revision ?? 0) + 1) return "conflict" as const;
     await db.patch(row._id, { label: { sealed: text, revision } });
-    await announceDevices(db, args.accountId, args.deviceId);
+    await announceDevices(db, args.accountId, target);
     return "accepted" as const;
   },
 });

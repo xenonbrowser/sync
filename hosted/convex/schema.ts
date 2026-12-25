@@ -134,8 +134,8 @@ export default defineSchema({
     // When the account's devices last changed, and when the portal last asked whether this browser is there.
     named: v.optional(v.number()),
     asked: v.optional(v.number()),
-    // The ID of the last frame it sent that was collected.
-    arrived: v.optional(v.string()),
+    // The IDs of the last frames it sent that were collected. One subscription update can stand for several.
+    arrived: v.optional(v.array(v.string())),
     frame: v.optional(frame),
     sender: v.optional(v.id("devices")),
     frameExpiry: v.optional(v.number()),

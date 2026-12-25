@@ -32,10 +32,10 @@ export const listenersOf = (db: DatabaseReader, accountId: string) =>
     .withIndex("by_device", (q) => q.eq("accountId", accountId))
     .take(maxDevices);
 
-// The account's devices or their names changed, which the others list.
-export async function announceDevices(db: DatabaseWriter, accountId: string, by?: string) {
+// The account's devices changed, or the name of `renamed`, which every other device lists.
+export async function announceDevices(db: DatabaseWriter, accountId: string, renamed?: string) {
   for (const row of await listenersOf(db, accountId))
-    if (row.deviceId !== by) await db.patch(row._id, { named: Date.now() });
+    if (row.deviceId !== renamed) await db.patch(row._id, { named: Date.now() });
 }
 
 type Grant = ObjectType<typeof grant>;
