@@ -116,12 +116,22 @@ export async function post(
   token?: string,
   headers: Record<string, string> = {},
 ) {
+  return native(t, path, body, token, { Origin: origin, ...headers });
+}
+
+/** A request as an app sends it: without an `Origin` header, unlike a browser. */
+export async function native(
+  t: Backend,
+  path: string,
+  body: unknown,
+  token?: string,
+  headers: Record<string, string> = {},
+) {
   const target = token ? await as(t, token) : t;
   return target.fetch("/api/xenon/v1/accounts/" + path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Origin: origin,
       ...(token && { Authorization: "Bearer " + token }),
       ...headers,
     },

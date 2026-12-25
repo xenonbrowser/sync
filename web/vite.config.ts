@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import { thirdPartyLicenses } from "../third-party-licenses";
-import { hostedConnectPolicy, serviceOrigin } from "./src/hosted/origin";
+import { appleAssociation, hostedConnectPolicy, serviceOrigin } from "./src/hosted/origin";
 
 function resolveBasePath(raw?: string): string {
   const trimmed = raw?.trim();
@@ -24,8 +24,13 @@ function hostedPortal(mode: string): Plugin | null {
     if (!origin) throw new Error(`${name} must be an HTTPS origin of the accounts service`);
     return origin;
   });
+  const association = appleAssociation(process.env.XENON_APPLE_APP_ID);
   return {
     name: "xenon-hosted-portal",
+    generateBundle() {
+      if (association)
+        this.emitFile({ type: "asset", fileName: ".well-known/apple-app-site-association", source: association });
+    },
     transformIndexHtml: {
       order: "pre",
       handler: (html) =>

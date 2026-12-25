@@ -9,8 +9,9 @@ import Devices from "./pages/Devices";
 import Overview from "./pages/Overview";
 import Privacy from "./pages/Privacy";
 import Security from "./pages/Security";
-import SignIn, { FinishingSignIn } from "./pages/SignIn";
+import SignIn, { FinishingSignIn, ReturnToApp } from "./pages/SignIn";
 import HostedVault from "./pages/Vault";
+import { APP_CALLBACK_PATH } from "./oauth";
 import { useHostedSession } from "./session";
 
 const rootRoute = createRootRoute({
@@ -34,6 +35,12 @@ const signInRoute = createRoute({
   },
 });
 
+const appCallbackRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: APP_CALLBACK_PATH,
+  component: ReturnToApp,
+});
+
 const accountRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: "_account",
@@ -50,6 +57,7 @@ const page = (path: string, component: () => React.ReactNode) =>
 
 const routeTree = rootRoute.addChildren([
   signInRoute,
+  appCallbackRoute,
   accountRoute.addChildren([
     page("/", Overview),
     page("/vault", HostedVault),

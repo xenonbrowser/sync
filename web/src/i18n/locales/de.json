@@ -506,6 +506,8 @@
       "emailHint": "Funktioniert nur, wenn du diese Adresse in deinem Konto hinterlegt hast.",
       "emailSent": "Falls diese Adresse zu einem Konto gehört, ist ein Code unterwegs. Er gilt 10 Minuten. Nach ein paar Minuten keine E-Mail? Dann gehört diese Adresse wahrscheinlich zu keinem Konto.",
       "finishing": "Du wirst angemeldet…",
+      "returnToApp": "Zurück zu Xenon Browser",
+      "returnToAppHint": "Diese Seite kann die Anmeldung nicht abschließen. Schließe sie und versuche es in der App erneut.",
       "ended": {
         "signedOut": "Du hast dich abgemeldet.",
         "expired": "Deine Sitzung ist abgelaufen. Melde dich erneut an, um fortzufahren.",

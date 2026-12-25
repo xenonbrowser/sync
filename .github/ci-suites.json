@@ -79,6 +79,7 @@
       "suites": ["server", "extension", "hosted", "web", "conformance", "js"]
     },
     { "paths": ["web/src/vault/fixtures/extension-vectors.json"], "suites": ["extension", "web", "js"] },
+    { "paths": ["web/src/vault/fixtures/native-sign-in-v1.json"], "suites": ["hosted", "js"] },
     { "paths": ["web/src/crypto/fixtures/approval-vector.json"], "suites": ["server", "web", "js"] },
     { "paths": ["server/tests/**"], "suites": ["server", "hosted", "conformance"] },
     { "paths": ["server/**", "server/.*", "server/.*/**"], "suites": ["server"] },

@@ -395,6 +395,9 @@ async function attachOfflineAndSyntheticApi(context, serverPort, mode, blockedRe
 const HOSTED_ORIGIN = "https://accounts.design-check.test";
 const HOSTED_DEPLOYMENT = "https://deployment.design-check.test";
 const HOSTED_ACCOUNT = "A".repeat(43);
+// Every build gets the app, and only the portal's may name it in Apple's association file.
+const APPLE_APP = "ABC123TEST.test.example.browser";
+const APPLE_ASSOCIATION = ".well-known/apple-app-site-association";
 
 const HOSTED_STATES = {
   setup: { vault: "empty", kit: "none", enrolled: [], restorePoints: 0, email: true, passkeys: 1, providers: [] },
@@ -698,8 +701,11 @@ async function run() {
     try {
       execFileSync("pnpm", ["exec", "vite", "build", "--outDir", rootTmp], {
         cwd: WEB_DIR,
+        env: { ...process.env, XENON_APPLE_APP_ID: APPLE_APP },
         stdio: "pipe",
       });
+      if (existsSync(join(rootTmp, APPLE_ASSOCIATION)))
+        failures.push("[dashboard-build] the self-hosted dashboard holds Apple's association file");
 
       const rootServer = await startDashboardServer(rootTmp, "/");
       try {
@@ -1058,6 +1064,7 @@ async function run() {
               ...process.env,
               VITE_XENON_ACCOUNTS_URL: HOSTED_ORIGIN,
               VITE_XENON_DEPLOYMENT_URL: HOSTED_DEPLOYMENT,
+              XENON_APPLE_APP_ID: APPLE_APP,
             },
             stdio: "pipe",
           });
@@ -1076,6 +1083,13 @@ async function run() {
 
           const hostedServer = await startDashboardServer(hostedTmp, "/", { vercel: true });
           try {
+            const association = await fetch(`http://127.0.0.1:${hostedServer.port}/${APPLE_ASSOCIATION}`);
+            const served = [association.status, association.headers.get("content-type"), await association.text()];
+            if (
+              JSON.stringify(served) !==
+              JSON.stringify([200, "application/json", `{"webcredentials":{"apps":["${APPLE_APP}"]}}`])
+            )
+              failures.push(`[hosted-build] wrong answer for Apple's association file: ${served.join(" ")}`);
             const portal = (name, { state = "ready", page = "/", lang = "en", afterSignIn, ...rest } = {}) =>
               checkScenario({
                 name: `hosted-${name}`,
@@ -1099,6 +1113,17 @@ async function run() {
             await portal("sign-in-desktop-light", { page: null });
             await portal("sign-in-desktop-dark", { page: null, colorScheme: "dark" });
             await portal("sign-in-rtl-ar-desktop-light", { page: null, lang: "ar" });
+            for (const [name, options] of [
+              ["desktop-dark", { colorScheme: "dark" }],
+              ["rtl-ar-desktop-light", { lang: "ar" }],
+              ["long-de-desktop-light", { lang: "de" }],
+              ...VIEWPORT_MATRIX.map(({ id }) => [`${id}-light`, { viewportId: id }]),
+            ])
+              await portal(`return-to-app-${name}`, {
+                page: null,
+                path: "/oauth/app?convexAuthCode=synthetic",
+                ...options,
+              });
             await portal("setup-desktop-dark", { state: "setup", colorScheme: "dark" });
             // The browser keeps the old page until the first frame. An empty one is a flash.
             for (const lang of ["en", "ar"])

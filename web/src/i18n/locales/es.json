@@ -506,6 +506,8 @@
       "emailHint": "Solo funciona si añadiste esta dirección a tu cuenta.",
       "emailSent": "Si esta dirección está en una cuenta, el código ya está en camino. Vale durante 10 minutos. ¿No llega el correo tras unos minutos? Es probable que esta dirección no esté en ninguna cuenta.",
       "finishing": "Iniciando sesión…",
+      "returnToApp": "Vuelve a Xenon Browser",
+      "returnToAppHint": "Esta página no puede completar el inicio de sesión. Ciérrala e inténtalo de nuevo en la aplicación.",
       "ended": {
         "signedOut": "Has cerrado la sesión.",
         "expired": "Tu sesión terminó. Vuelve a iniciar sesión para continuar.",

@@ -951,6 +951,27 @@ describe("Xenon Account portal", () => {
     expect(stored).not.toContain("st-1");
   });
 
+  it.each(["?convexAuthCode=app-ticket", "?convexAuthCode=app-ticket&flow=flow-1", "?convexAuthError=access_denied"])(
+    "sends an app's sign-in that ended in the browser back to the app without using it (%s)",
+    async (query) => {
+      const pending = JSON.stringify({ provider: "github", state: "st-1" });
+      sessionStorage.setItem("xenon.oauth.pending", pending);
+      const sent = vi.spyOn(BroadcastChannel.prototype, "postMessage");
+      const closed = vi.spyOn(window, "close").mockImplementation(() => undefined);
+
+      renderPortal(`/oauth/app${query}`);
+      await screen.findByRole("heading", { name: "Go back to Xenon Browser" });
+
+      expect(window.location.pathname + window.location.search).toBe("/oauth/app");
+      expect(document.body.textContent).not.toContain("app-ticket");
+      expect(callsTo("oauth/finish")).toEqual([]);
+      expect(sent).not.toHaveBeenCalled();
+      expect(closed).not.toHaveBeenCalled();
+      // The portal's own sign-in in this tab is still waiting, and nothing else was stored.
+      expect({ ...sessionStorage }).toEqual({ "xenon.oauth.pending": pending });
+    },
+  );
+
   it("manages a standalone social account on Security, enforces the last-method guard, and links/disconnects a provider", async () => {
     let providers: Array<"apple" | "google" | "github"> = ["apple"];
     live.inventory = () => inventory({ passkeys: [], providers });

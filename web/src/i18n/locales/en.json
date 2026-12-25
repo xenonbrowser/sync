@@ -506,6 +506,8 @@
       "emailHint": "Only works if you added this address to your account.",
       "emailSent": "If this address is on an account, a code is on its way. It works for 10 minutes. No email after a few minutes? Then this address is probably not on an account.",
       "finishing": "Signing you in…",
+      "returnToApp": "Go back to Xenon Browser",
+      "returnToAppHint": "This page can't finish signing you in. Close it and try again in the app.",
       "ended": {
         "signedOut": "You signed out.",
         "expired": "Your session ended. Sign in again to continue.",

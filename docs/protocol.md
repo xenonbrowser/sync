@@ -1703,7 +1703,7 @@ Every path takes `POST` except `methods`, a `GET` with no session.
 | `passkeys/begin` | Only `accountId`, with a fresh strong session (passkey or social login from the last five minutes; a social login proves a new round trip with the linked provider, not that a credential was entered again, see [encryption §10.1](encryption.md#hosted-account-implementation)) | WebAuthn creation options for another passkey on this account. 409 `passkey_limit` at 10 passkeys. |
 | `passkeys/remove` | `accountId` and `passkeyId`, with a fresh strong session | Empty object. Ends every other session of the account and keeps the caller's. 409 `last` if removing it would leave zero strong sign-in methods (passkeys + social providers), and no session ends. Another account's passkey is refused with 401. |
 | `finish` | The WebAuthn public-key credential JSON, including client data | `accountId`, ES256 JWT `token`, `expiresAt`, `method`, `scope: "manage"`, and `renewAt` for a passkey or social sign-in. No refresh token: a session ends at `expiresAt` unless `renew` replaced it, and the client signs in again. A web client keeps the token in memory and may keep it in the tab's `sessionStorage` so a refresh stays signed in; never in `localStorage`, a cookie or a URL. The same holds for the last inventory and profile it received, which it drops with the session. Finishing a `passkeys/begin` ceremony opens no session and returns an empty object. |
-| `oauth/begin` | `provider` (`apple`, `google`, or `github`), `redirectTo` (must match the configured RP origin), and optional `reauth` | `redirect` URL and ephemeral `state` for PKCE authorization against `/oauth/<provider>/callback`. With `reauth`, Google's URL carries `prompt=login`, a request the provider may ignore: the provider can answer from its existing browser session, so a social re-authentication does not prove a credential was entered again. 503 `unavailable` when that provider is not configured. |
+| `oauth/begin` | `provider` (`apple`, `google`, or `github`), `redirectTo` (must match the configured RP origin: `/sign-in` for the portal, `/oauth/app` for [Xenon Browser](#sign-in-in-xenon-browser)), and optional `reauth` | `redirect` URL and ephemeral `state` for PKCE authorization against `/oauth/<provider>/callback`. With `reauth`, Google's URL carries `prompt=login`, a request the provider may ignore: the provider can answer from its existing browser session, so a social re-authentication does not prove a credential was entered again. 503 `unavailable` when that provider is not configured. |
 | `oauth/finish` | `provider`, one-time `code` (returned as `convexAuthCode` on `redirectTo`; errors arrive as `convexAuthError`), `state`, optional `mode` (`signIn`, `link`, or `reauth`), and `accountId` with a live session for `link` (fresh) or `reauth` | Sign-in or re-auth returns the `finish` session fields (`method` set to the provider). Linking returns an empty object. 403 `closed` on new signup when registration is off; 409 `conflict` if already linked to another account. |
 | `oauth/remove` | `accountId` and `provider`, with a fresh strong session | Empty object. Ends every other session of the account and keeps the caller's. 409 `last` if removing it would leave zero strong sign-in methods, and no session ends. |
 | `handoff/begin` | `accountId` and `verifier`, the lowercase hex SHA-256 of an installed client's secret, with any live session except one opened by a handoff | Empty object. The holder of that secret can open one session within two minutes, while this session is live. A `verifier` already waiting is refused with 401. |
@@ -1741,6 +1741,78 @@ identical `finish` request if its challenge is still valid. For an expired
 challenge or a rejected proof, restart the ceremony. If a registration
 response was lost, try discoverable sign-in first. Never replay an
 enrollment with an unknown outcome or assume it created a vault.
+
+#### Sign-in in Xenon Browser
+
+Xenon Browser is its own account client. It calls the paths above itself,
+without an `Origin` header, and holds the session `finish`, `oauth/finish` or
+`email/finish` returns. A passkey or social sign-in gives it the same strong
+session the portal gets, for the same calls, so it needs no
+[handoff](#hosted-portal-handoff). `methods` says which providers and whether
+email to offer. The app keeps the token out of logs, URLs and synced data.
+
+**Passkey.** `begin` with `register` or `login`, or `passkeys/begin`, returns
+the options for AuthenticationServices. The relying party ID is the account
+host, and the app's `webcredentials:<account host>` entitlement lets it use
+that host ([deployment](deployment.md#xenon-browser-sign-in)). `finish` takes the
+credential as WebAuthn JSON: `id`, `rawId`, `type`, `clientExtensionResults`
+(an empty object if there are none) and `response`. The client data stays as
+the system made it, with `https://<account host>` as its origin.
+
+**Apple, Google and GitHub.** All three work the same way. Sign in with
+Apple's own sheet is not used: its token is not a one-time code of this flow.
+
+1. The app calls `oauth/begin` with the `provider` and
+   `redirectTo: "https://<account host>/oauth/app"`. That path is fixed. It
+   keeps the returned `state` in memory, bound to this attempt, and never puts
+   it in a URL, a log or storage.
+2. It opens `redirect` in an `ASWebAuthenticationSession` with the callback
+   `.https(host: "<account host>", path: "/oauth/app")`. Apple gives such a
+   callback only to an app that the host names in its association file. A
+   custom scheme is not used, because another app can claim one, and
+   `oauth/begin` refuses it.
+3. The system returns the callback address to the app without loading it. It
+   carries either `convexAuthCode` or `convexAuthError`, and never `state`.
+4. The app calls `oauth/finish` with the `provider`, that code and the `state`
+   it kept. To link, it adds `mode: "link"`, `accountId` and a fresh strong
+   session. To confirm a recent sign-in it sends `reauth: true` in step 1, then
+   `mode: "reauth"`, `accountId` and its live session here. The new session
+   replaces the old one in the app.
+
+The person has 10 minutes at the provider. The code then works once, for two
+minutes, and only with the `state` of the same `oauth/begin`.
+
+| What happened | What the app gets |
+| --- | --- |
+| The person closed the sheet | `canceledLogin` from the system and no address. Drop the `state`. |
+| The person declined at the provider | `convexAuthError=access_denied` |
+| More than 10 minutes at the provider | `convexAuthError=expired` |
+| The provider's answer could not be verified | `convexAuthError=oauth_error` |
+| A provider answer is used twice | A page of the service that says so. It never returns to the app; the person closes it. |
+| The code is used twice, is older than two minutes or comes with another `state` | 401 `denied` from `oauth/finish`. A wrong `state` does not spend the code. |
+| `redirectTo` is on another origin or scheme | 401 `denied` from `oauth/begin` |
+| `reauth` with an identity that is not linked to the account | 401 `denied`. The old session stays. |
+| `link` with an identity of another account, or a second one of the same provider | 409 `conflict` |
+| Registration is closed and nobody has this identity | 403 `closed` from `oauth/finish`, or from `begin` with `register`. The code is spent. |
+| No room for another account or session | 409 `capacity` |
+| Too many requests | 429 `limited` |
+| The provider is not configured | 503 `unavailable` from `oauth/begin` |
+
+To try again after any of these except 429, the app starts over at
+`oauth/begin`. A 429 spent nothing, so the same call can be repeated later. The
+app shows its own words for a known error and never the text of the address.
+
+**Email.** `email/begin` and `email/finish` need no browser and work as for
+every client. The session is weaker, as described above.
+
+**The callback in a browser.** `/oauth/app` is also a page of the portal, for
+an address that reaches a browser after all. It removes the code or the error
+from the address, asks the person to go back to the app and calls nothing. It
+does not use, show or pass on the code, which is worthless without the `state`
+in the app. Only the portal's own callback `/sign-in` finishes a sign-in there.
+
+[Recorded requests and replies](testing.md#native-sign-in-examples) cover each
+method and most of these errors.
 
 #### Live account state, name and picture
 

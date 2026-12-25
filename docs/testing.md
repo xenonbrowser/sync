@@ -113,6 +113,12 @@ public Convex functions, and the vault tests run the pairing traces
 shared reservations, ownership, tie ordering across pages, listener fencing
 and long histories. They read the subscription query at commit boundaries.
 
+[Native sign-in tests](../hosted/tests/native.test.ts) play the
+[recorded examples](#native-sign-in-examples) without an `Origin` header, for
+Apple, Google and GitHub. Fake providers check the PKCE verifier, and their
+answers pass through the real callback of each `@convex-dev/auth` component.
+They also show that such a session may make every call that needs a strong one.
+
 [Email tests](../hosted/tests/email.test.ts) replace Resend with a fake
 transport that records each message, optionally before failing, so no mail
 is sent. They cover both signup paths, uniform replies, attempt and live-code
@@ -443,3 +449,29 @@ The production compatibility suite must drive the same cases through each
 [provider combination](architecture.md#profile-capabilities) and exercise
 real transactions, subscription loss, cleanup and restart. This harness
 does not start a service, provision accounts or change either client.
+
+### Native sign-in examples
+
+[native-sign-in-v1.json](../web/src/vault/fixtures/native-sign-in-v1.json) sits
+next to the [portable vectors](#portable-sync-vectors) and records how Xenon
+Browser signs in ([protocol §18.2](protocol.md#sign-in-in-xenon-browser)). All of
+it is synthetic. `hosted/tests/native.test.ts` plays every case against the real
+service, so a changed request or reply fails there. The Swift client can answer
+its own requests from the same file. Reject an unknown `schema`.
+
+Each case is independent and starts with no accounts. `registration` says
+whether signup is open. Its `steps` run in order:
+
+| Step | Meaning |
+| --- | --- |
+| `path` | A POST of `body` to `basePath` + `path`, with `token` as the bearer token when given. `status` and `reply` are the answer. No request has an `Origin` header. |
+| `open` | The app opens this address in the system's sign-in sheet. `as` is the identity that approves, or null when the person declines. `returns` is the callback address the app receives. |
+| `mail` | The service sent `code` to this address. |
+| `wait` | This many milliseconds pass. |
+
+`issued` names the reply fields whose values the service makes up. A live run
+replaces each such value wherever it appears later; all else must match exactly.
+In a step with `credential`, the authenticator makes `response` from the
+`challenge`, so only its fields are fixed. Cases that start with `social` are
+written for GitHub. Apple and Google differ in the `provider`, the session's
+`method` and the `redirect` address.

@@ -33,6 +33,15 @@ describe("Vercel configuration of the account portal", () => {
     expect(respond("/assets/missing.js").file).toBeNull();
   });
 
+  it("answers Apple's association file as JSON, and with 404 rather than the page when the build has none", () => {
+    const path = "/.well-known/apple-app-site-association";
+    expect(respond(path).file).toBeNull();
+    const served = vercelResponse(path, (file) => file === path);
+    expect(served.file).toBe(path);
+    expect(served.headers["content-type"]).toBe("application/json");
+    expect(respond("/").headers["content-type"]).toBeUndefined();
+  });
+
   it("never caches the page and caches fingerprinted assets for a year", () => {
     expect(respond("/devices").headers["cache-control"]).toBe("no-store");
     expect(respond("/LICENSE").headers["cache-control"]).toBe("no-store");

@@ -506,6 +506,8 @@
       "emailHint": "Fonctionne seulement si vous avez ajouté cette adresse à votre compte.",
       "emailSent": "Si cette adresse est liée à un compte, un code est en route. Il est valable 10 minutes. Pas d'e-mail après quelques minutes ? Cette adresse n'est probablement liée à aucun compte.",
       "finishing": "Connexion en cours…",
+      "returnToApp": "Retournez dans Xenon Browser",
+      "returnToAppHint": "Cette page ne peut pas terminer la connexion. Fermez-la et réessayez dans l'application.",
       "ended": {
         "signedOut": "Vous êtes déconnecté.",
         "expired": "Votre session a pris fin. Reconnectez-vous pour continuer.",
