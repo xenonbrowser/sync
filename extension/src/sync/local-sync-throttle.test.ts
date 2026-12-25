@@ -23,11 +23,13 @@ const downloadChangesMock = vi.fn(
   }),
 );
 
+let profile: "hosted" | undefined;
 vi.mock("../storage/db", () => ({
   getPendingOperations: vi.fn(async () => []),
   getAppliedOperationIds: vi.fn(async () => new Set()),
   getDevice: vi.fn(async () => ({
     id: "self",
+    profile,
     serverUrl: "https://example.test",
     deviceId: "device-1",
     userId: "user-1",
@@ -117,6 +119,7 @@ describe("scheduleLocalSync", () => {
     resetLocalSyncStateForTesting();
     resetDownloadSkipStateForTesting();
     wsConnected = false;
+    profile = undefined;
     downloadChangesMock.mockClear();
   });
   afterEach(() => vi.useRealTimers());
@@ -142,6 +145,12 @@ describe("scheduleLocalSync", () => {
     scheduleLocalSync();
     await vi.advanceTimersByTimeAsync(600);
     expect(cycles()).toBe(before + 1);
+  });
+
+  it("sends a Xenon Account's tabs less often, since each of its syncs is billed", async () => {
+    profile = "hosted";
+    await runSyncCycle();
+    expect(getLocalSyncIntervalForTesting()).toBe(30_000);
   });
 
   it("backs off the tab interval after sustained empty cycles, recovers on activity", async () => {

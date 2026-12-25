@@ -167,7 +167,7 @@ test("oversize, disallowed and plaintext records consume no sequence, quota or n
   expect(result?.rejected).toHaveLength(operations.length);
   expect(await appended(t, { ...a, operations: Array(17).fill(op) })).toBeNull();
   const signal = await t.query(api.live.watch, { ...b, listener });
-  expect(signal).toEqual({ head: 0, tab: null });
+  expect(signal).toEqual({ head: 0, tab: null, requests: [] });
   expect((await t.query(api.sync.usage, b))?.used).toBe(0);
   const rows = await stored(t);
   expect(JSON.stringify([signal, rows, result, logs.map((spy) => spy.mock.calls)])).not.toContain(marker);
@@ -219,10 +219,10 @@ test("simultaneous edits have stable tie ordering across page and snapshot bound
   expect(
     (await t.query(api.sync.changes, { ...a, cursor: page!.nextCursor }))?.operations.map((o) => o.serverCursor),
   ).toEqual([9, 10]);
-  expect(await compact({ t, a, b }, 10)).toBe(8);
+  expect(await compact({ t, a, b }, 8)).toBe(8);
   const first = (await t.query(api.sync.readSnapshot, b))!;
   expect(first.objects).toHaveLength(4);
-  expect(await t.mutation(api.sync.compact, a)).toBe(10);
+  expect(await compact({ t, a, b }, 10)).toBe(10);
   expect(
     await t.query(api.sync.readSnapshot, { ...b, afterId: first.nextId!, floor: first.snapshotCursor }),
   ).toBeNull();
@@ -316,6 +316,28 @@ test("replacing the listener discards a full slot and fences a delayed close", a
   expect(results.filter(Boolean)).toHaveLength(1);
 });
 
+test("a sent tab counts as delivered only once its receiver collected it", async () => {
+  const { t, a, b } = await setup();
+  const listener = (await t.mutation(api.live.open, b))!;
+  const send = async () => {
+    const id = randomUUID();
+    expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, id, envelope: envelope() })).toBe("delivered");
+    return (last: boolean, by = a) => t.mutation(api.live.settle, { ...by, target: b.deviceId, id, last });
+  };
+  let settle = await send();
+  expect(await settle(false)).toBe("waiting");
+  expect(await settle(true, b)).toBe("unavailable");
+  expect(await t.mutation(api.live.take, { ...b, listener })).not.toBeNull();
+  expect(await settle(true)).toBe("delivered");
+  // One nobody collected is withdrawn, so it cannot open after the sender was told.
+  settle = await send();
+  expect(await settle(true)).toBe("unavailable");
+  expect(await t.mutation(api.live.take, { ...b, listener })).toBeNull();
+  settle = await send();
+  await t.mutation(api.live.open, b);
+  expect(await settle(false)).toBe("unavailable");
+});
+
 test("renewing the listener cannot extend frame expiry or revive a dead connection", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const { t, a, b } = await setup();
@@ -328,15 +350,15 @@ test("renewing the listener cannot extend frame expiry or revive a dead connecti
   vi.setSystemTime(expiry - 10000);
   expect(await t.mutation(api.live.renew, { ...b, listener })).toBe(true);
   vi.setSystemTime(expiry);
-  expect(await t.query(api.live.watch, { ...b, listener })).toEqual({ head: 0, tab: null });
-  await t.mutation(internal.live.sweep, {});
+  expect(await t.query(api.live.watch, { ...b, listener })).toEqual({ head: 0, tab: null, requests: [] });
+  await t.mutation(internal.accounts.sweep, {});
   expect(JSON.stringify(await stored(t))).not.toContain(frame.ciphertext);
-  vi.setSystemTime(expiry + 30000);
+  vi.setSystemTime(expiry + 5 * 60_000);
   expect(await t.mutation(api.live.renew, { ...b, listener })).toBe(false);
   expect(await t.mutation(api.live.send, { ...a, target: b.deviceId, id: randomUUID(), envelope: frame })).toBe(
     "unavailable",
   );
-  await t.mutation(internal.live.sweep, {});
+  await t.mutation(internal.accounts.sweep, {});
   expect(await t.run(({ db }) => db.get(listener))).toBeNull();
 });
 
@@ -429,8 +451,7 @@ test("snapshot recovery keeps the only encrypted URL update after eight unrelate
   const edits = Array.from({ length: 9 }, (_, i) => operation(i + 2, "bookmark", "update", create.objectId));
   const ops = [create, ...edits];
   expect((await appended(t, { ...a, operations: ops }))?.accepted).toHaveLength(ops.length);
-  expect(await compact({ t, a, b }, 10)).toBe(8);
-  expect(await t.mutation(api.sync.compact, a)).toBe(10);
+  for (const cursor of [8, 10]) expect(await compact({ t, a, b }, cursor)).toBe(cursor);
   const snapshot = await t.query(api.sync.readSnapshot, b);
   expect(snapshot?.objects[0].layers.map((row) => row.payload)).toEqual(ops.map((op) => op.payload));
 });
@@ -442,8 +463,7 @@ test("long opaque histories page without gaps and release their charge on replac
   const ops = [first, ...Array.from({ length: 26 }, (_, i) => operation(i + 2, "bookmark", "update", first.objectId))];
   for (const batch of [ops.slice(0, 16), ops.slice(16)])
     expect((await appended(t, { ...a, operations: batch }))?.accepted).toHaveLength(batch.length);
-  await compact({ t, a, b }, ops.length);
-  for (const floor of [16, 24, 27]) expect(await t.mutation(api.sync.compact, a)).toBe(floor);
+  for (const cursor of [8, 16, 24, 27]) expect(await compact({ t, a, b }, cursor)).toBe(cursor);
   const page = (await t.query(api.sync.readSnapshot, b))!;
   const object = page.objects[0];
   expect(object.hasEarlier).toBe(true);
@@ -481,8 +501,7 @@ test.each(["delete first", "edit first"])(
     if (order === "edit first") writes.reverse();
     await appended(t, { ...a, operations: [base, ...filler] });
     for (const request of writes) expect((await appended(t, request))?.accepted).toHaveLength(1);
-    expect(await compact({ t, a, b }, 9)).toBe(8);
-    expect(await t.mutation(api.sync.compact, a)).toBe(9);
+    for (const cursor of [8, 9]) expect(await compact({ t, a, b }, cursor)).toBe(cursor);
     const first = (await t.query(api.sync.readSnapshot, b))!;
     const last = (await t.query(api.sync.readSnapshot, { ...b, afterId: first.nextId!, floor: 9 }))!;
     const item = [...first.objects, ...last.objects].find((row) => row.objectId === base.objectId)!;
@@ -500,9 +519,7 @@ test("a decisive bookmark delete fences higher ordered spilled moves before swee
   }));
   const ops = [create, ...moves];
   for (const batch of [ops.slice(0, 16), ops.slice(16)]) await appended(t, { ...a, operations: batch });
-  await compact({ t, a, b }, 20);
-  await t.mutation(api.sync.compact, a);
-  await t.mutation(api.sync.compact, a);
+  for (const cursor of [8, 16, 20]) await compact({ t, a, b }, cursor);
   const lookup = { ...b, objectId: create.objectId };
   expect((await t.query(api.sync.earlier, { ...lookup, floor: 20 }))?.layers).toHaveLength(2);
   const remove = { ...operation(1, "bookmark", "delete", create.objectId), lamportTimestamp: 2 };

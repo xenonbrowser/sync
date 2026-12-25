@@ -28,6 +28,8 @@ const scheduledMs = 20 * hourMs;
 const liveStages = 2;
 const maxChunks = 64;
 const batch = 16;
+// The sweep runs every 15 minutes, and this many cost it no more calls than one.
+const scanSize = 240;
 const chunkBytes = () => limit("CHUNK_BYTES", 1024 * 1024, 4 * 1024 * 1024);
 export const pointBytes = () => limit("ACCOUNT_POINT_BYTES", 10 * 1024 * 1024);
 export const maxPoints = () => limit("ACCOUNT_POINTS", 50, 1000);
@@ -634,7 +636,7 @@ async function orphans(db: DatabaseWriter, storage: StorageWriter, now: number) 
   const rows = await db.system
     .query("_storage")
     .withIndex("by_creation_time", (q) => q.gt("_creationTime", after).lt("_creationTime", now - graceMs))
-    .take(batch);
+    .take(scanSize);
   for (const { _id } of rows) {
     const used =
       (await db
@@ -647,7 +649,7 @@ async function orphans(db: DatabaseWriter, storage: StorageWriter, now: number) 
         .first());
     if (!used) await discard(storage, _id);
   }
-  await advance(db, "orphans", rows.length === batch ? rows.at(-1)!._creationTime : 0);
+  await advance(db, "orphans", rows.length === scanSize ? rows.at(-1)!._creationTime : 0);
 }
 
 export const sweep = internalMutation({

@@ -24,6 +24,7 @@ import {
   reserveSequenceBatch,
   tickLamportClock,
   type PendingOperationRecord,
+  type SyncStateRecord,
 } from "../storage/db";
 import { createSdekResolver } from "../hosted/crypto";
 import { HOSTED_UPLOAD_BATCH } from "../hosted/replication";
@@ -41,6 +42,7 @@ import {
 import { isConnected as isWebSocketConnected } from "../api/websocket";
 import { isBulkContainer } from "./bulk-container";
 import type {
+  DownloadResponse,
   HeldReason,
   BookmarkPayload,
   LocalOperation,
@@ -380,6 +382,7 @@ export async function uploadPending(): Promise<boolean> {
     // the same call should send them.
     let reissued = false;
     let heldBy: HeldReason | undefined;
+    let own: DownloadResponse | undefined;
     try {
       const response = await uploadOperations(
         retryable.map((p) => p.operation),
@@ -438,6 +441,8 @@ export async function uploadPending(): Promise<boolean> {
       }
       await requeueInFlightRecords(recordsOf(response.held));
       heldBy = response.heldBy;
+      own = response.own;
+      if (resolved.length > 0 && !own) uploadedUnfetched = true;
     } catch (err) {
       // The server never judged these individually: requeue without
       // counting an attempt.
@@ -445,6 +450,7 @@ export async function uploadPending(): Promise<boolean> {
       throw err;
     }
 
+    if (own) await applyPage(own, await getSyncState(), await stillConnected(device!));
     if (heldBy) throw new UploadHeldError(heldBy);
     if (!progressed) return false;
     if (pending.length < batchLimit && !reissued) return false;
@@ -548,12 +554,113 @@ async function decryptWithResolver(
   }
 }
 
+/** Applies one page and moves the cursor past it. Returns whether it held
+ * anything new. */
+async function applyPage(response: DownloadResponse, state: SyncStateRecord, device: DeviceRecord): Promise<boolean> {
+  let sinceYield = 0;
+  const resolveSdek = createSdekResolver(device);
+
+  cycleMovedOps += response.operations.length;
+  for (const op of response.operations) {
+    if (op.objectType !== "historyVisit") cycleMovedSignificantOps++;
+  }
+
+  // docs/protocol.md §4.2: receiving operations moves the clock past them,
+  // before any is applied. Otherwise an edit made right after a remote
+  // change shows up could carry an older timestamp than that change, lose
+  // to it on every other device, and leave the devices disagreeing.
+  const newestReceived = response.operations.reduce((max, op) => Math.max(max, op.lamportTimestamp), 0);
+  if (newestReceived > 0) await tickLamportClock(newestReceived);
+
+  const alreadyApplied = await getAppliedOperationIds(response.operations.map((op) => op.operationId));
+
+  let appliedBuffer: string[] = [];
+  const flushAppliedBuffer = async () => {
+    if (appliedBuffer.length === 0) return;
+    await markAppliedBatch(appliedBuffer);
+    appliedBuffer = [];
+  };
+  const markApplied = async (operationId: string) => {
+    appliedBuffer.push(operationId);
+    if (appliedBuffer.length >= MARK_APPLIED_CHUNK) await flushAppliedBuffer();
+  };
+
+  const batchBuffers = new Map<ObjectType, DecryptedItem[]>();
+  const flushBatchBuffer = async (objectType: ObjectType) => {
+    const items = batchBuffers.get(objectType);
+    if (!items || items.length === 0) return;
+    batchBuffers.set(objectType, []);
+    await batchAppliers.get(objectType)!(items);
+    for (const { op } of items) await markApplied(op.operationId);
+  };
+  const flushAllBatchBuffers = async () => {
+    for (const objectType of batchBuffers.keys()) {
+      await flushBatchBuffer(objectType);
+    }
+  };
+
+  for (const op of response.operations) {
+    if (alreadyApplied.has(op.operationId)) continue;
+
+    // Own history echoes would be discarded by the applier anyway, so skip
+    // the decrypt. Other types' echoes still go through LWW bookkeeping.
+    if (op.objectType === "historyVisit" && op.deviceId === device.deviceId) {
+      await markApplied(op.operationId);
+      continue;
+    }
+
+    let decrypted;
+    try {
+      decrypted = await decryptWithResolver(op, resolveSdek, isHosted(device));
+    } catch (err) {
+      // Everything before this operation was applied; record that so the
+      // retry (this page is re-downloaded, since its cursor is never
+      // persisted) doesn't apply it twice. This operation and everything
+      // after it stay unmarked.
+      if (err instanceof UnsupportedEnvelopeVersionError || err instanceof UnreadableRecordError) {
+        await flushAllBatchBuffers();
+        await flushAppliedBuffer();
+      }
+      throw err;
+    }
+    if (++sinceYield >= CRYPTO_YIELD_CHUNK) {
+      sinceYield = 0;
+      await yieldToEventLoop();
+      await stillConnected(device);
+    }
+    if (!decrypted) {
+      await markApplied(op.operationId);
+      continue;
+    }
+
+    if (batchAppliers.has(op.objectType)) {
+      const buffer = pushToGroup(batchBuffers, { op, payload: decrypted.payload });
+      // Same crash window as the per-op path, so flushed on the same cadence.
+      if (buffer.length >= MARK_APPLIED_CHUNK) await flushBatchBuffer(op.objectType);
+      continue;
+    }
+
+    await dispatchToApplier(op, decrypted.payload);
+    await markApplied(op.operationId);
+  }
+  await flushAllBatchBuffers();
+  await flushAppliedBuffer();
+
+  // An empty page with an unchanged cursor carries nothing new, so idle
+  // ticks don't write IndexedDB. A moved cursor is always persisted.
+  if (response.operations.length === 0 && response.nextCursor === state.cursor) return false;
+  // Not `{ ...state }`: applying a page can take a while, and operations
+  // captured meanwhile have advanced the device sequence since `state`
+  // was read. Only the cursor is ours to write.
+  await updateSyncState({ cursor: response.nextCursor, lastSyncAt: new Date().toISOString() }, device.deviceId);
+  return true;
+}
+
 /** Returns true when the page budget ran out with more still available. */
 export async function downloadAndApply(): Promise<boolean> {
   let device = await getDevice();
   if (!device) return false;
 
-  let sinceYield = 0;
   // One snapshot per call: a cursor still stale right after a snapshot
   // (compaction race) must not trigger a snapshot on every page.
   let snapshotTaken = false;
@@ -587,105 +694,11 @@ export async function downloadAndApply(): Promise<boolean> {
     }
 
     device = await stillConnected(device);
-    const resolveSdek = createSdekResolver(device);
-
-    cycleMovedOps += response.operations.length;
-    for (const op of response.operations) {
-      if (op.objectType !== "historyVisit") cycleMovedSignificantOps++;
-    }
-
-    // docs/protocol.md §4.2: receiving operations moves the clock past them,
-    // before any is applied. Otherwise an edit made right after a remote
-    // change shows up could carry an older timestamp than that change, lose
-    // to it on every other device, and leave the devices disagreeing.
-    const newestReceived = response.operations.reduce((max, op) => Math.max(max, op.lamportTimestamp), 0);
-    if (newestReceived > 0) await tickLamportClock(newestReceived);
-
-    const alreadyApplied = await getAppliedOperationIds(response.operations.map((op) => op.operationId));
-
-    let appliedBuffer: string[] = [];
-    const flushAppliedBuffer = async () => {
-      if (appliedBuffer.length === 0) return;
-      await markAppliedBatch(appliedBuffer);
-      appliedBuffer = [];
-    };
-    const markApplied = async (operationId: string) => {
-      appliedBuffer.push(operationId);
-      if (appliedBuffer.length >= MARK_APPLIED_CHUNK) await flushAppliedBuffer();
-    };
-
-    const batchBuffers = new Map<ObjectType, DecryptedItem[]>();
-    const flushBatchBuffer = async (objectType: ObjectType) => {
-      const items = batchBuffers.get(objectType);
-      if (!items || items.length === 0) return;
-      batchBuffers.set(objectType, []);
-      await batchAppliers.get(objectType)!(items);
-      for (const { op } of items) await markApplied(op.operationId);
-    };
-    const flushAllBatchBuffers = async () => {
-      for (const objectType of batchBuffers.keys()) {
-        await flushBatchBuffer(objectType);
-      }
-    };
-
-    for (const op of response.operations) {
-      if (alreadyApplied.has(op.operationId)) continue;
-
-      // Own history echoes would be discarded by the applier anyway, so skip
-      // the decrypt. Other types' echoes still go through LWW bookkeeping.
-      if (op.objectType === "historyVisit" && op.deviceId === device.deviceId) {
-        await markApplied(op.operationId);
-        continue;
-      }
-
-      let decrypted;
-      try {
-        decrypted = await decryptWithResolver(op, resolveSdek, isHosted(device));
-      } catch (err) {
-        // Everything before this operation was applied; record that so the
-        // retry (this page is re-downloaded, since its cursor is never
-        // persisted) doesn't apply it twice. This operation and everything
-        // after it stay unmarked.
-        if (err instanceof UnsupportedEnvelopeVersionError || err instanceof UnreadableRecordError) {
-          await flushAllBatchBuffers();
-          await flushAppliedBuffer();
-        }
-        throw err;
-      }
-      if (++sinceYield >= CRYPTO_YIELD_CHUNK) {
-        sinceYield = 0;
-        await yieldToEventLoop();
-        await stillConnected(device);
-      }
-      if (!decrypted) {
-        await markApplied(op.operationId);
-        continue;
-      }
-
-      if (batchAppliers.has(op.objectType)) {
-        const buffer = pushToGroup(batchBuffers, { op, payload: decrypted.payload });
-        // Same crash window as the per-op path, so flushed on the same cadence.
-        if (buffer.length >= MARK_APPLIED_CHUNK) await flushBatchBuffer(op.objectType);
-        continue;
-      }
-
-      await dispatchToApplier(op, decrypted.payload);
-      await markApplied(op.operationId);
-    }
-    await flushAllBatchBuffers();
-    await flushAppliedBuffer();
-
-    // An empty page with an unchanged cursor carries nothing new, so idle
-    // ticks don't write IndexedDB. A moved cursor is always persisted.
-    if (response.operations.length > 0 || response.nextCursor !== state.cursor) {
-      // Not `{ ...state }`: applying a page can take a while, and operations
-      // captured meanwhile have advanced the device sequence since `state`
-      // was read. Only the cursor is ours to write.
-      await updateSyncState({ cursor: response.nextCursor, lastSyncAt: new Date().toISOString() }, device.deviceId);
-      if (isHosted(device)) await acknowledgeChanges(device, response.nextCursor);
-    } else if (isHosted(device)) {
+    const moved = await applyPage(response, state, device);
+    if (isHosted(device)) {
+      if (moved && !response.hasMore) await acknowledgeChanges(device, response.nextCursor);
       // The popup shows when the account last confirmed this browser is current.
-      await updateSyncState({ lastSyncAt: new Date().toISOString() }, device.deviceId);
+      if (!moved) await updateSyncState({ lastSyncAt: new Date().toISOString() }, device.deviceId);
     }
 
     if (!response.hasMore) return false;
@@ -920,6 +933,9 @@ let cycleMovedOps = 0;
 // would keep syncing at the minimum interval indefinitely.
 let cycleMovedSignificantOps = 0;
 
+// Whether this run sent changes that it has not applied as the account's yet.
+let uploadedUnfetched = false;
+
 let syncInFlight = false;
 
 // A trigger that arrives mid-cycle reruns the cycle once it finishes rather
@@ -1005,8 +1021,10 @@ export async function runSyncCycle(): Promise<void> {
       rerunRequested = false;
       cycleMovedOps = 0;
       cycleMovedSignificantOps = 0;
+      uploadedUnfetched = false;
       emitStatus("syncing");
       const device = await getDevice();
+      tabPace = isHosted(device) ? HOSTED_TAB_PACE : TAB_PACE;
       const deviceId = device?.deviceId;
       try {
         // Held uploads don't keep the account's changes from this browser.
@@ -1017,7 +1035,7 @@ export async function runSyncCycle(): Promise<void> {
           return false;
         });
         // A hosted account shows a device as in sync once it confirmed its own changes too.
-        const confirms = cycleMovedOps > 0 && !!device && isHosted(device);
+        const confirms = uploadedUnfetched && isHosted(device);
         let moreDownload = false;
         if (!moreUpload && !confirms && (await countPendingOperations()) === 0 && shouldSkipDownload()) {
           emitStatus("idle");
@@ -1138,9 +1156,11 @@ const SYNC_SPACING_MS = 500;
 // would keep it syncing all day. They sync at once too, until this much is used
 // up. From then on they get one cycle per interval, which grows while cycles
 // keep moving nothing.
-const TAB_SYNC_CREDIT_MS = 100_000;
-const TAB_SYNC_MIN_INTERVAL_MS = 10_000;
+const TAB_PACE = { creditMs: 100_000, minIntervalMs: 10_000 };
+// Every sync of a Xenon Account is billed, in each of its browsers.
+const HOSTED_TAB_PACE = { creditMs: 60_000, minIntervalMs: 30_000 };
 const TAB_SYNC_MAX_INTERVAL_MS = 60_000;
+let tabPace = TAB_PACE;
 let syncTimer: { id: ReturnType<typeof setTimeout>; at: number } | undefined;
 let lastSyncAt = 0;
 /** Tab syncs so far have used the credit up to this time. */
@@ -1151,7 +1171,7 @@ let emptyCycleStreak = 0;
 
 function tabSyncIntervalMs(): number {
   const doublings = Math.floor(emptyCycleStreak / 2);
-  return Math.min(TAB_SYNC_MIN_INTERVAL_MS * 2 ** doublings, TAB_SYNC_MAX_INTERVAL_MS);
+  return Math.min(tabPace.minIntervalMs * 2 ** doublings, TAB_SYNC_MAX_INTERVAL_MS);
 }
 
 export function resetLocalSyncStateForTesting(): void {
@@ -1160,6 +1180,7 @@ export function resetLocalSyncStateForTesting(): void {
   lastSyncAt = 0;
   tabSyncsPaidUntil = 0;
   emptyCycleStreak = 0;
+  tabPace = TAB_PACE;
 }
 
 // Waits longer than this aren't armed, so the worker is never held awake for a
@@ -1170,7 +1191,7 @@ export function scheduleLocalSync(cause: "change" | "tabs" = "change"): void {
   const now = Date.now();
   const paid = Math.max(now, tabSyncsPaidUntil) + tabSyncIntervalMs();
   let at = Math.max(now + SYNC_GATHER_MS, lastSyncAt + SYNC_SPACING_MS);
-  if (cause === "tabs") at = Math.max(at, paid - TAB_SYNC_CREDIT_MS);
+  if (cause === "tabs") at = Math.max(at, paid - tabPace.creditMs);
   if (at - now > SHORT_LOCAL_SYNC_HOLD_MS || (syncTimer && syncTimer.at <= at)) return;
   clearTimeout(syncTimer?.id);
   const id = setTimeout(() => {

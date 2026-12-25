@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { ApiError } from "../api/http";
 import type { TabSendFrame } from "../api/websocket";
 import { buildTabSendAad, type EncryptionEnvelope } from "../crypto";
-import { getDevice, type DeviceRecord } from "../storage/db";
+import { getDevice, getSyncState, type DeviceRecord } from "../storage/db";
 import { assertHostedCompatible, callFunction, hostedService } from "./service";
 import { underCurrentKey } from "./crypto";
 import { announceName, callAsDevice, proofOf } from "./vault";
@@ -23,16 +23,18 @@ interface LiveHandlers {
   connected(): void;
   /** Without `head` just after connecting, when what was held back goes out too. */
   changesAvailable(head?: number): void;
-  pairingRequestsChanged(): void;
+  /** How many requests to join the account now wait for an answer. */
+  pairingRequestsChanged(waiting: number): void;
   tabSent(frame: TabSendFrame): void;
   /** Called once, for any end but `close()`. */
   closed(): void;
 }
 
-/** The service drops a listener 30 seconds after it was last renewed, so one
- * failed or late renewal ends it here too. */
-const RENEW_MS = 20_000;
-const LEASE_MS = 30_000;
+/** The service drops a listener 5 minutes after it was last renewed, so one
+ * failed or late renewal ends it here too. Convex bills every renewal, and each
+ * open browser makes them all day. */
+export const RENEW_MS = 4 * 60_000;
+const LEASE_MS = 5 * 60_000;
 
 /** Opens a listener of its own. Every callback belongs to this channel: after
  * `close()` or the end of its lease none of them runs, however late the
@@ -96,7 +98,7 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
     client.onUpdate(
       makeFunctionReference<"query">("live:watch"),
       { ...proof, listener },
-      (hint: { head: number; tab: string | null } | null) => {
+      (hint: { head: number; tab: string | null; requests: string[] } | null) => {
         if (!live()) return;
         if (!hint) return lost("the listener expired or the device was removed");
         if (state === WebSocket.CONNECTING) {
@@ -107,15 +109,8 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
         head = hint.head;
         if (hint.tab && hint.tab !== sentTab) void take();
         sentTab = hint.tab;
-      },
-      lost,
-    );
-    client.onUpdate(
-      makeFunctionReference<"query">("vault:pending"),
-      proof,
-      (pending: Array<{ requestId: string }> | null) => {
-        const ids = (pending ?? []).map((r) => r.requestId).join();
-        if (live() && ids !== (requests ?? "")) on.pairingRequestsChanged();
+        const ids = hint.requests.join();
+        if (ids !== requests) on.pairingRequestsChanged(hint.requests.length);
         requests = ids;
       },
       lost,
@@ -129,13 +124,15 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
     });
 
     extend(openedAt);
-    renewal = setInterval(() => {
+    const renew = async () => {
       const sentAt = Date.now();
-      callFunction<boolean>("mutation", "live:renew", { ...proof, listener }).then(
-        (renewed) => (renewed ? extend(sentAt) : lost("the listener was replaced")),
-        lost,
-      );
-    }, RENEW_MS);
+      // Also tells the service what this browser has applied (replication.ts).
+      const { cursor } = await getSyncState();
+      const renewed = await callFunction<boolean>("mutation", "live:renew", { ...proof, listener, cursor });
+      if (renewed) extend(sentAt);
+      else lost("the listener was replaced");
+    };
+    renewal = setInterval(() => void renew().catch(lost), RENEW_MS);
   })().catch(lost);
 
   return {
@@ -145,6 +142,10 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
     close: stop,
   };
 }
+
+/** How long after sending a tab to ask whether it arrived. A connected browser
+ * collects it at once. After the last time it can no longer arrive. */
+const SETTLE_MS = [500, 3_500];
 
 /** Pushes a tab to another device while that one is connected. It is not
  * repeated: after a lost reply it may have arrived. */
@@ -163,5 +164,13 @@ export async function sendHostedTab(
   }));
   if (outcome === "denied") throw new ApiError("that device was removed", 404, "not_found");
   if (outcome === "rotation_required") throw new ApiError("the account's keys must change first", 409, outcome);
-  return { delivered: outcome === "delivered" };
+  if (outcome !== "delivered") return { delivered: false };
+  // A browser that was closed or went to sleep still counts as connected until its lease ends.
+  for (const [i, ms] of SETTLE_MS.entries()) {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    const last = i === SETTLE_MS.length - 1;
+    const arrived = await callAsDevice<string>("mutation", "live:settle", { target, id, last });
+    if (arrived !== "waiting") return { delivered: arrived === "delivered" };
+  }
+  return { delivered: false };
 }

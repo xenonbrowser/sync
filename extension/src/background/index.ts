@@ -17,6 +17,7 @@ import {
 import {
   disconnect as disconnectWebSocket,
   ensureConnected as ensureWebSocketConnected,
+  isConnected as isWebSocketConnected,
   onAuthRequest,
   onChangesAvailable,
   onRulesetChanged,
@@ -136,8 +137,8 @@ onChangesAvailable(async (head) => {
 
 // A login-with-device request was created or answered: recount right away,
 // since a request expires in 15 minutes.
-onAuthRequest(() => {
-  void refreshPendingAuthRequests()
+onAuthRequest((waiting) => {
+  void refreshPendingAuthRequests(waiting)
     .then((changed) => (changed ? updateBadge(true) : undefined))
     .catch((e) => console.error("Xenon Sync: sign-in request badge update failed", e));
 });
@@ -202,11 +203,11 @@ function refreshSendTabMenuQuietly(): void {
 /** Re-checks the account's waiting sign-in requests. Runs on the WebSocket
  * hint and on every periodic sync, since a hint can be missed. Returns
  * whether the count changed. */
-async function refreshPendingAuthRequests(): Promise<boolean> {
+async function refreshPendingAuthRequests(waiting?: number): Promise<boolean> {
   if (!(await getDevice())) return false;
   let count: number;
   try {
-    count = (await listAuthRequests()).length;
+    count = waiting ?? (await listAuthRequests()).length;
   } catch (e) {
     console.warn("Xenon Sync: could not check for sign-in requests", e);
     return false;
@@ -464,18 +465,25 @@ async function runMaintenanceIfDue(): Promise<void> {
   await updateSyncState({ lastMaintenanceAt: new Date().toISOString() });
 }
 
-const COMPACT_INTERVAL_MS = 60 * 60 * 1000;
-const COMPACTED_AT_KEY = "hostedCompactedAt";
+const UPKEEP_INTERVAL_MS = 60 * 60 * 1000;
+const UPKEEP_KEY = "hostedUpkeep";
+/** Fewer changes than this are not worth a compaction. */
+const COMPACT_MIN_CHANGES = 32;
 
-/** Keeps a Xenon Account's log short, at most once an hour. A full account is
- * asked every time, since this is what can make room again. */
-async function compactLogIfDue(device: DeviceRecord): Promise<void> {
-  if (!isHosted(device)) return;
-  const last = (await chrome.storage.session.get(COMPACTED_AT_KEY))[COMPACTED_AT_KEY];
+/** What a Xenon Account needs now and then, at most once an hour: the names in
+ * the Send Tab menu and a short log. A full account is asked every time, since
+ * that is what can make room again. */
+async function hostedUpkeepIfDue(): Promise<void> {
+  const last = (await chrome.storage.session.get(UPKEEP_KEY))[UPKEEP_KEY] as { at: number; floor?: number } | undefined;
   const full = lastErrorCode === "storage_quota_exceeded";
-  if (!full && typeof last === "number" && Date.now() - last < COMPACT_INTERVAL_MS) return;
-  await chrome.storage.session.set({ [COMPACTED_AT_KEY]: Date.now() });
-  await compactLog();
+  const due = !last || Date.now() - last.at >= UPKEEP_INTERVAL_MS;
+  if (!full && !due) return;
+  await chrome.storage.session.set({ [UPKEEP_KEY]: { ...last, at: Date.now() } });
+  if (due) refreshSendTabMenuQuietly();
+  const { cursor } = await getSyncState();
+  if (!full && last?.floor !== undefined && cursor - last.floor < COMPACT_MIN_CHANGES) return;
+  const floor = await compactLog();
+  await chrome.storage.session.set({ [UPKEEP_KEY]: { at: Date.now(), floor } });
 }
 
 async function runPeriodicSync(): Promise<void> {
@@ -484,7 +492,8 @@ async function runPeriodicSync(): Promise<void> {
   const device = await getDevice();
   if (!device) return;
   void ensureWebSocketConnected();
-  refreshSendTabMenuQuietly();
+  const hosted = isHosted(device);
+  if (!hosted) refreshSendTabMenuQuietly();
   try {
     if (captureSetupIncomplete) {
       await initializeCaptureForSettings();
@@ -493,9 +502,11 @@ async function runPeriodicSync(): Promise<void> {
       await refreshRulesets().catch((e) => console.warn("Xenon Sync: could not refresh rulesets", e));
     }
     await runSyncCycle();
-    await updateBadge(await refreshPendingAuthRequests());
+    // A Xenon Account's live channel says by itself how many wait.
+    await updateBadge(!(hosted && isWebSocketConnected()) && (await refreshPendingAuthRequests()));
     await runMaintenanceIfDue().catch((e) => console.error("Xenon Sync: storage maintenance failed", e));
-    await compactLogIfDue(device).catch((e) => console.warn("Xenon Sync: could not compact the account's log", e));
+    if (hosted)
+      await hostedUpkeepIfDue().catch((e) => console.warn("Xenon Sync: could not compact the account's log", e));
     await drainRestorePointOutbox();
   } catch (e) {
     console.error("Xenon Sync: periodic sync failed", e);
@@ -526,9 +537,8 @@ chrome.runtime.onStartup.addListener(() => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   // The alarm is the one wake path that survives a worker restart, so it
   // doubles as the WebSocket reconnect backstop.
-  if (alarm.name === SYNC_ALARM) {
-    void runPeriodicSync();
-  } else if (alarm.name === RESTORE_POINT_ALARM) {
+  if (alarm.name === SYNC_ALARM) return runPeriodicSync();
+  if (alarm.name === RESTORE_POINT_ALARM) {
     void runScheduledRestorePoint().catch((e) => console.error("Xenon Sync: scheduled restore point failed", e));
   }
 });

@@ -78,6 +78,9 @@ export interface UploadResponse {
   heldBy?: HeldReason;
   /** Hosted only: never taken under the sequence number they had. */
   outOfSequence?: string[];
+  /** Hosted only: the accepted ones as a download would return them, when that
+   * download would hold nothing else. */
+  own?: DownloadResponse;
 }
 
 export interface DownloadResponse {

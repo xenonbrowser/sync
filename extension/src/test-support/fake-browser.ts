@@ -198,6 +198,7 @@ export function createFakeBrowser(kind: BrowserKind = "chromium") {
         if (typeof event === "object") event.clear();
       }
     },
-    fireAlarm: (name: string) => void events.alarm.emit({ name }),
+    /** Resolves when the work it started has ended. */
+    fireAlarm: async (name: string) => void (await Promise.all(events.alarm.emit({ name }))),
   };
 }

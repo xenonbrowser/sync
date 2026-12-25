@@ -5,8 +5,6 @@ import { as, backend, blobCount, failStorage, ok, post, rp, signup, stored, type
 
 const minute = 60_000;
 const hour = 60 * minute;
-const checks = ["signIn", "sync", "storage", "email"] as const;
-type Check = (typeof checks)[number];
 const allUp = { "sign-in": "up", sync: "up", storage: "up", email: "up" };
 
 beforeEach(() => {
@@ -47,9 +45,7 @@ function network(t: Backend) {
   return net;
 }
 
-async function run(t: Backend, names: readonly Check[] = checks) {
-  for (const name of names) await t.action(internal.health[name], {});
-}
+const run = (t: Backend) => t.action(internal.health.run, {});
 const health = async (t: Backend) => ok(t.fetch("/health"));
 
 test("anyone can read the four states, which starts no check, and a part never checked is down", async () => {
@@ -99,10 +95,8 @@ test("a result older than three of its intervals is down", async () => {
   // Results are a few milliseconds apart, so look a second to either side of each deadline.
   const start = Date.now();
   const at = (time: number) => (vi.setSystemTime(start + time), health(t));
-  expect(await at(3 * minute - 1000)).toEqual(allUp);
-  expect(await at(3 * minute + 1000)).toEqual({ ...allUp, "sign-in": "down", sync: "down" });
-  expect(await at(15 * minute - 1000)).toMatchObject({ storage: "up" });
-  expect(await at(15 * minute + 1000)).toMatchObject({ storage: "down", email: "up" });
+  expect(await at(15 * minute - 1000)).toEqual(allUp);
+  expect(await at(15 * minute + 1000)).toEqual({ ...allUp, "sign-in": "down", sync: "down", storage: "down" });
   expect(await at(3 * hour - 1000)).toMatchObject({ email: "up" });
   expect(await at(3 * hour + 1000)).toMatchObject({ email: "down" });
 });
@@ -141,7 +135,7 @@ test("a check message goes out once an hour, and at every run while email is dow
   // The cron runs every five minutes.
   const runs = async (count: number) => {
     const sent = net.mail.length;
-    for (let i = 0; i < count; i++, vi.advanceTimersByTime(5 * minute)) await run(t, ["email"]);
+    for (let i = 0; i < count; i++, vi.advanceTimersByTime(5 * minute)) await run(t);
     return net.mail.slice(sent);
   };
   expect(await runs(12)).toEqual(["delivered@resend.dev"]);
@@ -155,10 +149,10 @@ test("a check message goes out once an hour, and at every run while email is dow
 test("codes that keep failing bring one check forward, not one at every run", async () => {
   const t = backend();
   const net = network(t);
-  await run(t, ["email"]);
+  await run(t);
   for (let i = 0; i < 12; i++, vi.advanceTimersByTime(5 * minute)) {
     for (let code = 0; code < 2; code++) await t.mutation(internal.health.codeFailed, {});
-    await run(t, ["email"]);
+    await run(t);
   }
   expect(net.mail).toHaveLength(2);
   expect((await health(t)).email).toBe("degraded");
@@ -169,7 +163,7 @@ test("a check message whose answer is lost once leaves email up", async () => {
   const net = network(t);
   vi.spyOn(console, "error").mockImplementation(() => {});
   net.resend = "lost";
-  await run(t, ["email"]);
+  await run(t);
   expect(net.mail).toHaveLength(2);
   expect((await health(t)).email).toBe("up");
 });
@@ -183,14 +177,14 @@ test.each([
   const net = network(t);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const session = await signup(t);
-  await run(t, ["email"]);
+  await run(t);
   net.resend = answer;
   for (const user of ["alice", "bob"])
     await ok(post(t, "email/begin", { accountId: session.accountId, email: user + "@example.test" }, session.token));
   net.resend = 200;
-  await run(t, ["email"]);
+  await run(t);
   expect((await health(t)).email).toBe(state);
   vi.advanceTimersByTime(hour);
-  await run(t, ["email"]);
+  await run(t);
   expect((await health(t)).email).toBe("up");
 });

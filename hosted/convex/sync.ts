@@ -1,5 +1,5 @@
 import { v, type Infer, type ObjectType } from "convex/values";
-import { internalMutation, mutation, query, type DatabaseReader } from "./_generated/server";
+import { internalMutation, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import {
@@ -20,6 +20,10 @@ import { positive, uuid, validEnvelope } from "./policy";
 import { ordering, collection, operation, proof, record, snapshot } from "./schema";
 
 const pageSize = 8;
+// Every compaction also wakes each connected browser, so one folds as much as fits
+// well within a transaction's 16 MiB.
+const foldSize = 32;
+const foldBytes = 4 * 1024 * 1024;
 const batchSize = 16;
 const cleanupBytes = 256;
 const bookmark = ["create", "update", "move", "delete", "restore"];
@@ -84,7 +88,8 @@ function ownerFor(db: DatabaseReader, accountId: string, objectId: string) {
 }
 
 export const append = mutation({
-  args: { ...proof, operations: v.array(v.object(operation)) },
+  // With the `cursor` this device applied, the batch acknowledges it, and itself when nothing came between.
+  args: { ...proof, operations: v.array(v.object(operation)), cursor: v.optional(v.number()) },
   returns: v.union(
     v.null(),
     v.object({
@@ -95,7 +100,7 @@ export const append = mutation({
     }),
     limited,
   ),
-  handler: async ({ db }, { operations, ...args }) => {
+  handler: async ({ db }, { operations, cursor, ...args }) => {
     if (!operations.length || operations.length > batchSize) return null;
     const auth = await authenticate(db, args);
     if (!auth) return null;
@@ -226,6 +231,10 @@ export const append = mutation({
       await db.patch(account._id, { head });
       await db.patch(device._id, { sequence, sentAt: Date.now() });
     }
+    if (cursor !== undefined) {
+      const contiguous = cursor === (account.head ?? 0);
+      await confirm(db, { account: { ...account, head }, device }, contiguous ? head : cursor);
+    }
     for (const [name, by] of tally) await count(db, name, by);
     return { accepted, duplicate, rejected, serverCursor: head };
   },
@@ -234,8 +243,7 @@ export const append = mutation({
 function after(db: DatabaseReader, accountId: string, cursor: number) {
   return db
     .query("operations")
-    .withIndex("by_cursor", (q) => q.eq("accountId", accountId).gt("entry.serverCursor", cursor))
-    .take(pageSize);
+    .withIndex("by_cursor", (q) => q.eq("accountId", accountId).gt("entry.serverCursor", cursor));
 }
 const cursorArgs = { ...proof, cursor: v.number() };
 const validCursor = (n: number) => Number.isSafeInteger(n) && n >= 0;
@@ -262,23 +270,31 @@ export const changes = query({
           ? ("cursor_too_old" as const)
           : null;
     if (error) return { error, operations: [], nextCursor: cursor, hasMore: false };
-    const rows = await after(db, args.accountId, cursor);
+    const rows = await after(db, args.accountId, cursor).take(pageSize);
     const nextCursor = rows.at(-1)?.entry.serverCursor ?? cursor;
     const operations = rows.map((r) => r.entry).filter((entry) => selected(auth.device, entry.objectType));
     return { error, operations, nextCursor, hasMore: nextCursor < head };
   },
 });
 
+// Advances only to a cursor the device may claim, and never back.
+export async function confirm(
+  db: DatabaseWriter,
+  { account, device }: { account: Doc<"accounts">; device: Doc<"devices"> },
+  cursor: number,
+) {
+  if (!validCursor(cursor) || cursor > (account.head ?? 0) || cursor < (account.floor ?? 0)) return null;
+  const ack = device.ack ?? 0;
+  if (cursor > ack) await db.patch(device._id, { ack: cursor });
+  return Math.max(ack, cursor);
+}
+
 export const acknowledge = mutation({
   args: cursorArgs,
   returns: v.union(v.null(), v.number()),
   handler: async ({ db }, { cursor, ...args }) => {
     const auth = await authenticate(db, args);
-    if (!auth || !validCursor(cursor) || cursor > (auth.account.head ?? 0) || cursor < (auth.account.floor ?? 0))
-      return null;
-    const ack = auth.device.ack ?? 0;
-    if (cursor > ack) await db.patch(auth.device._id, { ack: cursor });
-    return Math.max(ack, cursor);
+    return auth && confirm(db, auth, cursor);
   },
 });
 
@@ -394,7 +410,9 @@ export const compact = mutation({
     const through = Math.min(...active.map((d) => d.ack ?? 0));
     let floor = auth.account.floor ?? 0;
     let freed = 0;
-    for (const row of await after(db, accountId, floor)) {
+    let folded = 0;
+    let handled = 0;
+    for await (const row of after(db, accountId, floor)) {
       const { entry } = row;
       if (entry.serverCursor > through) break;
       const { objectId, objectType } = entry;
@@ -429,6 +447,8 @@ export const compact = mutation({
         await db.insert("snapshots", { accountId, objectId, objectType, pageKey: await digest(owner._id), ...state });
       await db.delete(row._id);
       floor = entry.serverCursor;
+      for (const op of [...previous, entry]) handled += bytes(op);
+      if (++folded === foldSize || handled > foldBytes) break;
     }
     if (freed) await adjustUsage(db, accountId, -freed);
     if (floor !== (auth.account.floor ?? 0)) await db.patch(auth.account._id, { floor });
