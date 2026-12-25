@@ -13,7 +13,7 @@ import type {
   SnapshotResponse,
   UploadResponse,
 } from "../sync/types";
-import { isSelected, selectedCollections } from "./collections";
+import { isSelected, isTabType, selectedCollections } from "./collections";
 import { underCurrentKey } from "./crypto";
 import { callFunction, isHosted } from "./service";
 import { callAsDevice, callPaced, proofOf, vaultState } from "./vault";
@@ -44,6 +44,7 @@ async function wireOperation(op: LocalOperation, device: DeviceRecord) {
 /** Uploads up to `HOSTED_UPLOAD_BATCH` operations made by `deviceId`. */
 export async function appendOperations(operations: LocalOperation[], deviceId?: string): Promise<UploadResponse> {
   const { cursor } = await getSyncState();
+  const sentAt = Date.now();
   let sent: Array<Awaited<ReturnType<typeof wireOperation>> & { deviceId: string }> = [];
   const { accepted, duplicate, rejected, serverCursor } = await callPaced<UploadResponse>(
     "mutation",
@@ -61,7 +62,7 @@ export async function appendOperations(operations: LocalOperation[], deviceId?: 
   const verdict: UploadResponse = { accepted, duplicate, rejected: [], serverCursor };
   // Nothing came between what this browser had and its own changes, so there is nothing to fetch.
   const contiguous = serverCursor === cursor + accepted.length;
-  if (sent.length > 0) heardCursor(sent[0].deviceId, contiguous ? serverCursor : cursor);
+  if (sent.length > 0) heardCursor(sent[0].deviceId, contiguous ? serverCursor : cursor, sentAt);
   if (accepted.length > 0 && contiguous) {
     const own = accepted.map((id, i) => ({
       ...sent.find((op) => op.operationId === id)!,
@@ -128,6 +129,9 @@ interface HostedPage {
 export async function hostedChanges(cursor: number): Promise<DownloadResponse> {
   const { error, ...page } = await callAsDevice<HostedPage>("query", "sync:changes", { cursor });
   if (error) throw new ApiError(`download failed: ${error}`, 409, error);
+  // An empty page can stand for changes this browser takes no part in.
+  const onlyTabs = page.operations.length > 0 && page.operations.every((op) => isTabType(op.objectType));
+  unconfirmed ||= page.nextCursor > cursor && !onlyTabs;
   return { ...page, operations: await chosen(page.operations) };
 }
 
@@ -139,9 +143,20 @@ const ACK_SPACING_MS = 60_000;
 let heard = { deviceId: "", cursor: 0 };
 let acknowledgedAt = -Infinity;
 let acknowledging: ReturnType<typeof setTimeout> | undefined;
+/** Whether a page since then held more than tabs. The service counts nobody as
+ * behind for those, so they can wait for the next upload or renewal. */
+let unconfirmed = false;
+let whenHeard: ((sentAt: number) => void) | undefined;
 
-/** An upload or a renewal told the service that `deviceId` has everything up to `cursor`. */
-export function heardCursor(deviceId: string, cursor: number): void {
+/** Calls `extend` for whatever tells the service how far this browser is: each
+ * extends the lease of its connection (live.ts), from when it was sent. */
+export function onHeard(extend: (sentAt: number) => void): void {
+  whenHeard = extend;
+}
+
+/** The service took a call from `sentAt` that said `deviceId` has everything up to `cursor`. */
+export function heardCursor(deviceId: string, cursor: number, sentAt: number): void {
+  whenHeard?.(sentAt);
   heard = { deviceId, cursor: heard.deviceId === deviceId ? Math.max(heard.cursor, cursor) : cursor };
 }
 
@@ -149,6 +164,7 @@ export function heardCursor(deviceId: string, cursor: number): void {
  * for compaction and for how the portal shows it, unless something else does
  * so first. If the worker stops before, the next renewal has it. */
 export function acknowledge(): void {
+  if (!unconfirmed) return;
   const wait = Math.max(ACK_GATHER_MS, acknowledgedAt + ACK_SPACING_MS - Date.now());
   acknowledging ??= setTimeout(() => {
     acknowledging = undefined;
@@ -159,9 +175,21 @@ export function acknowledge(): void {
 async function acknowledgeNow(): Promise<void> {
   const [device, { cursor }] = await Promise.all([getDevice(), getSyncState()]);
   if (!device || !isHosted(device) || (heard.deviceId === device.deviceId && heard.cursor >= cursor)) return;
-  acknowledgedAt = Date.now();
+  const sentAt = (acknowledgedAt = Date.now());
+  unconfirmed = false;
   if ((await callFunction("mutation", "sync:acknowledge", { ...proofOf(device), cursor })) !== null)
-    heardCursor(device.deviceId, cursor);
+    heardCursor(device.deviceId, cursor, sentAt);
+}
+
+const UPKEEP_KEY = "hostedUpkeep";
+
+/** When the log was last looked after, and up to where it was folded then or at the last renewal. */
+export async function readUpkeep(): Promise<{ at: number; floor?: number } | undefined> {
+  return (await chrome.storage.session.get(UPKEEP_KEY))[UPKEEP_KEY] as { at: number; floor?: number } | undefined;
+}
+
+export async function noteUpkeep(change: { at?: number; floor?: number }): Promise<void> {
+  await chrome.storage.session.set({ [UPKEEP_KEY]: { at: 0, ...(await readUpkeep()), ...change } });
 }
 
 const MAX_COMPACT_CALLS = 60;
@@ -172,13 +200,12 @@ const MAX_COMPACT_CALLS = 60;
 export async function compactLog(): Promise<number | undefined> {
   // The service folds nothing this browser has not confirmed.
   await acknowledgeNow();
-  const { cursor } = await getSyncState();
   let floor: number | undefined;
   for (let calls = 0; calls < MAX_COMPACT_CALLS; calls++) {
-    const next = await callAsDevice<number | object>("mutation", "sync:compact");
-    if (typeof next !== "number" || next <= (floor ?? -1)) break;
-    floor = next;
-    if (floor >= cursor) break;
+    const reply = await callAsDevice<{ floor: number; more: boolean } | { error: string }>("mutation", "sync:compact");
+    if ("error" in reply) break;
+    floor = reply.floor;
+    if (!reply.more) break;
   }
   return floor;
 }

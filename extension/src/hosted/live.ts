@@ -10,7 +10,7 @@ import { buildTabSendAad, type EncryptionEnvelope } from "../crypto";
 import { getDevice, getSyncState, updateSyncState, type DeviceRecord } from "../storage/db";
 import { assertHostedCompatible, callFunction, hostedService } from "./service";
 import { underCurrentKey } from "./crypto";
-import { heardCursor } from "./replication";
+import { heardCursor, noteUpkeep, onHeard } from "./replication";
 import { announceName, callAsDevice, proofOf } from "./vault";
 
 /** What api/websocket.ts keeps of a connection, whichever service it is to. */
@@ -33,12 +33,13 @@ interface LiveHandlers {
   closed(): void;
 }
 
-/** The service drops a listener 11 minutes after it was last renewed, so one
+/** The service drops a listener 31 minutes after it last heard from it, so one
  * failed or late renewal ends it here too. Convex bills every renewal, and each
- * open browser makes them all day. Whoever needs to know sooner whether this
- * browser is there asks it (`asked`, `sendHostedTab`). */
-const RENEW_MS = 10 * 60_000;
-const LEASE_MS = 11 * 60_000;
+ * open browser makes them all day, so an upload or an acknowledgement stands
+ * for one. Whoever needs to know sooner whether this browser is there asks it
+ * (`asked`, `sendHostedTab`). */
+const RENEW_MS = 30 * 60_000;
+const LEASE_MS = 31 * 60_000;
 
 /** What `live:watch` answers. */
 export interface Hint {
@@ -60,13 +61,14 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
   let state: number = WebSocket.CONNECTING;
   let client: ConvexClient | undefined;
   let listener: string | undefined;
-  let renewal: ReturnType<typeof setInterval> | undefined;
+  let renewal: ReturnType<typeof setTimeout> | undefined;
   let lease: ReturnType<typeof setTimeout> | undefined;
   let device = opened;
+  let heardAt = 0;
 
   const stop = () => {
     state = WebSocket.CLOSED;
-    clearInterval(renewal);
+    clearTimeout(renewal);
     clearTimeout(lease);
     void client?.close().catch(() => {});
     if (listener) void callFunction("mutation", "live:close", { ...proofOf(device), listener }).catch(() => {});
@@ -80,9 +82,14 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
   };
 
   /** The lease runs from when the service took the request, not from its reply. */
+  let renew: () => Promise<void>;
   const extend = (sentAt: number) => {
+    clearTimeout(renewal);
     clearTimeout(lease);
-    if (live()) lease = setTimeout(() => lost("the listener was not renewed in time"), sentAt + LEASE_MS - Date.now());
+    if (!live()) return;
+    heardAt = Math.max(heardAt, sentAt);
+    renewal = setTimeout(() => void renew().catch(lost), heardAt + RENEW_MS - Date.now());
+    lease = setTimeout(() => lost("the listener was not renewed in time"), heardAt + LEASE_MS - Date.now());
   };
 
   void (async () => {
@@ -110,17 +117,21 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
     client = new ConvexClient(hostedService!.deployment);
     const proof = proofOf(device);
     let last: Hint | undefined;
-    const renew = async () => {
+    renew = async () => {
       const sentAt = Date.now();
       // Also tells the service what this browser has applied (replication.ts).
       const { cursor } = await getSyncState();
-      const head = await callFunction<number | null>("mutation", "live:renew", { ...proof, listener, cursor });
-      if (head === null) return lost("the listener was replaced");
-      extend(sentAt);
+      const reply = await callFunction<{ head: number; floor: number } | null>("mutation", "live:renew", {
+        ...proof,
+        listener,
+        cursor,
+      });
+      if (!reply) return lost("the listener was replaced");
       if (!live()) return;
-      heardCursor(proof.deviceId, cursor);
-      // A lost hint, or changes to what this browser takes no part in, which it still has to pass.
-      if (head > cursor) on.changesAvailable(head);
+      heardCursor(proof.deviceId, cursor, sentAt);
+      await noteUpkeep({ floor: reply.floor });
+      // Tabs, a lost hint, or changes to what this browser takes no part in, which it still has to pass.
+      if (reply.head > cursor) on.changesAvailable(reply.head);
       else await updateSyncState({ lastSyncAt: new Date().toISOString() }, proof.deviceId);
     };
     client.onUpdate(
@@ -152,8 +163,8 @@ export function openLiveChannel(opened: DeviceRecord, on: LiveHandlers): LiveCha
       connected = isWebSocketConnected;
     });
 
+    onHeard(extend);
     extend(openedAt);
-    renewal = setInterval(() => void renew().catch(lost), RENEW_MS);
   })().catch(lost);
 
   return {

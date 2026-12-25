@@ -121,7 +121,7 @@ export default defineSchema({
   ),
   // One per connected browser, and all its subscription reads besides the account's requests to join (live.ts).
   // Convex bills a call for each change here, so a write that this browser need not hear of goes elsewhere:
-  // the lease, for one, is on its device.
+  // the lease and the tab that waits for it are on its device.
   listeners: defineTable({
     ...grant,
     ...expiry,
@@ -129,26 +129,28 @@ export default defineSchema({
     // A row from before a deployment that added this and the next field lacks them, and Convex refuses a schema its
     // rows do not match. Without a verifier `live:watch` ends the connection, and the browser opens a new one.
     verifier: v.optional(v.string()),
-    // The newest change this browser takes part in, as far as it was told.
+    // The newest change this browser was told of.
     head: v.optional(v.number()),
     // When the account's devices last changed, and when the portal last asked whether this browser is there.
     named: v.optional(v.number()),
     asked: v.optional(v.number()),
     // The IDs of the last frames it sent that were collected. One subscription update can stand for several.
     arrived: v.optional(v.array(v.string())),
-    frame: v.optional(frame),
-    sender: v.optional(v.id("devices")),
-    frameExpiry: v.optional(v.number()),
-    // The IDs of the last frames it collected. A row from before this kept several has one.
-    taken: v.optional(v.union(v.string(), v.array(v.string()))),
-  })
-    .index("by_device", ["accountId", "deviceId"])
-    .index("by_frame", ["frameExpiry"]),
+    // The ID of the last tab sent to it, which stays after it collected that one.
+    tab: v.optional(v.string()),
+    // Nothing reads these. A browser connected since before the frame moved to its device can still have them.
+    frame: v.optional(v.any()),
+    sender: v.optional(v.any()),
+    frameExpiry: v.optional(v.any()),
+    taken: v.optional(v.any()),
+  }).index("by_device", ["accountId", "deviceId"]),
   accounts: defineTable({
     ...account,
     generation: v.number(),
     ...usage,
     head: v.optional(v.number()),
+    // The newest change the other browsers were told of: any but one to tabs.
+    told: v.optional(v.number()),
     floor: v.optional(v.number()),
     kit: v.optional(v.object({ ...kit, confirmed: v.boolean() })),
     // Earlier roots, sealed under the current one by the rotating client.
@@ -264,6 +266,9 @@ export default defineSchema({
     seenAt: v.optional(v.number()),
     // While it is connected: when that ends unless it is renewed.
     liveUntil: v.optional(v.number()),
+    // A tab sent to it that it has not collected, and the IDs of the last ones it did.
+    frame: v.optional(v.object({ ...frame.fields, sender: v.id("devices"), ...expiry })),
+    taken: v.optional(v.array(v.string())),
     collections: v.optional(v.array(collection)),
     // The device's static P-256 key, so a rotating client can wrap a new root to it.
     publicKey: v.optional(v.string()),
@@ -272,6 +277,7 @@ export default defineSchema({
   })
     .index("by_account_device", ["accountId", "deviceId"])
     .index("by_lease", ["liveUntil"])
+    .index("by_frame", ["frame.expiresAt"])
     .index("by_device", ["deviceId"]),
   // Restore points (protocol §16, §18.4). The bytes live in Convex File
   // Storage as fixed-size chunks; only these rows know their storage IDs.
@@ -334,7 +340,7 @@ export default defineSchema({
     state: healthState,
     measuredAt: v.number(),
     failures: v.optional(v.number()),
-    // Which run stored it, so that one whose reply was lost is not repeated.
+    // Nothing writes this. A result from before the status page ran the checks can still have it.
     run: v.optional(v.string()),
   }).index("by_component", ["component"]),
   // Progress of the sweep's bounded passes over stored bytes and old points.

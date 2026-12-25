@@ -38,29 +38,29 @@ vi.mock("convex/browser", () => ({
 
 const root = toB64(generateAccountKey());
 
-async function bookmark(cursor: number) {
-  const objectId = `bookmark-${cursor}`;
+async function change(cursor: number, objectType: "bookmark" | "tab") {
+  const objectId = `${objectType}-${cursor}`;
   return {
     operationId: `op-${cursor}`,
     deviceId: "peer",
     deviceSequence: cursor,
     lamportTimestamp: cursor,
-    objectType: "bookmark",
+    objectType,
     objectId,
     operationType: "create",
     encryptionVersion: 1,
-    payload: await encryptPayload({ title: "" }, root, 1, buildOperationAad("bookmark", objectId, "create")),
+    payload: await encryptPayload({ title: "" }, root, 1, buildOperationAad(objectType, objectId, "create")),
     serverCursor: cursor,
   };
 }
 
 /** A connected browser whose worker pulls on every signal, as background/index.ts wires it. */
 async function connectedBrowser() {
-  const log: Array<Awaited<ReturnType<typeof bookmark>>> = [];
+  const log: Array<Awaited<ReturnType<typeof change>>> = [];
   let listeners = 0;
   const service = stubService({
     "live:open": () => `listener-${++listeners}`,
-    "live:renew": () => log.length,
+    "live:renew": () => ({ head: log.length, floor: 0 }),
     "live:close": "offline",
     "sync:changes": ({ cursor }: { cursor: number }) => ({
       error: null,
@@ -68,7 +68,7 @@ async function connectedBrowser() {
       nextCursor: log.length,
       hasMore: false,
     }),
-    "sync:acknowledge": null,
+    "sync:acknowledge": ({ cursor }: { cursor: number }) => cursor,
   });
   const browser = await hostedBrowser();
   const applied: string[] = [];
@@ -87,7 +87,7 @@ async function connectedBrowser() {
     browser,
     applied,
     signals,
-    append: async () => void log.push(await bookmark(log.length + 1)),
+    append: async (type: "bookmark" | "tab" = "bookmark") => void log.push(await change(log.length + 1, type)),
     cursor: async () => (await browser.db.getSyncState()).cursor,
     /** Opens the channel and waits until it is subscribed. */
     connect: async () => {
@@ -158,16 +158,41 @@ it("ends a channel whose renewal is not answered before its lease runs out", asy
   const { browser, connect, replies, names } = await connectedBrowser();
   const channel = await connect();
   channel.watch({ head: 0 });
-  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  await vi.advanceTimersByTimeAsync(30 * 60_000);
   await vi.waitFor(() => expect(names()).toContain("live:renew"));
   replies["live:renew"] = () => new Promise(() => {});
-  await vi.advanceTimersByTimeAsync(11 * 60_000 - 1_000);
+  await vi.advanceTimersByTimeAsync(31 * 60_000 - 1_000);
   expect(channel.closed).toBe(false);
 
   await vi.advanceTimersByTimeAsync(2_000);
 
   expect(channel.closed).toBe(true);
   expect(browser.socket.isConnected()).toBe(false);
+});
+
+it("lets an acknowledgement stand for a renewal, and sends none for tabs alone", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  const { append, browser, connect, cursor, names } = await connectedBrowser();
+  const count = (name: string) => names().filter((called) => called === name).length;
+  const channel = await connect();
+  channel.watch({ head: 0 });
+  await vi.advanceTimersByTimeAsync(20 * 60_000);
+  await append();
+  channel.watch({ head: 1 });
+  await vi.waitFor(async () => expect(await cursor()).toBe(1));
+  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.waitFor(() => expect(count("sync:acknowledge")).toBe(1));
+
+  await vi.advanceTimersByTimeAsync(29 * 60_000);
+  expect(count("live:renew")).toBe(0);
+  await append("tab");
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.waitFor(async () => expect(await cursor()).toBe(2));
+  await vi.advanceTimersByTimeAsync(60_000);
+
+  expect(count("live:renew")).toBe(1);
+  expect(count("sync:acknowledge")).toBe(1);
+  expect(browser.socket.isConnected()).toBe(true);
 });
 
 it("renews when someone looks at the account's devices, and pulls what no signal said", async () => {

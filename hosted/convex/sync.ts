@@ -11,9 +11,12 @@ import {
   adjustUsage,
   receiptBudget,
   authenticate,
+  connected,
+  leaseMs,
   limited,
   listenersOf,
   throttle,
+  toldOf,
   unleased,
 } from "./access";
 import { count, type Rejection } from "./metrics";
@@ -230,12 +233,15 @@ export const append = mutation({
       add("operations.upload_mib", bytes(op));
     }
     if (accepted.length) {
-      await db.patch(account._id, { head });
+      // Wake the others that take part in what changed. This browser has it, and one that does not take
+      // part learns the new head when it renews. So does everyone about tabs, which change with every
+      // page someone visits and matter to the others only once their list is open: then they ask.
+      const changed = operations
+        .filter((op) => accepted.includes(op.operationId) && group(op.objectType) !== "tabs")
+        .map((op) => op.objectType);
+      await db.patch(account._id, { head, told: changed.length ? head : toldOf(account) });
       await db.patch(device._id, { sequence, sentAt: Date.now() });
-      // Wake the others that take part in what changed. This browser has it, and one
-      // that does not take part learns the new head when it renews.
-      const changed = operations.filter((op) => accepted.includes(op.operationId)).map((op) => op.objectType);
-      for (const row of await listenersOf(db, accountId)) {
+      for (const row of changed.length ? await listenersOf(db, accountId) : []) {
         const peer = row.deviceId === deviceId ? null : await db.get(row.enrollment);
         if (peer && changed.some((type) => selected(peer, type))) await db.patch(row._id, { head });
       }
@@ -286,16 +292,17 @@ export const changes = query({
   },
 });
 
-// Advances only to a cursor the device may claim, and never back.
+// Advances only to a cursor the device may claim, and never back. A connected browser
+// that says how far it is needs no renewal for now either (live.ts).
 export async function confirm(
   db: DatabaseWriter,
   { account, device }: { account: Doc<"accounts">; device: Doc<"devices"> },
   cursor: number,
 ) {
-  if (!validCursor(cursor) || cursor > (account.head ?? 0) || cursor < (account.floor ?? 0)) return null;
-  const ack = device.ack ?? 0;
-  if (cursor > ack) await db.patch(device._id, { ack: cursor });
-  return Math.max(ack, cursor);
+  const valid = validCursor(cursor) && cursor <= (account.head ?? 0) && cursor >= (account.floor ?? 0);
+  const ack = Math.max(device.ack ?? 0, valid ? cursor : 0);
+  await db.patch(device._id, { ack, ...(connected(device) && { liveUntil: Date.now() + leaseMs }) });
+  return valid ? ack : null;
 }
 
 export const acknowledge = mutation({
@@ -402,10 +409,13 @@ function snapshotFor(db: DatabaseReader, accountId: string, objectId: string) {
     .unique();
 }
 
+// Up to where the log is folded, and whether another call would fold more of it.
+const compacted = v.object({ floor: v.number(), more: v.boolean() });
+
 export const compact = mutation({
   args: proof,
-  returns: v.union(v.null(), v.number(), limited),
-  handler: async ({ db, scheduler }, args): Promise<null | number | Infer<typeof limited>> => {
+  returns: v.union(v.null(), compacted, limited),
+  handler: async ({ db, scheduler }, args): Promise<null | Infer<typeof compacted | typeof limited>> => {
     const auth = await authenticate(db, args);
     if (!auth) return null;
     const refused = await throttle(db, auth.account);
@@ -422,6 +432,7 @@ export const compact = mutation({
     let folded = 0;
     let handled = 0;
     let superseded = false;
+    let more = false;
     for await (const row of after(db, accountId, floor)) {
       const { entry } = row;
       if (entry.serverCursor > through) break;
@@ -459,12 +470,13 @@ export const compact = mutation({
       await db.delete(row._id);
       floor = entry.serverCursor;
       for (const op of [...previous, entry]) handled += bytes(op);
-      if (++folded === foldSize || handled > passBytes) break;
+      more = (++folded === foldSize || handled > passBytes) && floor < through;
+      if (more) break;
     }
     if (superseded) await scheduler.runAfter(0, internal.sync.sweep, {});
     if (freed) await adjustUsage(db, accountId, -freed);
     if (floor !== (auth.account.floor ?? 0)) await db.patch(auth.account._id, { floor });
-    return floor;
+    return { floor, more };
   },
 });
 

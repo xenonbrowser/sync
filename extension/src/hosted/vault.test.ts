@@ -204,9 +204,9 @@ describe("a key another device changed", () => {
 
   it("is taken over by a call whose answer is 0 or false", async () => {
     const { browser, replies } = await rekeyed((root) => root);
-    replies["sync:compact"] = ({ generation }: { generation: number }) => (generation === 2 ? 0 : null);
+    replies["sync:acknowledge"] = ({ generation }: { generation: number }) => (generation === 2 ? 0 : null);
 
-    expect(await browser.use(({ vault }) => vault.callAsDevice("mutation", "sync:compact"))).toBe(0);
+    expect(await browser.use(({ vault }) => vault.callAsDevice("mutation", "sync:acknowledge"))).toBe(0);
     expect(await stored(browser)).not.toHaveProperty("accessLost");
   });
 

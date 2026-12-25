@@ -18,6 +18,7 @@ import { isSyncableUrl } from "../util/url-scheme";
 import { listRestorePoints } from "../api/client";
 import { changesSince, type PointChanges } from "../restore-points/changes";
 import { restorePointsAvailable } from "../restore-points/triggers";
+import { fetchAccountTabs } from "../sync/engine";
 import { siteIcons } from "./icons";
 import { checkLink, dropLinkAccess, type LinkState } from "./links";
 
@@ -205,6 +206,8 @@ export interface PortalBridgeDeps {
   ) => Promise<{ windowId?: number }>;
   closeWindow?: (windowId: number) => Promise<void>;
   readSnapshot: () => Promise<BridgeSnapshot>;
+  /** Fetches what may be new for a page that just read the Vault. It gets that like any later change. */
+  refresh?: () => Promise<void>;
   /** Sends the page in this tab a message it did not ask for. */
   push?: (tabId: number, message: Record<string, unknown>) => Promise<unknown>;
   inspectDelete?: (ids: readonly string[]) => Promise<DeleteInspection>;
@@ -738,6 +741,7 @@ export function createPortalBridge(deps: PortalBridgeDeps) {
         try {
           const snapshot = await deps.readSnapshot();
           recordSnapshot(session, snapshot);
+          void deps.refresh?.().catch(() => undefined);
           return { type: "vault.snapshot", snapshot };
         } catch {
           return { type: "vault.error", code: "failed" };
@@ -1321,6 +1325,7 @@ export const portalBridge = createPortalBridge({
     await chrome.windows.remove(windowId);
   },
   readSnapshot: readBrowserSnapshot,
+  refresh: () => fetchAccountTabs(),
   push: (tabId, payload) => chrome.tabs.sendMessage(tabId, { type: "PORTAL_BRIDGE", payload }, { frameId: 0 }),
   inspectDelete: inspectBrowserDelete,
   applyMutation: applyBrowserMutation,

@@ -75,6 +75,17 @@ it("shows the portal the account's bookmarks, tabs, groups and device names", as
   expect(tabGroups.map(({ title, deviceId }) => [title, nameOf.get(deviceId)])).toEqual([["Trip", "Laptop"]]);
 });
 
+it("fetches the other devices' tabs for a page that reads the Vault", async () => {
+  const { account, laptop, desktop } = await sharedAccount();
+  const vault = await openVault(desktop);
+  laptop.user((fake) => fake.openTab("https://later.example/", "Later"));
+  await account.converge(laptop);
+
+  await vi.waitFor(async () =>
+    expect((await vault.read()).tabs.map(({ url }) => url)).toContain("https://later.example/"),
+  );
+});
+
 it("brings the portal's edits to the account's other devices", async () => {
   const { account, laptop, desktop } = await sharedAccount();
   const vault = await openVault(desktop);

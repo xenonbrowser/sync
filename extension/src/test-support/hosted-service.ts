@@ -286,6 +286,8 @@ export async function hostedAccount() {
         await use(async ({ queue, engine }) => {
           await queue.flushAllMicroBatchQueuesAndWait();
           await engine.runSyncCycle();
+          // Nothing announces tabs: they come when someone looks.
+          await engine.fetchAccountTabs();
           // A cycle the worker started itself may have been running instead.
           await engine.runExclusive(async () => {});
         });

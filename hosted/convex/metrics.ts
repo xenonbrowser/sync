@@ -353,7 +353,7 @@ function destination() {
   }
 }
 
-// Hourly: seal, send and discard closed days, oldest first. A failed send
+// Daily: seal, send and discard closed days, oldest first. A failed send
 // stops the pass and the next one sends the identical report again.
 export const report = internalAction({
   args: {},

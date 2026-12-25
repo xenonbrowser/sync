@@ -223,7 +223,7 @@ test("the inventory follows what each device is doing", async () => {
   const activity = async () => (await inventory()).activity as unknown[];
   expect(await activity()).toMatchObject([{ sync: "off" }, { sync: "off" }]);
   for (const { proof } of [a, b])
-    expect(await t.mutation(api.sync.select, { ...proof, collections: ["bookmarks"] })).toBe(true);
+    expect(await t.mutation(api.sync.select, { ...proof, collections: ["bookmarks", "tabs"] })).toBe(true);
 
   const listener = (await t.mutation(api.live.open, b.proof))!;
   const change = bookmark(1);
@@ -241,13 +241,16 @@ test("the inventory follows what each device is doing", async () => {
   expect(await activity()).toMatchObject([{ sync: "behind" }, { sync: "behind" }]);
   await t.mutation(api.live.renew, { ...b.proof, listener, cursor: 2 });
   expect(await activity()).toMatchObject([{ sync: "behind" }, { sync: "current" }]);
+  // Nobody is told of a tab, so nobody is behind for not having it.
+  await appended(t, { ...a.proof, operations: [{ ...bookmark(2), objectType: "tab" }], cursor: 2 });
+  expect(await activity()).toMatchObject([{ sync: "current" }, { sync: "current" }]);
 
   // One closes its connection; one that just vanishes was last there when it renewed.
   vi.setSystemTime(start + 10_000);
   await t.mutation(api.live.close, { ...b.proof, listener });
   expect((await activity())[1]).toMatchObject({ online: false, seenAt: around(start + 10_000) });
   await t.mutation(api.live.open, b.proof);
-  vi.setSystemTime(start + 10_000 + 12 * 60_000);
+  vi.setSystemTime(start + 10_000 + 32 * 60_000);
   await t.mutation(internal.accounts.sweep, {});
   expect((await activity())[1]).toMatchObject({ online: false, seenAt: around(start + 10_000) });
 });

@@ -42,6 +42,23 @@ it("shows a device's open tabs on the others under that device, and drops what i
   expect(await elsewhere(desktop)).toEqual([{ originDeviceId, url: "https://news.example/" }]);
 });
 
+it("fetches the others' tabs when the popup opens, and hears of none before", async () => {
+  const { account, laptop, desktop } = await twoBrowsers({ tabs: true });
+  await vi.waitFor(async () =>
+    expect(await account.t.run(async ({ db }) => (await db.query("listeners").collect()).length)).toBe(2),
+  );
+  account.transfers.length = 0;
+  laptop.user((fake) => fake.openTab("https://later.example/", "Later"));
+  await account.converge(laptop);
+  const byDesktop = () => account.transfers.filter(({ from }) => from === "Desktop").map(({ name }) => name);
+  expect(byDesktop()).toEqual([]);
+
+  await desktop.send({ type: "FETCH_ACCOUNT_TABS" });
+
+  expect((await elsewhere(desktop)).map(({ url }) => url)).toContain("https://later.example/");
+  expect(byDesktop()).toEqual(["sync:changes"]);
+});
+
 it("opens a copy that neither browser takes for the original", async () => {
   const { account, laptop, desktop } = await twoBrowsers({ tabs: true });
   const listed = await desktop.use(({ db }) => db.getPendingTabRestores());

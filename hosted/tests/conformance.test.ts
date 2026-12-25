@@ -6,7 +6,7 @@ import { expect, test, vi } from "vitest";
 import vectors from "../../web/src/vault/fixtures/protocol-v1.json";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
-import { appended, backend, device, download, hexOf, rp, signup, v7, type Proof } from "./backend";
+import { appended, backend, compacted, device, download, hexOf, rp, signup, v7, type Proof } from "./backend";
 import { declaredSteps, declaredTraces, pairingTraces, record } from "./conformance";
 
 // Wire bytes per fixture byte, as in the Rust runner. The fixture's charges
@@ -110,7 +110,7 @@ async function adapter(trace: Trace) {
   // Every device acknowledges the head behind the client's back.
   async function compact() {
     for (const proof of [a, b]) await t.mutation(api.sync.acknowledge, { ...proof, cursor: head });
-    return t.mutation(api.sync.compact, a);
+    return compacted(t, a);
   }
 
   if (trace.initiallyConnected !== false) expect(await connect()).toBe(true);

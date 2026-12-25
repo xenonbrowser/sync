@@ -2,10 +2,20 @@ import { v, type Infer } from "convex/values";
 import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, query, type QueryCtx } from "./_generated/server";
-import { available, accountBytes, caller, deviceLimit, findAccount, maxDevices, signedIn } from "./access";
+import {
+  available,
+  accountBytes,
+  caller,
+  connected,
+  deviceLimit,
+  findAccount,
+  maxDevices,
+  signedIn,
+  toldOf,
+} from "./access";
 import { signOut } from "./auth";
 import { findEmail, retireFingerprints } from "./email";
-import { connected, expireListeners } from "./live";
+import { expireListeners } from "./live";
 import { count } from "./metrics";
 import { maxPoints, pointBytes } from "./points";
 import { limit } from "./policy";
@@ -36,8 +46,8 @@ const inventoryReply = v.object({
   devices: v.number(),
   // Device IDs in enrollment order. Outside installed clients show only generic aliases.
   enrolled: v.array(v.string()),
-  // What each of them is doing, in the same order: whether it is connected, whether it
-  // syncs and has every change, when it last sent one and when it was last connected.
+  // What each of them is doing, in the same order: whether it is connected, whether it syncs
+  // and has every change it was told of, when it last sent one and when it was last connected.
   activity: v.array(
     v.object({
       online: v.boolean(),
@@ -86,7 +96,7 @@ async function inventoryOf(
     enrolled: devices.map((row) => row.deviceId),
     activity: devices.map((row) => ({
       online: connected(row),
-      sync: !row.collections?.length ? "off" : (row.ack ?? 0) < (account.head ?? 0) ? "behind" : "current",
+      sync: !row.collections?.length ? "off" : (row.ack ?? 0) < toldOf(account) ? "behind" : "current",
       sentAt: row.sentAt ?? null,
       seenAt: row.seenAt ?? null,
     })),

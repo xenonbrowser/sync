@@ -7,6 +7,7 @@ import schema from "../convex/schema";
 import {
   appended,
   backend,
+  compacted,
   blobCount,
   device,
   download,
@@ -84,7 +85,7 @@ test("an export holds only the requester's records and encrypted files", async (
   const [a, foreign] = [await device(t, owner.accountId), await device(t, other.accountId)];
   const early = await append(t, a, 3);
   await t.mutation(api.sync.acknowledge, { ...a, cursor: 3 });
-  expect(await t.mutation(api.sync.compact, a)).toBe(3);
+  expect(await compacted(t, a)).toBe(3);
   await appended(t, { ...a, operations: [bookmark(4)] });
   await append(t, foreign, 2);
   const [mine, theirs] = [v7(), v7()];
@@ -211,7 +212,7 @@ test("erasure stays within one transaction's read limit when a raised quota hold
     expect((await appended(t, { ...a, operations: batch }))?.accepted).toHaveLength(batch.length);
   }
   await t.mutation(api.sync.acknowledge, { ...a, cursor: operations.length });
-  while ((await t.mutation(api.sync.compact, a)) !== operations.length);
+  while ((await compacted(t, a)) !== operations.length);
   expect(
     await t.run(async ({ db }) => ({
       objects: (await db.query("objects").collect()).length,
