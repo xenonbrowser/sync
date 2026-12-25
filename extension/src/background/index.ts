@@ -337,8 +337,9 @@ async function runInitialImport(device: DeviceRecord): Promise<void> {
         console.log("Xenon Sync: device disconnected or replaced during initial import, not stamping completion");
       }
     } catch (e) {
-      // Left unstamped so the next startup retries; both backfills are safe
-      // to re-run.
+      // Left unstamped so the next periodic sync or startup retries; both
+      // backfills are safe to re-run.
+      captureSetupIncomplete = true;
       console.error("Xenon Sync: initial bookmark/history import failed", e, {
         elapsedMs: Date.now() - importStartedAt,
       });

@@ -3,6 +3,7 @@
 // The built-in root folders exist on every device without a "create" event,
 // so they map to fixed objectIds that all devices agree on (roots.ts).
 import {
+  changeDevice,
   commitBookmarkBackfillBatch,
   deleteDeferredMaterialization,
   deleteDeferredMaterializationsBatch,
@@ -44,7 +45,7 @@ import {
   runExclusive,
   scheduleLocalSync,
 } from "../sync/engine";
-import type { CreatedOperation, PendingLocalOperation } from "../sync/engine";
+import type { BatchObjectApplier, CreatedOperation, PendingLocalOperation } from "../sync/engine";
 import { isSyncableUrl } from "../util/url-scheme";
 import { readCaptureSettings } from "../api/capture";
 import { createMicroBatchQueue, flushAllMicroBatchQueuesAndWait } from "../sync/micro-batch";
@@ -1309,26 +1310,32 @@ async function restoreIfStandInRoot(chromiumId: string, removeInfo: BookmarkRemo
 // both end up with two of each.
 let linkExistingBookmarks = false;
 
-// On during the first import: a bookmark without a node here is only
-// recorded. Going through the account's history step by step would rename or
-// delete bookmarks this browser already has because the account once had the
-// same ones.
-let recordOnly = false;
-
 /** The account's part of the first import: gets everything with `download`,
  * then makes what the account holds in the end, linking what this browser
  * already has. Safe to repeat after an interruption. */
 export async function importAccountBookmarks(download: () => Promise<void>): Promise<void> {
-  recordOnly = true;
-  try {
-    await download();
-    await runExclusive(async () => {
-      await materializeRecorded(true);
-      recordOnly = false;
-    });
-  } finally {
-    recordOnly = false;
-  }
+  const device = await getDevice();
+  if (!device) return;
+  await download();
+  await runExclusive(async () => {
+    await materializeRecorded(true);
+    const accountBookmarksLinkedAt = new Date().toISOString();
+    // Whoever is connected by now has yet to download the account, and must not
+    // upload this browser's bookmarks before.
+    if (!(await changeDevice(device.deviceId, (current) => ({ ...current, accountBookmarksLinkedAt })))) {
+      throw new Error("the device was disconnected");
+    }
+  });
+}
+
+/** Whether a bookmark without a node here is only recorded, because the first
+ * import has yet to link this browser's bookmarks to the account's. Applying
+ * the account's history step by step would make second copies of them, whatever
+ * started the sync: a tab that was captured, or the user. The same goes for a
+ * browser that was disconnected while a page was on its way here. */
+async function isOnlyRecording(): Promise<boolean> {
+  const device = await getDevice();
+  return !device?.initialImportCompletedAt && !device?.accountBookmarksLinkedAt;
 }
 
 /** A child of `parentChromiumId` matching `p` that isn't linked to any
@@ -1939,9 +1946,12 @@ const REMOTE_RESOLVE_SLICE = 50;
 
 /** Resolves every slot of a slice in one transaction, in wire order, and
  * returns each op's results at the positions `remoteFieldResolutions`
- * defines. */
+ * defines. Another device's operation that is already the recorded one wins
+ * again: it comes back when the browser refused a change, or the worker
+ * stopped, after its slice was recorded and before all of it was applied. */
 async function resolveRemoteSlice(
   slice: Array<{ op: OperationOut; payload: unknown }>,
+  ownDeviceId: string | undefined,
 ): Promise<Array<{ kind: RemoteOpKind; res: Array<ResolveResult | undefined> }>> {
   const entries: BatchFieldResolution[] = [];
   const plans = slice.map(({ op, payload }) => {
@@ -1949,7 +1959,9 @@ async function resolveRemoteSlice(
     const positions = fields.map((f) => (f ? entries.push({ objectId: op.objectId, ...f }) - 1 : -1));
     return { kind, positions };
   });
-  const results = await resolveFieldsBatch(entries);
+  const results = (await resolveFieldsBatch(entries)).map((result, i) =>
+    result.repeated && entries[i].incoming.deviceId !== ownDeviceId ? { ...result, applied: true } : result,
+  );
   return plans.map(({ kind, positions }) => ({
     kind,
     res: positions.map((p) => (p >= 0 ? results[p] : undefined)),
@@ -1960,7 +1972,10 @@ async function resolveRemoteSlice(
  * consecutive winning moves are coalesced, and creates/deletes flush pending
  * moves first because they change the live sibling set. Mapping lookups are
  * prefetched once and kept current as creates and deletes land. */
-async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknown }>): Promise<void> {
+async function applyRemoteBatch(
+  items: Array<{ op: OperationOut; payload: unknown }>,
+  recordOnly = false,
+): Promise<void> {
   const involved = new Set<string>();
   for (const { op, payload } of items) {
     involved.add(op.objectId);
@@ -2013,10 +2028,22 @@ async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknow
   // resolved, and so recorded in field state, before any is applied: what is
   // left out of this device is still known, for when a rule is lifted.
   const rulesAtStart = await getEffectiveRules();
+  const ownDeviceId = (await getDevice())?.deviceId;
 
-  for (let start = 0; start < items.length; start += REMOTE_RESOLVE_SLICE) {
-    const slice = items.slice(start, start + REMOTE_RESOLVE_SLICE);
-    const resolved = await resolveRemoteSlice(slice);
+  // A rule judges an operation by the folders as they were then, so a folder's
+  // own operation is not recorded together with the ones before it.
+  const endOfSlice = (start: number): number => {
+    const limit = Math.min(start + REMOTE_RESOLVE_SLICE, items.length);
+    if (!hasFolderRules(rulesAtStart)) return limit;
+    let end = start + 1;
+    while (end < limit && items[end].op.objectType !== "bookmarkFolder") end++;
+    return end;
+  };
+
+  for (let start = 0; start < items.length;) {
+    const slice = items.slice(start, endOfSlice(start));
+    start += slice.length;
+    const resolved = await resolveRemoteSlice(slice, ownDeviceId);
     const rr = createRemoteRuleRuntime(rulesAtStart);
 
     for (let k = 0; k < slice.length; k++) {
@@ -2040,8 +2067,14 @@ async function applyRemoteBatch(items: Array<{ op: OperationOut; payload: unknow
         case "create": {
           await flushMoves();
           await flushTitleUrl();
-          if (res[0]!.applied) {
-            let toMaterialize = payload as BookmarkPayload;
+          const [liveness, title, url, move] = res.map((r) => r!);
+          // Not the winner, but live without a node: a later operation was
+          // recorded, and this one never applied (see resolveRemoteSlice).
+          const missed = !liveness.applied && liveness.value === "live" && !prefetched.has(op.objectId);
+          if (liveness.applied || missed) {
+            let toMaterialize = missed
+              ? ({ title: title.value, url: url.value, ...(move.value as BookmarkMove) } as BookmarkPayload)
+              : (payload as BookmarkPayload);
             // Include rules: a node whose parent isn't synced here goes under
             // the nearest folder that is.
             if (rr.includeMode && toMaterialize.parent) {
@@ -2477,5 +2510,7 @@ export async function applyRestoreOperations(created: CreatedOperation[], payloa
 
 registerApplier("bookmark", applyRemote);
 registerApplier("bookmarkFolder", applyRemote);
-registerBatchApplier("bookmark", applyRemoteBatch);
-registerBatchApplier("bookmarkFolder", applyRemoteBatch);
+// One applier for both, so a folder's operations and its bookmarks' stay in order.
+const applyDownloaded: BatchObjectApplier = async (items) => applyRemoteBatch(items, await isOnlyRecording());
+registerBatchApplier("bookmark", applyDownloaded);
+registerBatchApplier("bookmarkFolder", applyDownloaded);

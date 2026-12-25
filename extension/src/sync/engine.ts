@@ -75,8 +75,10 @@ export type BatchObjectApplier = (items: Array<{ op: OperationOut; payload: unkn
 const batchAppliers = new Map<ObjectType, BatchObjectApplier>();
 
 /** Optional fast path for types whose per-object IO is expensive. Items are
- * grouped by type, preserving wire order within each type; order across
- * types doesn't matter because each type resolves disjoint LWW slots. */
+ * grouped by applier and keep their wire order within each. Types that depend
+ * on each other must share one applier: deleting a folder takes its bookmarks
+ * with it, so a restore of one has to come after that delete. Between appliers
+ * the order doesn't matter. */
 export function registerBatchApplier(objectType: ObjectType, applier: BatchObjectApplier): void {
   batchAppliers.set(objectType, applier);
 }
@@ -94,11 +96,11 @@ async function dispatchToApplier(op: OperationOut, payload: unknown): Promise<vo
 
 type DecryptedItem = { op: OperationOut; payload: unknown };
 
-function pushToGroup(groups: Map<ObjectType, DecryptedItem[]>, item: DecryptedItem): DecryptedItem[] {
-  let group = groups.get(item.op.objectType);
+function pushToGroup<K>(groups: Map<K, DecryptedItem[]>, applier: K, item: DecryptedItem): DecryptedItem[] {
+  let group = groups.get(applier);
   if (!group) {
     group = [];
-    groups.set(item.op.objectType, group);
+    groups.set(applier, group);
   }
   group.push(item);
   return group;
@@ -578,6 +580,8 @@ async function applyPage(response: DownloadResponse, state: SyncStateRecord, dev
   let appliedBuffer: string[] = [];
   const flushAppliedBuffer = async () => {
     if (appliedBuffer.length === 0) return;
+    // The next connection must not find this one's operations marked.
+    await stillConnected(device);
     await markAppliedBatch(appliedBuffer);
     appliedBuffer = [];
   };
@@ -586,17 +590,18 @@ async function applyPage(response: DownloadResponse, state: SyncStateRecord, dev
     if (appliedBuffer.length >= MARK_APPLIED_CHUNK) await flushAppliedBuffer();
   };
 
-  const batchBuffers = new Map<ObjectType, DecryptedItem[]>();
-  const flushBatchBuffer = async (objectType: ObjectType) => {
-    const items = batchBuffers.get(objectType);
+  const batchBuffers = new Map<BatchObjectApplier, DecryptedItem[]>();
+  const flushBatchBuffer = async (applier: BatchObjectApplier) => {
+    const items = batchBuffers.get(applier);
     if (!items || items.length === 0) return;
-    batchBuffers.set(objectType, []);
-    await batchAppliers.get(objectType)!(items);
+    batchBuffers.set(applier, []);
+    await stillConnected(device);
+    await applier(items);
     for (const { op } of items) await markApplied(op.operationId);
   };
   const flushAllBatchBuffers = async () => {
-    for (const objectType of batchBuffers.keys()) {
-      await flushBatchBuffer(objectType);
+    for (const applier of batchBuffers.keys()) {
+      await flushBatchBuffer(applier);
     }
   };
 
@@ -634,10 +639,11 @@ async function applyPage(response: DownloadResponse, state: SyncStateRecord, dev
       continue;
     }
 
-    if (batchAppliers.has(op.objectType)) {
-      const buffer = pushToGroup(batchBuffers, { op, payload: decrypted.payload });
+    const batchApplier = batchAppliers.get(op.objectType);
+    if (batchApplier) {
+      const buffer = pushToGroup(batchBuffers, batchApplier, { op, payload: decrypted.payload });
       // Same crash window as the per-op path, so flushed on the same cadence.
-      if (buffer.length >= MARK_APPLIED_CHUNK) await flushBatchBuffer(op.objectType);
+      if (buffer.length >= MARK_APPLIED_CHUNK) await flushBatchBuffer(batchApplier);
       continue;
     }
 
@@ -816,7 +822,7 @@ export async function applySnapshot(snapshot: SnapshotResponse, device: DeviceRe
 
   for (let start = 0; start < snapshot.objects.length; start += SNAPSHOT_DISPATCH_CHUNK) {
     const objectsChunk = snapshot.objects.slice(start, start + SNAPSHOT_DISPATCH_CHUNK);
-    const decryptedByType = new Map<ObjectType, DecryptedItem[]>();
+    const decryptedByApplier = new Map<BatchObjectApplier | undefined, DecryptedItem[]>();
 
     await stillConnected(device);
     for (const obj of objectsChunk) {
@@ -824,11 +830,10 @@ export async function applySnapshot(snapshot: SnapshotResponse, device: DeviceRe
       const decrypted = await decryptWithResolver(op, resolveSdek, isHosted(device));
       await maybeYield();
       if (!decrypted) continue;
-      pushToGroup(decryptedByType, { op, payload: decrypted.payload });
+      pushToGroup(decryptedByApplier, batchAppliers.get(op.objectType), { op, payload: decrypted.payload });
     }
 
-    for (const [objectType, items] of decryptedByType) {
-      const batchApplier = batchAppliers.get(objectType);
+    for (const [batchApplier, items] of decryptedByApplier) {
       if (batchApplier) {
         await batchApplier(items);
         continue;

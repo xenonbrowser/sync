@@ -77,7 +77,10 @@ export function chooseCollections(next: Pick<HostedChoices, Collection | "tabGro
     const stored = await changeDevice(device.deviceId, (now) => ({
       ...now,
       choices: { ...hostedChoices(now), ...choices, automaticPoints: hostedChoices(now).automaticPoints },
-      ...(changed.includes("bookmarks") && { initialImportCompletedAt: undefined }),
+      ...(changed.includes("bookmarks") && {
+        initialImportCompletedAt: undefined,
+        accountBookmarksLinkedAt: undefined,
+      }),
     }));
     if (!stored) throw new ReauthRequiredError("the device was disconnected");
     for (const name of dropped) await forgetCollection(name);

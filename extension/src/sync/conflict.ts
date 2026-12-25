@@ -43,6 +43,8 @@ export interface IncomingField extends OrderingKey {
 export interface ResolveResult {
   applied: boolean;
   value: unknown;
+  /** Not applied because this very operation is the one already recorded. */
+  repeated?: true;
 }
 
 type FieldStateTx = IDBPTransaction<XenonSyncDB, ["field_state"], "readwrite">;
@@ -93,7 +95,10 @@ function arbitrateField(
     const next = buildNextState(objectId, field, incoming, recordedAt);
     return { result: { applied: true, value: incoming.value }, next };
   }
-  return { result: { applied: false, value: current.value }, next: undefined };
+  return {
+    result: { applied: false, value: current.value, ...(cmp === 0 && { repeated: true as const }) },
+    next: undefined,
+  };
 }
 
 /** Arbitrates `entries` one after another, on top of `current` (which it
