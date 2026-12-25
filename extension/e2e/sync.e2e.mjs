@@ -1094,21 +1094,28 @@ try {
     await p.locator("label", { hasText: "One folder" }).click();
     await p.getByRole("button", { name: UI_FOLDER, exact: true }).click();
     await p.locator("label", { hasText: "Exact:" }).click();
-    await p.getByRole("button", { name: "Preview", exact: true }).click();
-    const previewReady = await waitFor(
-      async () =>
-        p.evaluate(() => {
-          const restore = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Restore");
-          return restore && !restore.disabled
-            ? document.querySelector(".status-message")?.textContent?.trim() || "ready"
-            : null;
-        }),
+    const previewButton = p.getByRole("button", { name: "Preview", exact: true });
+    await previewButton.click();
+    // The worker captures the added bookmark a moment later. Until then Preview
+    // says so and asks to try again; any other answer is final.
+    const preview = await waitFor(
+      async () => {
+        const answer = await p.evaluate(() => {
+          const button = (name) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name);
+          const text = document.querySelector(".status-message")?.textContent?.trim();
+          // Preview is disabled until the worker answers.
+          return text && !button("Preview").disabled ? { text, planned: !button("Restore").disabled } : null;
+        });
+        if (!answer?.text.includes("still being prepared")) return answer;
+        await previewButton.click();
+        return null;
+      },
       { timeout: 30_000, interval: 300 },
     );
     check(
       "restore points screen: picking one folder, Exact, and Preview lists the changes",
-      !!previewReady,
-      String(previewReady),
+      preview?.planned === true,
+      preview?.text ?? "no plan within 30 seconds",
     );
     await p.getByRole("button", { name: "Restore", exact: true }).click();
     await p.click("#modal-confirm");
