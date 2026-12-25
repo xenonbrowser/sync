@@ -5,7 +5,7 @@ import { as, backend, blobCount, failStorage, ok, post, rp, signup, stored, type
 
 const minute = 60_000;
 const hour = 60 * minute;
-const checks = ["signIn", "sync", "storage", "email"] as const;
+const checks = ["signInAndSync", "storage", "email"] as const;
 type Check = (typeof checks)[number];
 const allUp = { "sign-in": "up", sync: "up", storage: "up", email: "up" };
 

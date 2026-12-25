@@ -2329,8 +2329,9 @@ same pull loop for every head change. Call `live:renew` before the
 30-second listener lease ends. The grant can shorten it. End the local
 listener at expiry even without a subscription update. On disconnect,
 unsubscribe and call `live:close`. Replacement discards the old slot.
-An unclean disconnect can appear online until lease expiry. Always
-open anew before accepting any further callbacks after transport loss.
+An unclean disconnect can appear online until the sweep after lease
+expiry, about a minute later at most. Always open anew before accepting
+any further callbacks after transport loss.
 
 `live:send` takes the target device ID as `target`, a fresh UUID `id`
 and the §12.5 `envelope` with at most 8,192 ciphertext characters. Send

@@ -196,9 +196,12 @@ separately before enabling it.
 
 In each deployment review `npx convex deployment usage --json` and
 `npx convex deployment usage-limits list --json` with the explicit
-`--deployment` selector. A daily warning at 15,000 function calls is a
-prelaunch signal, not a hard cap. Check delivery with a temporary staging
-warning just above current usage and remove it after receipt. Review
+`--deployment` selector. A daily warning at 40,000 function calls is a
+prelaunch signal, not a hard cap. With no users, the scheduled jobs and a
+status page that reads `/health` every minute make about 16,000 calls a day:
+Convex counts every run of a job and every function an action calls. Check
+delivery with a temporary staging warning just above current usage and
+remove it after receipt. Review
 [team allowances](https://www.convex.dev/pricing), database I/O, egress,
 actions, storage, backup growth and failed jobs before raising admission.
 Verify cleanup lag and the independent ledger checkpoint separately.
@@ -319,7 +322,7 @@ four parts as down.
 | Part | Runs every | Does |
 | --- | --- | --- |
 | `sign-in` | minute | Stores and uses up a passkey challenge, opens a session, and has the deployment accept its access token. The challenge and session are rolled back. |
-| `sync` | minute | Writes a synthetic change, reads it back in a later transaction and removes it. |
+| `sync` | minute | Writes a synthetic change, then reads it back and removes it in a later transaction. |
 | `storage` | 5 minutes | Stores a 1 KiB file, reads it back, compares it and deletes it. |
 | `email` | hour | Sends a code message to `delivered@resend.dev`, Resend's test address. Runs again within 5 minutes while email is down, and once when account codes start to fail. |
 

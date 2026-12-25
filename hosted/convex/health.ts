@@ -48,23 +48,30 @@ export function published(rows: Array<Infer<typeof result>>, now: number) {
   return Object.fromEntries((Object.keys(intervals) as Component[]).map((name) => [name, state(name)]));
 }
 
+const outcome = v.object({ component: healthComponent, up: v.boolean() });
+
 export const report = internalMutation({
-  args: { component: healthComponent, up: v.boolean() },
+  args: { outcomes: v.array(outcome) },
   returns: v.null(),
-  handler: async ({ db }, { component, up }) => {
-    const row = await latest(db, component);
-    // One message lost to a slow answer is no fault of the service. Two are.
-    const state = !up ? ("down" as const) : (row?.failures ?? 0) > 1 ? ("degraded" as const) : ("up" as const);
-    const next = { component, state, measuredAt: Date.now() };
-    if (row) await db.replace(row._id, next);
-    else await db.insert("health", next);
+  handler: async ({ db }, { outcomes }) => {
+    for (const { component, up } of outcomes) {
+      const row = await latest(db, component);
+      // One message lost to a slow answer is no fault of the service. Two are.
+      const state = !up ? ("down" as const) : (row?.failures ?? 0) > 1 ? ("degraded" as const) : ("up" as const);
+      const next = { component, state, measuredAt: Date.now() };
+      if (row) await db.replace(row._id, next);
+      else await db.insert("health", next);
+    }
     return null;
   },
 });
 
 // Runs one check, twice before it counts as failed. The log names the step
 // that failed, never the error: a provider's text can hold an address.
-async function check(ctx: ActionCtx, component: Component, run: (at: (step: string) => void) => Promise<void>) {
+async function check(
+  component: Component,
+  run: (at: (step: string) => void) => Promise<void>,
+): Promise<Infer<typeof outcome>> {
   let up = false;
   for (let attempt = 0; attempt < 2 && !up; attempt++) {
     let step = "start";
@@ -74,8 +81,7 @@ async function check(ctx: ActionCtx, component: Component, run: (at: (step: stri
     );
     if (!up) console.error(`The ${component} health check could not ${step}`);
   }
-  await ctx.runMutation(internal.health.report, { component, up });
-  return null;
+  return { component, up };
 }
 
 // Signs in without an account and undoes all of it: the rehearsal always
@@ -94,25 +100,21 @@ export const accessToken = internalMutation({
   },
 });
 
-export const signIn = internalAction({
-  args: {},
-  returns: v.null(),
-  handler: (ctx) =>
-    check(ctx, "sign-in", async (at) => {
-      at("open a session");
-      const token = await ctx.runMutation(internal.health.accessToken, { rpId: relyingParty()!.id });
-      // The deployment verifies the token of any call against auth.config.ts first and answers 401 to a bad one.
-      at("have its token accepted");
-      const response = await fetch(process.env.CONVEX_CLOUD_URL + "/api/query", {
-        method: "POST",
-        signal: AbortSignal.timeout(10_000),
-        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-        body: JSON.stringify({ path: "version:version", args: {}, format: "json" }),
-      });
-      const { status } = (await response.json()) as { status?: unknown };
-      if (!response.ok || status !== "success") throw Error();
-    }),
-});
+const signIn = (ctx: ActionCtx) =>
+  check("sign-in", async (at) => {
+    at("open a session");
+    const token = await ctx.runMutation(internal.health.accessToken, { rpId: relyingParty()!.id });
+    // The deployment verifies the token of any call against auth.config.ts first and answers 401 to a bad one.
+    at("have its token accepted");
+    const response = await fetch(process.env.CONVEX_CLOUD_URL + "/api/query", {
+      method: "POST",
+      signal: AbortSignal.timeout(10_000),
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ path: "version:version", args: {}, format: "json" }),
+    });
+    const { status } = (await response.json()) as { status?: unknown };
+    if (!response.ok || status !== "success") throw Error();
+  });
 
 // No account has this ID: real ones are 43 characters long.
 const probe = "health";
@@ -145,50 +147,60 @@ export const write = internalMutation({
     return null;
   },
 });
-export const read = internalQuery({
+// Reads the record back and removes it.
+export const take = internalMutation({
   args: {},
   returns: v.union(v.null(), v.string()),
-  handler: async ({ db }) => (await probes(db).unique())?.entry.payload.ciphertext ?? null,
+  handler: async ({ db }) => {
+    const row = await probes(db).unique();
+    await removeProbes(db);
+    return row?.entry.payload.ciphertext ?? null;
+  },
 });
-export const remove = internalMutation({ args: {}, returns: v.null(), handler: ({ db }) => removeProbes(db) });
 
 const kibibyte = () => crypto.getRandomValues(new Uint8Array(1024));
 
-export const sync = internalAction({
+const sync = (ctx: ActionCtx) =>
+  check("sync", async (at) => {
+    const ciphertext = isoBase64URL.fromBuffer(kibibyte());
+    at("write a record");
+    await ctx.runMutation(internal.health.write, { ciphertext });
+    at("read the record back and remove it");
+    if ((await ctx.runMutation(internal.health.take, {})) !== ciphertext) throw Error();
+  });
+
+// One run and one report for both, because Convex bills every function call.
+export const signInAndSync = internalAction({
   args: {},
   returns: v.null(),
-  handler: (ctx) =>
-    check(ctx, "sync", async (at) => {
-      const ciphertext = isoBase64URL.fromBuffer(kibibyte());
-      at("write a record");
-      await ctx.runMutation(internal.health.write, { ciphertext });
-      at("read the record back");
-      if ((await ctx.runQuery(internal.health.read, {})) !== ciphertext) throw Error();
-      at("remove the record");
-      await ctx.runMutation(internal.health.remove, {});
-    }),
+  handler: async (ctx): Promise<null> =>
+    ctx.runMutation(internal.health.report, { outcomes: await Promise.all([signIn(ctx), sync(ctx)]) }),
 });
 
 export const storage = internalAction({
   args: {},
   returns: v.null(),
-  handler: (ctx) =>
-    check(ctx, "storage", async (at) => {
-      const bytes = kibibyte();
-      at("store a file");
-      const id = await ctx.storage.store(new Blob([bytes]));
-      try {
-        at("read the file back");
-        const kept = await (await ctx.storage.get(id))!.arrayBuffer();
-        if (String(new Uint8Array(kept)) !== String(bytes)) throw Error();
-      } catch (error) {
-        await ctx.storage.delete(id).catch(() => {});
-        throw error;
-      }
-      // Bytes that stay behind are orphans, which the storage sweep removes (points.ts).
-      at("delete the file");
-      await ctx.storage.delete(id);
-    }),
+  handler: async (ctx): Promise<null> => {
+    const outcomes = [
+      await check("storage", async (at) => {
+        const bytes = kibibyte();
+        at("store a file");
+        const id = await ctx.storage.store(new Blob([bytes]));
+        try {
+          at("read the file back");
+          const kept = await (await ctx.storage.get(id))!.arrayBuffer();
+          if (String(new Uint8Array(kept)) !== String(bytes)) throw Error();
+        } catch (error) {
+          await ctx.storage.delete(id).catch(() => {});
+          throw error;
+        }
+        // Bytes that stay behind are orphans, which the storage sweep removes (points.ts).
+        at("delete the file");
+        await ctx.storage.delete(id);
+      }),
+    ];
+    return ctx.runMutation(internal.health.report, { outcomes });
+  },
 });
 
 // Resend accepts mail to this address as delivered, without harm to the
@@ -206,13 +218,16 @@ export const email = internalAction({
     const recent = row && Date.now() - row.measuredAt < intervals.email - minute;
     const failing = row?.state === "up" && (row.failures ?? 0) > 1;
     if (recent && row.state !== "down" && !failing) return null;
-    return check(ctx, "email", async (at) => {
-      at("find its settings");
-      const { mail } = emailTransport()!;
-      at("send a message");
-      // A new key each time: Resend refuses a used key with a new message, and no two messages are the same (message.ts).
-      if ((await deliver(mail, recipient, "000000", random())) !== "sent") throw Error();
-    });
+    const outcomes = [
+      await check("email", async (at) => {
+        at("find its settings");
+        const { mail } = emailTransport()!;
+        at("send a message");
+        // A new key each time: Resend refuses a used key with a new message, and no two messages are the same (message.ts).
+        if ((await deliver(mail, recipient, "000000", random())) !== "sent") throw Error();
+      }),
+    ];
+    return ctx.runMutation(internal.health.report, { outcomes });
   },
 });
 
