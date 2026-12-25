@@ -160,8 +160,11 @@ Server URL to your dashboard's origin (HTTPS, except `localhost`).
 A package offers Xenon Accounts only if both `VITE_XENON_ACCOUNTS_URL` (the
 service's HTTP actions origin, as for the account portal) and
 `VITE_XENON_DEPLOYMENT_URL` (its deployment origin) are set when it is built.
-Without them the popup asks for a server directly. The release workflow sets
-neither. See [Xenon Accounts in the extension](docs/deployment.md#xenon-accounts-in-the-extension).
+Without them, as in the builds above, the popup asks for a server directly. The
+release workflow sets the managed service's and then runs
+`scripts/check-origins.mjs`, as the design check does. The script also refuses
+an address it does not list, so add one there when the extension gains it. See
+[Xenon Accounts in the extension](docs/deployment.md#xenon-accounts-in-the-extension).
 
 **Design check.** `pnpm run design:check` builds both packages and checks them
 offline: the files each contains, its design pin, and every popup and approval

@@ -31,7 +31,9 @@ pnpm install --frozen-lockfile
 pnpm --dir extension run build:firefox
 ```
 
-The extension is written to `extension/dist-firefox/`. To try it, open
+The extension is written to `extension/dist-firefox/`. Built this way it
+connects to your own server only; a release also offers
+[Xenon Accounts](deployment.md#xenon-accounts-in-the-extension). To try it, open
 `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on…**
 and pick `dist-firefox/manifest.json`. A temporary add-on is removed when
 Firefox closes.

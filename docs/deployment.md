@@ -180,7 +180,8 @@ Give staging its own names.
    registration.
 5. Change `VITE_XENON_ACCOUNTS_URL` in Vercel and deploy the portal again; it
    takes the new functions domain from Convex. Rebuild the extension packages
-   with the new `VITE_XENON_ACCOUNTS_URL` and `VITE_XENON_DEPLOYMENT_URL`.
+   with the new `VITE_XENON_ACCOUNTS_URL` and `VITE_XENON_DEPLOYMENT_URL`. For
+   the managed service, both are set in `.github/workflows/release.yml`.
 6. Sign in with every enabled method, then remove the previous callbacks.
 
 #### Prelaunch resource checks
@@ -285,7 +286,11 @@ installed client, so the configuration is checked without a deployment.
 
 ### Xenon Accounts in the extension
 
-The extension offers Xenon Accounts only in a package built with both origins:
+The extension offers Xenon Accounts only in a package built with both origins.
+Released packages are built with the managed service's,
+`https://auth.xenonbrowser.com` and `https://sync.xenonbrowser.com`, and always
+offer your own server beside it. For a service of your own, build the packages
+yourself:
 
 ```sh
 export VITE_XENON_ACCOUNTS_URL=https://<deployment>.convex.site
@@ -295,10 +300,8 @@ pnpm --dir extension run build && pnpm --dir extension run build:firefox
 
 The first is the portal's own setting, the second serves the functions and
 subscriptions of the same deployment. Each must be an HTTPS origin; with either
-one missing or invalid the popup asks for a server directly. The release
-workflow sets neither, so released packages connect to self-hosted servers only
-until it does. Such a package still contacts neither origin before the user
-chooses Xenon Account.
+one missing or invalid the popup asks for a server directly. A package contacts
+neither origin before the user chooses Xenon Account.
 
 ### Status page
 
