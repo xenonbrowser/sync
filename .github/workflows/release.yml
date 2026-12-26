@@ -53,7 +53,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.check.outputs.sha }}
-          sparse-checkout: .github/ci-suites.json
+          sparse-checkout: |
+            .github/ci-suites.json
+            extension/package.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -67,6 +69,9 @@ jobs:
           jq -r --argjson checks "$CHECKS" '
             "suites=\([.suites | keys_unsorted[] | select($checks["ci.yml: \(.) / *"] != true)] | tojson)"
           ' .github/ci-suites.json | tee -a "$GITHUB_OUTPUT"
+
+      # A commit from before the extension's package script would fail only after its images are published.
+      - run: jq -e .scripts.package extension/package.json
 
       - id: registry
         shell: bash
