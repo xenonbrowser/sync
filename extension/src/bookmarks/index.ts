@@ -644,11 +644,14 @@ async function stageMoved(
 }
 
 /** What a rule makes of one capture event. */
-type RuleDecision = "normal" | "skip" | "subtree" | "removed";
+type RuleDecision = "normal" | "skip" | "subtree";
+
+const inUnsyncedRoot = async (parentId: string, { lr, chainOf }: RuleRuntime): Promise<boolean> =>
+  lr.unsyncedIds.size > 0 && (await chainOf(parentId)).some((id) => lr.unsyncedIds.has(id));
 
 /** `skip`: the node is, or stays, left out of sync. `subtree`: a node moved
  * out of an excluded folder into a synced one, so it and what is under it join
- * the account. `removed`: a synced node moved to a root only this browser has. */
+ * the account. */
 async function decideForRules(event: QueuedBookmarkEvent, rc: RuleRuntime): Promise<RuleDecision> {
   const { lr, chainOf } = rc;
   const excludedFrom = async (parentId: string | undefined): Promise<boolean> =>
@@ -657,13 +660,14 @@ async function decideForRules(event: QueuedBookmarkEvent, rc: RuleRuntime): Prom
     case "created":
       return (await excludedFrom(event.node.parentId)) ? "skip" : "normal";
     case "removed":
+      // A node in there that is still linked was removed before its move there was captured.
+      if (await inUnsyncedRoot(event.removeInfo.parentId, rc)) return "normal";
       return (await excludedFrom(event.removeInfo.parentId)) ? "skip" : "normal";
     case "changed":
       return chainExcluded(lr, await chainOf(event.id)) ? "skip" : "normal";
     case "moved": {
       const was = await excludedFrom(event.moveInfo.oldParentId);
       const now = await excludedFrom(event.moveInfo.parentId);
-      if (!was && (await chainOf(event.moveInfo.parentId)).some((id) => lr.unsyncedIds.has(id))) return "removed";
       if (now) return "skip"; // moved into (or inside) an excluded folder: stop tracking
       return was ? "subtree" : "normal";
     }
@@ -869,12 +873,15 @@ export async function flushBookmarkEvents(events: QueuedBookmarkEvent[]): Promis
     countPlacement(placing, event, -1);
     try {
       let op: StagedBookmarkOp | null;
-      const decision = rc ? await decideForRules(event, rc) : "normal";
-      if (decision === "removed" && event.kind === "moved") {
-        const [node] = await chrome.bookmarks.getSubTree(event.id);
+      if (event.kind === "moved" && rc && (await inUnsyncedRoot(event.moveInfo.parentId, rc))) {
+        // A removal, if the node stays there. A later event of it says so when it does not.
+        if (placing.has(event.id)) continue;
+        const [node] = await chrome.bookmarks.getSubTree(event.id).catch(() => []);
+        if (!node) continue;
         const { oldParentId: parentId, oldIndex: index } = event.moveInfo;
         event = { kind: "removed", id: event.id, removeInfo: { parentId, index, node } };
       }
+      const decision = rc ? await decideForRules(event, rc) : "normal";
       if (decision === "skip") {
         // Left out of sync: no operation. A removed node's mapping still goes,
         // as it would have.

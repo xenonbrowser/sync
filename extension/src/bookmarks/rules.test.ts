@@ -554,12 +554,17 @@ describe("a root folder only this browser has", () => {
     synced(work, "O-work", BAR_OBJ, "Work");
     synced(note, "O-note", "O-work", "note", "https://note.test/");
   });
-  const move = async (id: string, oldParentId: string, parentId: string) => {
+  const moved = async (id: string, oldParentId: string, parentId: string) => {
     await fake.api.move(id, { parentId, index: 0 });
-    await bookmarks.flushBookmarkEvents([
-      { kind: "moved", id, moveInfo: { parentId, index: 0, oldParentId, oldIndex: 0 } },
-    ]);
+    return { kind: "moved" as const, id, moveInfo: { parentId, index: 0, oldParentId, oldIndex: 0 } };
   };
+  const removed = async (id: string, parentId: string) => {
+    const [node] = await fake.api.getSubTree(id);
+    await fake.api.removeTree(id);
+    return { kind: "removed" as const, id, removeInfo: { parentId, index: 0, node } };
+  };
+  const move = async (...args: Parameters<typeof moved>) => bookmarks.flushBookmarkEvents([await moved(...args)]);
+  const deletedNote = { objectType: "bookmark", objectId: "O-note", operationType: "delete", payload: {} };
 
   it("moving a folder into it deletes the folder on the account and forgets what was in it", async () => {
     await move(work, "1", trash);
@@ -571,6 +576,28 @@ describe("a root folder only this browser has", () => {
     await move(trashed, trash, work);
     expect(ops).toHaveLength(1);
     expect(ops[0]).toMatchObject({ operationType: "create", payload: { title: "old", parent: "O-work" } });
+  });
+
+  it("a node removed from it before its move was captured is deleted on the account once", async () => {
+    await bookmarks.flushBookmarkEvents([await moved(note, work, trash), await removed(note, trash)]);
+    expect(ops).toEqual([deletedNote]);
+    expect(mappings.size).toBe(1);
+  });
+
+  it("a node moved in and back out in one batch stays linked to the account", async () => {
+    await bookmarks.flushBookmarkEvents([await moved(note, work, trash), await moved(note, trash, "1")]);
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ objectId: "O-note", payload: { parent: BAR_OBJ } });
+    ops.length = 0;
+    await bookmarks.flushBookmarkEvents([{ kind: "changed", id: note, changeInfo: { title: "renamed" } }]);
+    expect(ops).toEqual([expect.objectContaining({ objectId: "O-note", payload: { title: "renamed" } })]);
+  });
+
+  it("a node from an excluded folder is never deleted on the account by it", async () => {
+    rules = folderRules(exclude("O-work"));
+    await move(note, work, trash);
+    await bookmarks.flushBookmarkEvents([await removed(note, trash)]);
+    expect(ops).toEqual([]);
   });
 
   it("is left out of the first import", async () => {

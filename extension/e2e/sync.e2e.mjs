@@ -1846,10 +1846,11 @@ try {
     await sec.getByText("(this session)").waitFor({ timeout: 15_000 });
     const revokeButtons = sec.getByRole("button", { name: "Revoke", exact: true });
     let revoked = false;
-    for (let i = 0; i < 10 && (await revokeButtons.count()) > 0; i++) {
+    for (let left = await revokeButtons.count(); left > 0; left--) {
       await revokeButtons.first().click();
       revoked = true;
-      await sec.waitForTimeout(500);
+      // The next row is the first one only once this one has gone.
+      await waitFor(async () => (await revokeButtons.count()) < left, { timeout: 30_000, interval: 100 });
     }
     const meAfter = await waitFor(
       async () => {
