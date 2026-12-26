@@ -1428,6 +1428,10 @@ try {
   }
   await tabPage.close();
 
+  // Back to "ask" for the dashboard checks. With "automatic", B opens a copy of each dashboard page A opens, is sent
+  // to the sign-in page, and that address then replaces A's page.
+  for (const dev of [ca, cb]) await saveSettings(dev.popup, { tabRestorePolicy: "ask" });
+
   // Passkey-sealed recovery code (docs/encryption.md §9.5), with Chromium's
   // virtual authenticator standing in for a real one (it supports PRF).
   {
