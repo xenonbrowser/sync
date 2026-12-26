@@ -200,7 +200,7 @@ restore points, web sessions and account deletion. It fails if the
 extension logs any error or warning during the run. It needs a Chromium-based
 browser. It creates accounts, so it only accepts a local server; give it a stack
 of its own. An `https://localhost` address may have a certificate nobody trusts.
-CI doesn't run it.
+CI runs it for the [handoff report](docs/handoff.md) only.
 
 ```bash
 # from the repository root, with .env set up as in the README
@@ -217,9 +217,9 @@ built-in WebDriver BiDi, so no geckodriver is needed, and adds Firefox-only
 checks (separators and the Bookmarks Menu in both directions). The first
 device must be Chromium-based.
 
-**Hosted end-to-end test.** `pnpm run test:e2e:hosted` builds the extension and
+**Hosted end-to-end tests.** `pnpm run test:e2e:hosted` builds the extension and
 the account portal for two synthetic origins and drives them in throwaway
-Chromium profiles against a local Convex backend: opting in, a passkey-only
+profiles against a local Convex backend. `hosted.e2e.mjs` covers, in Chromium: opting in, a passkey-only
 sign-up, setup and the kit check, a second browser that is denied, cancelled
 and approved, merging bookmarks both browsers had, sharing and sending tabs, a
 restore point made in one browser and restored in the other, an update that keeps
@@ -229,13 +229,30 @@ from the timeline and a rename, export, removal with a key change,
 disconnecting, and recovery with the kit. It checks that the extension sends
 nothing before opting in or after disconnecting, and that no request holds a
 kit, a device name, a bookmark or a tab. It resolves every other host to
-nothing. Sign-in with Apple, Google, GitHub and email needs a provider and is
-covered by [Hosted tests](docs/testing.md#hosted-accounts-hosted).
+nothing.
+
+`accounts.e2e.mjs` covers signing up with Apple, Google, GitHub and a passkey,
+email codes, a provider that is cancelled or down, edits made offline in both
+browsers, removed devices, deleting the account, and the portal's Vault: the
+approval, a declined one, edits, the addresses it refuses, that no key is in the
+page, and what locks it. The providers are local stand-ins
+(`extension/e2e/providers.mjs`) with a certificate made for the run. The backend
+accepts it on Linux only, so this test runs on Linux only.
 
 ```bash
 # from extension/
 XENON_SYNC_E2E_BROWSER=/usr/bin/chromium pnpm run test:e2e:hosted
+
+# only one of them, once everything is built, and with Firefox as the second browser
+XENON_SYNC_E2E_BROWSER=/usr/bin/chromium XENON_SYNC_E2E_BROWSER_B=/usr/bin/firefox \
+  node e2e/hosted-backend.mjs accounts.e2e.mjs
 ```
+
+On another system, run them in the `mcr.microsoft.com/playwright` container of
+the version `web/package.json` pins, on a copy of the checkout.
+
+`XENON_SYNC_E2E_REPORTS` names a directory where every end-to-end test writes its
+checks as JSON, for the [handoff report](docs/handoff.md).
 
 It starts the backend in `hosted/` and removes it at the end, downloading the
 version pinned in `extension/e2e/hosted-backend.mjs` the first time. It stops

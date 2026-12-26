@@ -1,0 +1,258 @@
+{
+  "_comment": "What the handoff report (conformance/handoff.mjs, docs/handoff.md) requires for one revision. A check is named as its test prints it. Change this only with docs/handoff.md.",
+  "schema": 1,
+  "website": {
+    "repository": "xenonbrowser/browser",
+    "commit": "3dbc429477c4aa1c804b37c5e3376a291938ce73"
+  },
+  "runs": [
+    {
+      "suite": "account",
+      "browsers": [
+        "Chromium",
+        "Chromium"
+      ]
+    },
+    {
+      "suite": "vault",
+      "browsers": [
+        "Chromium",
+        "Chromium"
+      ]
+    },
+    {
+      "suite": "vault",
+      "browsers": [
+        "Chromium",
+        "Firefox"
+      ]
+    },
+    {
+      "suite": "service",
+      "browsers": []
+    },
+    {
+      "suite": "own-server",
+      "label": "sqlite",
+      "browsers": [
+        "Chromium",
+        "Chromium"
+      ]
+    },
+    {
+      "suite": "own-server",
+      "label": "sqlite",
+      "browsers": [
+        "Chromium",
+        "Firefox"
+      ]
+    },
+    {
+      "suite": "own-server",
+      "label": "postgresql",
+      "browsers": [
+        "Chromium",
+        "Chromium"
+      ]
+    },
+    {
+      "suite": "own-server",
+      "label": "postgresql",
+      "browsers": [
+        "Chromium",
+        "Firefox"
+      ]
+    },
+    {
+      "suite": "rulesets",
+      "label": "postgresql",
+      "browsers": [
+        "Chromium",
+        "Chromium"
+      ]
+    },
+    {
+      "suite": "website",
+      "browsers": []
+    }
+  ],
+  "areas": {
+    "sign-up and sign-in": {
+      "vault": [
+        "sign up with Apple and no email address",
+        "sign up with Google and no email address",
+        "sign up with a passkey and attach the email address it asks for",
+        "sign up with GitHub and attach an email address later",
+        "sign in with an email code",
+        "GitHub signs in to the account it made"
+      ],
+      "account": [
+        "sign up with a passkey only, set up, and check the saved kit"
+      ]
+    },
+    "providers that refuse or are down": {
+      "vault": [
+        "cancelling at a provider says so and signs nobody in",
+        "a provider that is down says so and leaves the other methods"
+      ]
+    },
+    "pairing, approved and denied": {
+      "account": [
+        "a denied request says so and leaves the browser out",
+        "a cancelled request goes back to the first step",
+        "the key check matches"
+      ],
+      "vault": [
+        "both browsers show the same phrase and key check"
+      ]
+    },
+    "bookmarks both ways, offline edits included": {
+      "vault": [
+        "a bookmark of the first browser reaches the second",
+        "a bookmark of the second browser reaches the first",
+        "an edit made without a connection stays in its browser",
+        "once connected again, both browsers have every edit once"
+      ]
+    },
+    "tabs of another device": {
+      "vault": [
+        "a tab of the second browser is listed in the first",
+        "a tab of the first browser is listed in the second"
+      ],
+      "account": [
+        "another device's tab opens here as a copy",
+        "a sent tab opens in the other browser"
+      ]
+    },
+    "removed devices": {
+      "account": [
+        "removing a browser changes the keys and the kit",
+        "the removed browser says it lost access"
+      ],
+      "vault": [
+        "a removed browser says so and gets nothing more"
+      ],
+      "own-server": [
+        "dashboard: revoking a device stops it, and its popup says so"
+      ]
+    },
+    "export, recovery and deletion": {
+      "account": [
+        "the export holds the bookmarks",
+        "the replaced kit no longer works",
+        "the current kit recovers the account on a new browser"
+      ],
+      "vault": [
+        "deleting the account ends every session and device",
+        "a deletion leaves the browser's own bookmarks",
+        "the deleted account's address gets no code"
+      ],
+      "own-server": [
+        "recover: the recovery code resets the password and shows a new code",
+        "dashboard: the deleted account can't sign in"
+      ]
+    },
+    "reconnecting and restoring": {
+      "account": [
+        "the other browser's backup restores on both",
+        "one folder comes back in both browsers and the rest stays as it is",
+        "an updated extension is the same device with the same keys"
+      ],
+      "own-server": [
+        "worker: a new bookmark restarts A's stopped worker",
+        "sync: a bookmark created while A's worker was stopped reaches B",
+        "update: B keeps syncing after it",
+        "restore: B gets the folder and its children back",
+        "restore (exact, one folder): the folder holds exactly what the point holds",
+        "connect by approval: reconnecting B duplicates nothing on either device"
+      ]
+    },
+    "nothing private, unasked for or after disconnecting": {
+      "account": [
+        "no request from the extension before opting in",
+        "the extension has no access to a private window and does not see it",
+        "nothing is sent after disconnecting",
+        "no kit, device name, bookmark or tab in any request"
+      ],
+      "vault": [
+        "the second browser's extension sends nothing before it opts in",
+        "the second browser's extension does not see a private window",
+        "a private tab is not listed",
+        "a disconnected browser sends nothing",
+        "no name, address, tab or kit in any request"
+      ]
+    },
+    "analytics": {
+      "service": [
+        "the service counts daily totals and nothing about a person",
+        "analytics get nothing while there are too few accounts",
+        "the service talks to its providers only"
+      ]
+    },
+    "the portal's Vault": {
+      "vault": [
+        "a declined unlock gives the page no item",
+        "the unlock is approved in a window of the extension that names the portal",
+        "a folder made at the portal gets to both browsers",
+        "a folder renamed at the portal changes in both browsers",
+        "a bookmark renamed at the portal changes in both browsers",
+        "the Vault holds the names of both devices",
+        "a device renamed at the portal has its new name in the other browser",
+        "the portal and the extension refuse a bookmark that is no web page",
+        "no key and no recovery code is in the open Vault's page",
+        "another tab of the portal can't use the session",
+        "leaving the portal's origin locks the Vault",
+        "signing out locks the Vault",
+        "closing the tab ends the approval it was waiting for"
+      ]
+    },
+    "rulesets on a server of your own": {
+      "rulesets": [
+        "bookmarks: B does not receive A's excluded folder's contents",
+        "history: a visit matching Default's pattern stays off the account",
+        "bookmarks: lifting the rule brings A's excluded bookmark to B"
+      ]
+    },
+    "the website": {
+      "website": [
+        "the website is the recorded commit",
+        "the website lists every store a package goes to and no other",
+        "every app and extension is pending, with no address and no claim",
+        "before launch the website has no Sync page and links to no account, status or store page",
+        "after launch a pending app or extension still has no link",
+        "an approved extension is listed with its store link only once desktop downloads are switched on",
+        "the website and the packages agree on what syncs",
+        "the website and the privacy policy name the same companies",
+        "every link from the website to a guide leads to it",
+        "the website's own tests pass",
+        "the website's design update and rollback fixture passes"
+      ]
+    }
+  },
+  "browsers": [
+    "Chromium",
+    "Firefox",
+    "Opera"
+  ],
+  "fixtures": [
+    "web/src/vault/fixtures/protocol-v1.json",
+    "web/src/vault/fixtures/extension-vectors.json",
+    "web/src/vault/fixtures/native-sign-in-v1.json",
+    "web/src/crypto/fixtures/approval-vector.json",
+    "web/src/rulesets/fixtures/ruleset-vector.json",
+    "web/src/rulesets/fixtures/matcher-vectors.json"
+  ],
+  "limits": [
+    "The providers are stand-ins and the origins are synthetic (extension/e2e/providers.mjs).",
+    "The browsers' own permission questions are granted in advance.",
+    "The packages are loaded from disk, not installed or signed by a store.",
+    "Opera runs by hand, not here: docs/browsers.md records its version."
+  ],
+  "liveGates": [
+    "Apple, Google, GitHub, Resend, PostHog, Convex and Vercel on their real accounts and domains",
+    "An independent review of the encryption",
+    "Each store's review, listing and signed copy",
+    "Opening registration and the launch flags",
+    "The Swift client and its App Store release"
+  ]
+}

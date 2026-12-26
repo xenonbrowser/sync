@@ -1,9 +1,10 @@
 name: Readiness
 
-# One revision's evidence before hosted provisioning (docs/readiness.md): the CI suites the managed and self-hosted
-# services and the sites need, both operator guides with two protocol clients against the built images, and the
-# report that fails on any missing, failed or mismatched result. Disposable environments only: no provider
-# credentials, deployment, release or registration change.
+# One revision's evidence, in two reports that fail on any missing, failed or mismatched result. Before hosted
+# provisioning (docs/readiness.md): every CI suite, and both operator guides with two protocol clients against the
+# built images. Before native app work (docs/handoff.md): that report, the installed extensions with the managed
+# service and with a server of your own, their packages, and the website. Disposable environments only: no provider
+# credentials, deployment, release, store listing or registration change.
 on:
   workflow_dispatch:
     inputs:
@@ -15,6 +16,9 @@ on:
     paths:
       - conformance/clients.mjs
       - conformance/envelope.mjs
+      - conformance/handoff.*
+      - conformance/installed.sh
+      - conformance/website.mjs
       - conformance/operators.sh
       - conformance/readiness.*
       - standalone/**
@@ -33,7 +37,8 @@ concurrency:
 
 jobs:
   # The suites behind every other result: server and hosted publish the conformance outcomes, conformance gates the
-  # seven configurations, web builds and audits the dashboard and portal, js lints the scripts.
+  # seven configurations, web builds and audits the dashboard and portal, js lints the scripts, extension builds the
+  # packages and e2e runs them with the managed service.
   ci:
     permissions:
       contents: read
@@ -41,7 +46,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       sha: ${{ inputs.sha }}
-      suites: '["server", "hosted", "web", "js", "conformance"]'
+      suites: '["server", "hosted", "web", "js", "conformance", "extension", "e2e"]'
 
   operators:
     name: readiness / operator guides (two clients)
@@ -69,6 +74,85 @@ jobs:
           name: readiness-operators
           path: ${{ runner.temp }}/operators
           if-no-files-found: ignore # the report names every missing guide
+          retention-days: 14
+
+  installed:
+    name: handoff / own server (${{ matrix.server }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [sqlite, postgresql]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir web exec playwright-core install --with-deps chromium
+      - run: pnpm --dir extension run build && pnpm --dir extension run build:firefox
+      - if: matrix.server == 'sqlite'
+        run: docker buildx bake
+      - name: Run the installed extension in Chromium and in the runner's Firefox
+        env:
+          SERVER: ${{ matrix.server }}
+        run: |
+          XENON_SYNC_E2E_BROWSER="$(cd web && node -p "require('playwright-core').chromium.executablePath()")"
+          XENON_SYNC_E2E_FIREFOX="$(command -v firefox)"
+          export XENON_SYNC_E2E_BROWSER XENON_SYNC_E2E_FIREFOX
+          conformance/installed.sh "$SERVER" "$RUNNER_TEMP/e2e"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xenon-e2e-own-server-${{ matrix.server }}
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore # the report names every missing run
+          retention-days: 14
+
+  # The recorded commit of xenonbrowser.com against this revision's packages and guides.
+  website:
+    name: handoff / website
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - id: website
+        run: echo "commit=$(jq -r .website.commit conformance/handoff.json)" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: xenonbrowser/browser
+          ref: ${{ steps.website.outputs.commit }}
+          path: website
+          persist-credentials: false
+      # Not a change to this revision.
+      - run: echo /website/ >>.git/info/exclude
+      # Its own workspace and lockfile.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: website
+      - run: pnpm exec playwright-core install --with-deps chromium-headless-shell
+        working-directory: website
+      - run: XENON_SYNC_E2E_REPORTS="$RUNNER_TEMP/e2e" node conformance/website.mjs website
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xenon-e2e-website
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore # the report names every missing run
           retention-days: 14
 
   report:
@@ -108,5 +192,48 @@ jobs:
         with:
           name: xenon-readiness-report
           path: ${{ runner.temp }}/readiness-report.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+  handoff:
+    name: handoff / report
+    needs: [report, installed, website]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      # A missing artifact is a missing result, which the report names.
+      - continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xenon-readiness-report
+          path: ${{ runner.temp }}/readiness
+      - continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xenon-extension-packages
+          path: ${{ runner.temp }}/packages
+      - continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: xenon-e2e-*
+          path: ${{ runner.temp }}/e2e
+      - run: |
+          node conformance/handoff.mjs --revision "$(git rev-parse HEAD)" \
+            --readiness "$RUNNER_TEMP/readiness/readiness-report.json" \
+            --packages "$RUNNER_TEMP/packages/xenon-sync-extension-$(cat VERSION).json" --runs "$RUNNER_TEMP/e2e" \
+            --report "$RUNNER_TEMP/handoff-report.json"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xenon-handoff-report
+          path: ${{ runner.temp }}/handoff-report.json
           if-no-files-found: ignore
           retention-days: 90

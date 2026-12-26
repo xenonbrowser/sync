@@ -191,8 +191,10 @@ can read everything that was sent.
 [PRIVACY.md](../PRIVACY.md)'s inventory of the managed service and its tables differ.
 
 `pnpm run test:e2e` in `extension/` drives the built extension in two throwaway browser profiles against a local Compose
-stack of its own; CI doesn't run it. `pnpm run test:e2e:hosted` does the same for Xenon Accounts, with the built account
-portal and a local Convex backend it starts and removes itself. CI runs it as the `e2e` suite. The steps are in [Extension](../CONTRIBUTING.md#extension), and
+stack of its own; only the [handoff](handoff.md) runs it in CI. `pnpm run test:e2e:hosted` does the same for Xenon
+Accounts, with the built account portal and a local Convex backend it starts and removes itself. On Linux it also signs
+in with stand-ins for Apple, Google, GitHub and Resend, and checks what the service counts for PostHog
+(`extension/e2e/providers.mjs`). CI runs it as the `e2e` suite, once more with Firefox as the second browser. The steps are in [Extension](../CONTRIBUTING.md#extension), and
 [browsers.md](browsers.md) records the browsers both were run in.
 
 `pnpm run package` in `extension/` builds both packages, checks them against `extension/targets.ts` and
@@ -318,6 +320,11 @@ two synthetic protocol clients against the images both operator guides set up
 (`conformance/clients.mjs`, `conformance/operators.sh`). Its report fails on a
 missing, failed or mismatched result. The Readiness workflow runs it on demand.
 
+## Handoff to the native app
+
+[handoff.md](handoff.md) adds the installed extension with both services, its
+packages and the website to that report.
+
 ## Test checks
 
 The pre-push hook and CI use the same [shared test rules](https://github.com/MaudeCode/.github/blob/main/CI.md#test-checks).
@@ -406,6 +413,11 @@ state. Fixed keys and nonces are synthetic. Never use them for live data.
 - For `negotiation`, overlay `patch` on the named `offers` entry. Given
   `selected`, compare the transport or refusal to `expect`. The baseline
   matches the custom Xenon Sync v1 response in `server/src/lib.rs`.
+- For `endpoints`, `typed` is what someone enters as the address of their own
+  server. Compare the address of its descriptor to `version` and of its live
+  connection to `live`, or the refusal to `expect`: `insecure` for plain HTTP to
+  another computer, `invalid` for what is no address. Refuse before any request.
+  The managed service's address comes with the app and is never typed.
 - `customAccount.registration` is the complete custom request body. The
   adjacent password and recovery code are offline client inputs. Verify
   each proof and unwrap the same `extension-vectors.json` AK via both paths.
@@ -450,7 +462,7 @@ callbacks. A revoked target yields `denied` on send, distinct from
 results describe adapter observations and add no wire fields.
 
 The extension reads both files. `extension/src/api/negotiate.test.ts` runs the
-negotiation cases, and `extension/src/sync/record-vectors.test.ts` the custom
+negotiation cases, `extension/src/popup/serverUrl.test.ts` the endpoint cases, and `extension/src/sync/record-vectors.test.ts` the custom
 account and every record case through the sync engine, for a custom and a hosted
 device. The traces are not run there: their steps observe a service. What they
 expect of a client (lost, repeated and reordered hints, reconnection, stale

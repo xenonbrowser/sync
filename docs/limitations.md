@@ -38,9 +38,13 @@
   bookmark or tab in full, the Vault needs its earlier changes. A server older
   than 1.1.0 dropped those when it compacted objects into a stored snapshot, so
   the Vault leaves such items out and says how many.
-- **A Xenon Account syncs bookmarks and open tabs only.** It never syncs
-  history, and the extension neither syncs the list of extensions nor applies
-  rulesets with one.
+- **A Xenon Account syncs bookmarks, open tabs and tab groups only.** It never
+  syncs history, and the extension neither syncs the list of extensions nor
+  applies rulesets with one.
+- **Bookmarks added at the same place at the same time can be in another order
+  in each browser.** Two browsers that each add one to the same end of a folder
+  before they hear of each other keep both, but each shows its own first or
+  last. Moving one of them gives it the same place everywhere.
 - **Tab groups need a permission in each browser.** Turning on Tab Groups in a
   browser's popup asks for it; when the setting was turned on elsewhere, open
   the popup's settings and press Save.

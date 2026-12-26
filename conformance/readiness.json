@@ -1,7 +1,7 @@
 {
   "_comment": "What the readiness report (conformance/readiness.mjs, docs/readiness.md) requires for one revision. Change it only with docs/readiness.md.",
   "schema": 1,
-  "ciSuites": ["server", "hosted", "web", "js", "conformance"],
+  "ciSuites": ["server", "hosted", "web", "js", "conformance", "extension", "e2e"],
   "operatorGuides": {
     "quick-start": "docs/installation.md#quick-start-one-container-with-sqlite",
     "compose-postgres": "docs/installation.md#b-docker-compose-built-from-source"
@@ -37,6 +37,13 @@
       "pullRequest": 133,
       "commit": "96a41ec8ca9c26122f285fcfbdaccb98f60541ca",
       "covers": "xenonbrowser.com Xenon Design pin, its update proposal and revert-to-roll-back, independent of this repository's pin"
+    },
+    {
+      "repository": "xenonbrowser/browser",
+      "ticket": "XEN-601",
+      "pullRequest": 414,
+      "commit": "4023cc70cf7e0ba26546808242cd7c5bff4bfce8",
+      "covers": "xenonbrowser.com /sync, /privacy and /support. conformance/website.mjs checks them at the later commit conformance/handoff.json records"
     }
   ],
   "hostedVerification": "XSYNC-19"

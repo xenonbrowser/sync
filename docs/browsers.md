@@ -16,20 +16,23 @@ Chromium browser from version 120 may work, but nobody has checked.
 | Opera | 142.0.6098.63 | Linux | chromium | passed | passed | no tab groups |
 | Vivaldi | 8.3.4191.64 | Linux | chromium | passed | not run | all |
 | Firefox | 162.0.2 | macOS | firefox | passed | not run | all |
+| Firefox | 162.0.2 | Linux | firefox | passed | passed | all |
 
-Your own server was reached over HTTPS. Firefox synced with Chromium, and every
-other browser with a second profile of itself. That test covers connecting,
+Your own server was reached over HTTPS, or on the same computer. Firefox synced
+with Chromium, and every other browser with a second profile of itself. That test covers connecting,
 bookmarks, history, tabs, tab groups, sending a tab, restore points,
-disconnecting and removing a device. The Xenon Account test covers sign-up,
+disconnecting and removing a device. In Firefox, the Xenon Account test covers
+sign-in, pairing, bookmarks, tabs, the account portal's Vault, removing a device
+and disconnecting. In the others it covers sign-up,
 pairing, choosing what to sync, bookmarks, tabs, restore points, removing a
-device, disconnecting and recovery, against a local copy of the service. Both
-check that an update keeps the device and its keys, and that the extension has no
-access to private windows.
+device, disconnecting, recovery and an update, against a local copy of the service. An
+update keeps the device and its keys, also in Firefox with your own server. Both
+tests check that the extension has no access to private windows.
 
 ## Not tested
 
-- A Xenon Account in an installed Firefox. Simulated Firefox browsers cover it in
-  the [client tests](testing.md).
+- Restore points, recovery and an update with a Xenon Account in an installed Firefox.
+  Simulated Firefox browsers cover them in the [client tests](testing.md).
 - A copy installed or updated by a store, signed by it.
 - The browser's own permission questions. The tests grant them in advance.
 - Windows, and the oldest versions the packages accept (Chromium 120, Firefox 159).

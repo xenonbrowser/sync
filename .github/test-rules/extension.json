@@ -9,7 +9,7 @@
   "baseline": ".github/test-rules/extension-baseline.json",
   "rules": {
     "ready-vault-approval": {
-      "paths": ["extension/e2e/hosted.e2e.mjs"],
+      "paths": ["extension/e2e/hosted.e2e.mjs", "extension/e2e/accounts.e2e.mjs"],
       "multiline": true,
       "patterns": ["\\.locator\\(\\s*['\"]#(?:approve|deny)(?::enabled)?['\"]\\s*\\)\\s*\\.click\\("],
       "message": "test-audit ready: use answerUnlock to check the click and the portal result when the approval window closes"
