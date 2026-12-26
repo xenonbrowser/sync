@@ -105,6 +105,8 @@ class Bidi {
     return new Promise((resolve, reject) => {
       const id = ++this.next;
       this.pending.set(id, { resolve, reject });
+      // A page of an extension that is just reloading never answers.
+      AbortSignal.timeout(30_000).addEventListener("abort", () => reject(new Error(`${method}: no answer`)));
       this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
@@ -225,15 +227,33 @@ class FirefoxPage {
   getByRole(role, opts) {
     return new Locator(this, []).getByRole(role, opts);
   }
-  /** A real (trusted) click, so permissions.request() sees user input. */
+  /** A real (trusted) click, so permissions.request() sees user input. Like
+   * Playwright's, it waits until the element has stopped moving and nothing
+   * covers it: a popup still loading its sections moves the ones below. */
   async clickElement(steps) {
-    const ref = await this.bidi.send("script.evaluate", {
-      target: { context: this.context },
-      awaitPromise: false,
-      resultOwnership: "root",
-      expression: `(() => { const e = (${RESOLVE})(${JSON.stringify(steps)})[0]; e.scrollIntoView({ block: "center" }); return e; })()`,
-    });
-    if (ref.type === "exception") throw new Error(`click: ${ref.exceptionDetails.text}`);
+    const deadline = Date.now() + 10_000;
+    let ref;
+    let last;
+    for (;;) {
+      ref = await this.bidi.send("script.evaluate", {
+        target: { context: this.context },
+        awaitPromise: false,
+        resultOwnership: "root",
+        expression: `(() => {
+          const e = (${RESOLVE})(${JSON.stringify(steps)})[0];
+          e.scrollIntoView({ block: "center" });
+          const { x, y, width, height } = e.getBoundingClientRect();
+          const box = [x, y, width, height].join();
+          const still = box === ${JSON.stringify(last ?? "")} && e.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          return still ? e : box;
+        })()`,
+      });
+      if (ref.type === "exception") throw new Error(`click: ${ref.exceptionDetails.text}`);
+      if (ref.result.sharedId) break;
+      if (Date.now() > deadline) throw new Error(`click: ${JSON.stringify(steps)} keeps moving or is covered`);
+      last = ref.result.value;
+      await sleep(100);
+    }
     const element = { sharedId: ref.result.sharedId };
     await this.bidi.send("input.performActions", {
       context: this.context,
@@ -344,7 +364,9 @@ export async function launchFirefox({ label, exe, work, extDir, log, prefs = {} 
     ws.addEventListener("error", reject);
   });
   const bidi = new Bidi(ws);
-  await bidi.send("session.new", { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: "ignore" } } } });
+  await bidi.send("session.new", {
+    capabilities: { alwaysMatch: { acceptInsecureCerts: true, unhandledPromptBehavior: { default: "ignore" } } },
+  });
   await bidi.send("session.subscribe", { events: ["log.entryAdded"] });
   const kinds = new Map();
   bidi.listeners.push((msg) => {
@@ -367,7 +389,7 @@ export async function launchFirefox({ label, exe, work, extDir, log, prefs = {} 
   /** (Re)opens the extension page API calls run in; after the extension
    * reloads, its old pages are gone and the new ones load once it is back. */
   dev.reopenApi = async () => {
-    const deadline = Date.now() + 30_000;
+    const deadline = Date.now() + 60_000;
     for (;;) {
       await sleep(1_000);
       try {

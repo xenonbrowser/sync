@@ -192,7 +192,11 @@ can read everything that was sent.
 
 `pnpm run test:e2e` in `extension/` drives the built extension in two throwaway browser profiles against a local Compose
 stack of its own; CI doesn't run it. `pnpm run test:e2e:hosted` does the same for Xenon Accounts, with the built account
-portal and a local Convex backend it starts and removes itself. CI runs it as the `e2e` suite. The steps are in [Extension](../CONTRIBUTING.md#extension).
+portal and a local Convex backend it starts and removes itself. CI runs it as the `e2e` suite. The steps are in [Extension](../CONTRIBUTING.md#extension), and
+[browsers.md](browsers.md) records the browsers both were run in.
+
+`pnpm run package` in `extension/` builds both packages, checks them against `extension/targets.ts` and
+`extension/store/listing.json`, and rebuilds them from their source archive. CI runs it in the `extension` suite.
 
 ## Single-container image
 

@@ -3,7 +3,7 @@
     "message": "Xenon Sync"
   },
   "extDescription": {
-    "message": "Selbst gehostete, datenschutzorientierte Browser-Synchronisierung für Helium und andere Chromium-Browser."
+    "message": "Ende-zu-Ende-verschlüsselte Synchronisierung für Lesezeichen und Tabs, mit Xenon Account oder eigenem Server."
   },
   "common_loading": {
     "message": "Wird geladen…"
@@ -367,6 +367,9 @@
   },
   "settings_saving": {
     "message": "Wird gespeichert…"
+  },
+  "settings_tabGroupsUnsupported": {
+    "message": "Tab-Gruppen werden in diesem Browser nicht synchronisiert, ihre Tabs schon."
   },
   "settings_tabGroupsDenied": {
     "message": "Die Synchronisierung von Tab-Gruppen benötigt die Berechtigung für Tab-Gruppen. Erlaube sie oder schalte Tab-Gruppen aus."

@@ -17,7 +17,7 @@ web/dist-design-check/
 extension/dist/
 extension/dist-firefox/
 extension/dist-design-check/
-extension/*.zip
+extension/dist-packages/
 *.local
 
 # Local TLS material, logs, coverage reports

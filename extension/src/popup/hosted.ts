@@ -37,6 +37,7 @@ import {
 } from "../hosted/vault";
 import { getDevice, type DeviceRecord } from "../storage/db";
 import { t } from "../i18n";
+import { platform } from "@platform";
 import { button, ICONS, iconButton, setStatus, STATUS_LINE_HTML, statusLine } from "./controls";
 import { qrSvg } from "./qr";
 import {
@@ -56,6 +57,7 @@ import {
   showError,
   showTextDialog,
   switchHtml,
+  tabGroupsSwitchHtml,
   TAB_GROUPS_PERMISSION,
   th,
 } from "./view";
@@ -531,7 +533,7 @@ const collectionsHtml = (): string => `
       <legend>${th("settings_sync")}</legend>
       ${switchHtml("syncBookmarks", th("settings_bookmarks"))}
       ${switchHtml("syncTabs", th("settings_tabs"))}
-      ${switchHtml("syncTabGroups", th("settings_tabGroups"))}
+      ${tabGroupsSwitchHtml()}
       ${switchHtml("restorePointsAutomatic", th("settings_autoRestorePoints"))}
       <div class="item-meta">${th("hosted_syncHelp")}</div>
     </fieldset>`;
@@ -558,7 +560,7 @@ function bindCollections(device: DeviceRecord, status: HTMLElement): void {
       inputs[name].checked = choices[name];
       inputs[name].disabled = Boolean(device.accessLost);
     }
-    inputs.tabGroups.disabled ||= !choices.tabs;
+    inputs.tabGroups.disabled ||= !choices.tabs || !platform.keepsTabGroups();
     inputs.automaticPoints.disabled ||= !choices.bookmarks;
   };
   show();

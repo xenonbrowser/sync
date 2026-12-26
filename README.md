@@ -8,8 +8,8 @@
 browser. It syncs bookmarks, history, and (optionally) open tabs and tab
 groups across your devices, through a server you run yourself.
 
-Works with **Helium** and other Chromium browsers (120+), and **Firefox**
-desktop (159+).
+Runs in **Chrome**, **Brave**, **Helium** and other Chromium browsers (120+), and in
+**Firefox** desktop (159+). [Browsers](docs/browsers.md) lists the ones it was tested in.
 
 - **You own the data.** Keep data in PostgreSQL or run one server with [SQLite on local disk](docs/deployment.md#sqlite).
 - **End-to-end encrypted.** The server only stores ciphertext; your password
@@ -62,7 +62,7 @@ connecting the extension.
 | [Protocol](docs/protocol.md) | Sync protocol and REST/WebSocket API |
 | [Encryption](docs/encryption.md) | Key hierarchy and encryption envelope |
 | [Security](docs/security.md) | Threat model and hardening |
-| [Firefox](docs/firefox.md) · [Safari](docs/safari.md) | Browser-specific notes |
+| [Browsers](docs/browsers.md) · [Firefox](docs/firefox.md) · [Safari](docs/safari.md) | Browser-specific notes |
 | [Releasing](docs/releasing.md) | Release process (maintainers) |
 | [Privacy](PRIVACY.md) (data inventory, managed and self-hosted) · [Changelog](CHANGELOG.md) · [Accessibility](ACCESSIBILITY.md) | |
 

@@ -45,6 +45,7 @@
     { "paths": [".github/test-rules/server.json", ".github/test-rules/server-baseline.json"], "suites": ["server"] },
     { "paths": [".github/test-rules/extension.json", ".github/test-rules/extension-baseline.json"], "suites": ["extension"] },
     { "paths": [".github/test-rules/web.json", ".github/test-rules/web-baseline.json"], "suites": ["web"] },
+    { "paths": ["docs/browsers.md"], "suites": ["extension"] },
     {
       "paths": [
         "**/*.md",

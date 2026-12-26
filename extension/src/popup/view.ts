@@ -3,6 +3,7 @@ import { serverSupportsSendTab } from "../api/client";
 import { ApiError, NetworkError } from "../api/http";
 import { hasMessage, isSupportedLanguage, LANGUAGE_STORAGE_KEY, LANGUAGES, setUiLanguage, t } from "../i18n";
 import { button, setStatus, STATUS_LINE_HTML } from "./controls";
+import { platform } from "@platform";
 
 export const app = document.getElementById("app")!;
 
@@ -60,6 +61,11 @@ const NOTIFICATIONS_PERMISSION: chrome.permissions.Permissions = { permissions: 
 export function switchHtml(id: string, label: string, rowAttributes = ""): string {
   return `<label class="switch" data-xn-switch-row ${rowAttributes}><span>${label}</span><input type="checkbox" role="switch" id="${id}" data-xn-switch /></label>`;
 }
+
+/** The Tab Groups setting, which says so where groups cannot sync. */
+export const tabGroupsSwitchHtml = (): string =>
+  switchHtml("syncTabGroups", th("settings_tabGroups")) +
+  (platform.keepsTabGroups() ? "" : `<div class="item-meta">${th("settings_tabGroupsUnsupported")}</div>`);
 
 export const sendTabSettingsHtml = (): string => `
     <fieldset id="send-tab-settings" hidden>

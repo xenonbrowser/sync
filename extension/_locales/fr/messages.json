@@ -3,7 +3,7 @@
     "message": "Xenon Sync"
   },
   "extDescription": {
-    "message": "Synchronisation de navigateur auto-hébergée et respectueuse de la vie privée pour Helium et les autres navigateurs Chromium."
+    "message": "Synchronisation chiffrée de bout en bout des favoris et onglets, avec un Xenon Account ou votre propre serveur."
   },
   "common_loading": {
     "message": "Chargement…"
@@ -367,6 +367,9 @@
   },
   "settings_saving": {
     "message": "Enregistrement…"
+  },
+  "settings_tabGroupsUnsupported": {
+    "message": "Les groupes d'onglets ne se synchronisent pas dans ce navigateur. Leurs onglets, si."
   },
   "settings_tabGroupsDenied": {
     "message": "La synchronisation des groupes d'onglets nécessite l'autorisation des groupes d'onglets. Accordez-la, ou désactivez les groupes d'onglets."

@@ -3,7 +3,7 @@
     "message": "Xenon Sync"
   },
   "extDescription": {
-    "message": "面向 Helium 和其他 Chromium 内核浏览器的自托管、隐私优先的浏览器同步工具。"
+    "message": "端到端加密同步书签和标签页，可使用 Xenon Account 或你自己的服务器。"
   },
   "common_loading": {
     "message": "加载中…"
@@ -364,6 +364,9 @@
   },
   "settings_saving": {
     "message": "正在保存…"
+  },
+  "settings_tabGroupsUnsupported": {
+    "message": "此浏览器不同步标签页组，但会同步其中的标签页。"
   },
   "settings_tabGroupsDenied": {
     "message": "同步标签页组需要标签页组权限。请允许该权限，或关闭标签页组。"

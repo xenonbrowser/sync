@@ -40,10 +40,12 @@
   the Vault leaves such items out and says how many.
 - **A Xenon Account syncs bookmarks and open tabs only.** It never syncs
   history, and the extension neither syncs the list of extensions nor applies
-  rulesets with one. Sending a tab needs the other browser to be connected at
-  that moment. The popup says so when it is not, and nothing is delivered later.
+  rulesets with one.
 - **Tab groups need a permission in each browser.** Turning on Tab Groups in a
   browser's popup asks for it; when the setting was turned on elsewhere, open
-  the popup's settings and press Save. Tab, tab group and restore behavior is
-  tested end to end in Chromium and Helium (`CONTRIBUTING.md`); reports from
-  other Chromium builds are welcome.
+  the popup's settings and press Save.
+- **Tab groups do not sync in Opera.** Their tabs do
+  ([`browsers.md`](browsers.md#opera)).
+- **Only the browsers in [`browsers.md`](browsers.md) are tested.** Another
+  Chromium browser may leave out an interface the extension needs or behave
+  differently; reports are welcome.

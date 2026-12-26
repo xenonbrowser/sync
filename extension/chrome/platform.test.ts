@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { platform } from "./platform";
 
 describe("Chrome host permissions", () => {
@@ -20,5 +20,20 @@ describe("Chrome bookmarks", () => {
     expect(await platform.isLocalSeparator("1")).toBe(false);
     expect(platform.syncedUrl({ url: "https://a.example/" })).toBe("https://a.example/");
     expect(platform.syncedTitle({})).toBe("");
+  });
+});
+
+describe("the browser", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [["Not)A;Brand", "Chromium", "Brave"], "Brave", true],
+    [["Opera", "Not)A;Brand", "Chromium"], "Opera", false],
+    // Helium says the same.
+    [["Google Chrome", "Not)A;Brand", "Chromium"], "Chromium", true],
+  ])("with the brands %j is %s, which keeps tab groups: %s", (brands, name, keepsTabGroups) => {
+    vi.stubGlobal("navigator", { userAgentData: { brands: brands.map((brand) => ({ brand })) } });
+    expect(platform.browserName()).toBe(name);
+    expect(platform.keepsTabGroups()).toBe(keepsTabGroups);
   });
 });

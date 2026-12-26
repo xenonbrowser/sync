@@ -3,7 +3,7 @@
     "message": "Xenon Sync"
   },
   "extDescription": {
-    "message": "Sincronización de navegador autoalojada y centrada en la privacidad para Helium y otros navegadores Chromium."
+    "message": "Sincronización cifrada de extremo a extremo de marcadores y pestañas, con un Xenon Account o tu propio servidor."
   },
   "common_loading": {
     "message": "Cargando…"
@@ -367,6 +367,9 @@
   },
   "settings_saving": {
     "message": "Guardando…"
+  },
+  "settings_tabGroupsUnsupported": {
+    "message": "Los grupos de pestañas no se sincronizan en este navegador. Sus pestañas sí."
   },
   "settings_tabGroupsDenied": {
     "message": "La sincronización de grupos de pestañas necesita el permiso de grupos de pestañas. Permítelo o desactiva los grupos de pestañas."

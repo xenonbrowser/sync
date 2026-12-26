@@ -90,8 +90,8 @@ named here.
 
 Xenon Sync has not been systematically tested with specific browser and
 assistive-technology combinations. The extension targets current
-Chromium-based browsers (it is on the Chrome Web Store) and Firefox desktop
-(see [docs/firefox.md](docs/firefox.md)); Safari is not supported (see
+Chromium-based browsers and Firefox desktop
+(see [docs/browsers.md](docs/browsers.md)); Safari is not supported (see
 [docs/safari.md](docs/safari.md)). The dashboard is a web page and runs in
 current desktop browsers. We make no claim of tested support for any
 particular screen reader.

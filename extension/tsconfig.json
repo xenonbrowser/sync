@@ -15,5 +15,5 @@
     // implement the same Platform interface (src/platform.ts).
     "paths": { "@platform": ["./chrome/platform.ts"] }
   },
-  "include": ["src", "chrome", "firefox"]
+  "include": ["src", "chrome", "firefox", "targets.ts"]
 }

@@ -36,8 +36,8 @@ need to reach it.
   v2 plugin, or for [option E](#e-without-docker) a stable Rust toolchain,
   the Node.js major in `.node-version` and SQLite or PostgreSQL 16.
 - A domain name and a TLS proxy for use from any other machine.
-- Browsers: Helium and other Chromium browsers 120 or newer, Firefox 159 or
-  newer.
+- A browser: Chromium 120 or newer, or Firefox 159 or newer on a computer. See
+  the [tested ones](browsers.md).
 
 ## 1. Run the server
 
@@ -509,7 +509,7 @@ internet, close it once your accounts exist** (see
 
 Pick one:
 
-- **Prebuilt zip:** download `xenon-sync-extension-<version>.zip` from the
+- **Prebuilt zip:** download `xenon-sync-extension-chromium-<version>.zip` from the
   [Releases](https://github.com/xenonbrowser/sync/releases) page, unzip it,
   open `chrome://extensions` (or your browser's equivalent), enable
   **Developer mode**, choose **Load unpacked**, and select the unzipped folder.
