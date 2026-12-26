@@ -594,6 +594,10 @@ Fields: `title`, `url`, `parent` (objectId of parent folder), `position`
   or `restore` of an object that is live but has no node here makes it from its
   recorded fields. Otherwise what was recorded and not yet applied would stay
   missing here.
+- A root folder that only one browser has, such as Opera's Trash, Speed Dials
+  and Pinboard, stays out of sync with everything in it. Moving a synced node
+  into one is a `delete`, since Opera deletes by moving to its Trash. Moving a
+  node out of one into a synced folder is a `create`.
 
 ### 8.3 History
 
@@ -798,7 +802,8 @@ Follow the mutable-object rules of §8.2 (fields: `title`, `color`,
 (itself subject to §8.1 per-tab). Concurrent `delete` of a group wins over
 concurrent `update`. If the browser does not expose `chrome.tabGroups`, the
 feature is disabled entirely via feature detection (§14) — no partial
-emulation.
+emulation. The same goes for Opera, which has that interface but ends a group
+with one tab, so it cannot hold a group whose tabs arrive one at a time.
 
 ### 8.6 Extension metadata / storage
 

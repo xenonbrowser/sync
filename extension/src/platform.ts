@@ -8,6 +8,10 @@
 export type BookmarkNodeLike = { url?: string; title?: string; type?: string };
 
 export interface Platform {
+  /** This browser's name for the user, or "Chromium" for one that does not say which it is. */
+  browserName(): string;
+  /** False when this browser cannot hold the tab groups that sync makes. */
+  keepsTabGroups(): boolean;
   /** Logical root key ("0"–"4", see bookmarks/roots.ts) -> this browser's
    * id for that root. A key missing here has no native folder. */
   nativeRootIds: Readonly<Record<string, string>>;

@@ -99,6 +99,7 @@ vi.mock("../sync/mapping", () => ({
 
 // Every incoming field wins, and is recorded like the real resolver does.
 vi.mock("../sync/conflict", () => ({
+  foldFields: () => ({ winners: new Map() }),
   recordLocalFieldStatesBatch: vi.fn(async (entries: Array<{ objectId: string; field: string; value: unknown }>) => {
     for (const e of entries) fieldStates.set(stateKey(e.objectId, e.field), e.value);
   }),
@@ -136,6 +137,9 @@ vi.mock("../sync/micro-batch", () => ({
   flushAllMicroBatchQueuesAndWait: vi.fn(async () => {}),
 }));
 
+// Roots only this browser has. Empty except where a test adds one.
+const unsyncedIds = vi.hoisted(() => new Set<string>());
+
 vi.mock("./roots", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./roots")>();
   const objectIdByChromiumId = new Map(
@@ -145,6 +149,7 @@ vi.mock("./roots", async (importOriginal) => {
     objectIdByChromiumId,
     chromiumIdByObjectId: new Map([...objectIdByChromiumId].map(([c, o]) => [o, c])),
     standInIds: new Set<string>(),
+    unsyncedIds,
   };
   return {
     ...actual,
@@ -215,6 +220,7 @@ function remoteDelete(objectId: string, objectType = "bookmarkFolder") {
 
 beforeEach(() => {
   fake = createFakeBookmarks();
+  unsyncedIds.clear();
   (globalThis as unknown as { chrome: unknown }).chrome = {
     bookmarks: fake.api,
     storage: { local: { get: async () => ({}), set: async () => {} } },
@@ -533,6 +539,48 @@ describe("remote apply", () => {
     fieldStates.set(stateKey("O-projects", "move"), { parent: BAR_OBJ, position: "a0" });
     await applyRemoteBatch([remoteCreate("O-deep", "Deep", null, "O-projects")]);
     expect(fake.titles("1")).toContain("Deep");
+  });
+});
+
+describe("a root folder only this browser has", () => {
+  // Opera has a Trash beside the bookmarks bar, and deleting a bookmark moves it there.
+  let trash: string, trashed: string, work: string, note: string;
+  beforeEach(() => {
+    trash = fake.add("0", "Trash");
+    unsyncedIds.add(trash);
+    trashed = fake.add(trash, "old", "https://old.test/");
+    work = fake.add("1", "Work");
+    note = fake.add(work, "note", "https://note.test/");
+    synced(work, "O-work", BAR_OBJ, "Work");
+    synced(note, "O-note", "O-work", "note", "https://note.test/");
+  });
+  const move = async (id: string, oldParentId: string, parentId: string) => {
+    await fake.api.move(id, { parentId, index: 0 });
+    await bookmarks.flushBookmarkEvents([
+      { kind: "moved", id, moveInfo: { parentId, index: 0, oldParentId, oldIndex: 0 } },
+    ]);
+  };
+
+  it("moving a folder into it deletes the folder on the account and forgets what was in it", async () => {
+    await move(work, "1", trash);
+    expect(ops).toEqual([{ objectType: "bookmarkFolder", objectId: "O-work", operationType: "delete", payload: {} }]);
+    expect([...mappings.keys()]).toEqual([]);
+  });
+
+  it("moving a node back out creates it again", async () => {
+    await move(trashed, trash, work);
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ operationType: "create", payload: { title: "old", parent: "O-work" } });
+  });
+
+  it("is left out of the first import", async () => {
+    fake.add("1", "todo", "https://todo.test/");
+    await bookmarks.backfillExisting();
+    expect(ops.map((o) => o.payload.title)).toEqual(["todo"]);
+  });
+
+  it("is not counted in the merge preview", async () => {
+    expect(await bookmarks.previewMerge([])).toEqual({ toBrowser: 0, toAccount: 2, shared: 0 });
   });
 });
 

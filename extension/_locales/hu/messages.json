@@ -3,7 +3,7 @@
     "message": "Xenon Sync"
   },
   "extDescription": {
-    "message": "Saját üzemeltetésű, adatvédelem-központú böngészőszinkronizálás a Helium és más Chromium-alapú böngészők számára."
+    "message": "Végpontok között titkosított szinkronizálás könyvjelzőkhöz és lapokhoz, Xenon Accounttal vagy saját szerverrel."
   },
   "common_loading": {
     "message": "Betöltés…"
@@ -367,6 +367,9 @@
   },
   "settings_saving": {
     "message": "Mentés…"
+  },
+  "settings_tabGroupsUnsupported": {
+    "message": "A lapcsoportok ebben a böngészőben nem szinkronizálódnak, a lapjaik igen."
   },
   "settings_tabGroupsDenied": {
     "message": "A lapcsoportok szinkronizálásához a lapcsoport-engedély szükséges. Engedélyezd, vagy kapcsold ki a lapcsoportokat."

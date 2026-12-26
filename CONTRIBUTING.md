@@ -151,7 +151,7 @@ Shared code lives in `src/`. What differs per browser lives in `chrome/` and
 reaches it only through `import { platform } from "@platform"`, which each
 build points at its own folder. Keep browser-specific code there, not behind
 runtime checks in `src/`: then a change for one browser leaves the other's
-package byte-identical, and the release publishes only the one that changed.
+package byte-identical.
 
 To try it, open `chrome://extensions`, enable Developer mode and load
 `extension/dist/` as an unpacked extension. The popup is the whole UI; set its
@@ -161,16 +161,29 @@ A package offers Xenon Accounts only if both `VITE_XENON_ACCOUNTS_URL` (the
 service's HTTP actions origin, as for the account portal) and
 `VITE_XENON_DEPLOYMENT_URL` (its deployment origin) are set when it is built.
 Without them, as in the builds above, the popup asks for a server directly. The
-release workflow sets the managed service's and then runs
-`scripts/check-origins.mjs`, as the design check does. The script also refuses
-an address it does not list, so add one there when the extension gains it. See
+release workflow sets the managed service's. See
 [Xenon Accounts in the extension](docs/deployment.md#xenon-accounts-in-the-extension).
+
+**Targets and packages.** [`targets.ts`](extension/targets.ts) is the one table
+of what the extension is built for: the two packages, their stores and extension
+IDs, the site that may talk to them, what each can do and the browsers they were
+run in. [`store/listing.json`](extension/store/listing.json) holds the text and
+the reason for every permission that the stores ask for. `scripts/check-packages.mjs`
+compares both built packages with them, and refuses an unexpected file, address
+or permission; the design check and the release run it. Add a permission or an
+address in its list in the same change as the code that needs it.
+
+`pnpm run package` builds, checks and packs the last commit as a release does
+([what it writes](docs/releasing.md#the-extension-packages)). It needs a clean
+working tree and both origins.
 
 **Design check.** `pnpm run design:check` builds both packages and checks them
 offline: the files each contains, its design pin, and every popup and approval
 page in light, dark, Arabic, German and 200% text, `dist/` in Chromium and
 `dist-firefox/` in Firefox. It uses synthetic data and needs no server.
-Screenshots go to `extension/dist-design-check/screenshots`. Install its
+Screenshots go to `extension/dist-design-check/screenshots`, and those of the
+store listing, in each store's size, to `extension/dist-design-check/store`. CI
+keeps the latter as the `store-screenshots` artifact. Install its
 browsers once with `pnpm --dir ../web exec playwright-core install --with-deps chromium firefox`.
 
 **End-to-end test.** `pnpm run test:e2e` drives the built extension in two
@@ -180,13 +193,14 @@ browser), bookmark create, rename, move and delete, live updates, history,
 tabs under "ask" (including Restore all) and "automatic", tab groups, new
 windows, restore points (merge, exact one-folder, pinning, the automatic point
 before a large deletion), history retention and "Sync older history",
-languages (Arabic right to left), restarting the browser, a stopped service
-worker, Disconnect, and on the dashboard: passkey, password reset with two
+languages (Arabic right to left), updating the extension, no access to private
+windows, a stopped service worker, Disconnect, and on the dashboard: passkey, password reset with two
 browsers and with the recovery code, password change, devices, sync settings,
 restore points, web sessions and account deletion. It fails if the
-extension logs any error or warning during the run. It needs a Chromium-based browser (Chromium, Helium, Brave, ...;
-branded Google Chrome ignores `--load-extension`). It creates accounts, so it
-only accepts a local server; give it a stack of its own. CI doesn't run it.
+extension logs any error or warning during the run. It needs a Chromium-based
+browser. It creates accounts, so it only accepts a local server; give it a stack
+of its own. An `https://localhost` address may have a certificate nobody trusts.
+CI doesn't run it.
 
 ```bash
 # from the repository root, with .env set up as in the README
@@ -208,7 +222,8 @@ the account portal for two synthetic origins and drives them in throwaway
 Chromium profiles against a local Convex backend: opting in, a passkey-only
 sign-up, setup and the kit check, a second browser that is denied, cancelled
 and approved, merging bookmarks both browsers had, sharing and sending tabs, a
-restore point made in one browser and restored in the other, the portal's Vault
+restore point made in one browser and restored in the other, an update that keeps
+the device and its keys, a private window it must not see, the portal's Vault
 with a new bookmark, several moved and deleted together, one folder restored
 from the timeline and a rename, export, removal with a key change,
 disconnecting, and recovery with the kit. It checks that the extension sends
@@ -227,6 +242,14 @@ version pinned in `extension/e2e/hosted-backend.mjs` the first time. It stops
 if `hosted/` already has a deployment configured. CI runs it whenever the
 extension, the web code or the account service changes. Run it with nothing
 else busy: on an overloaded computer its waits can time out.
+
+**Other browsers.** The end-to-end tests also run in Chrome, Brave, Helium,
+Opera and Vivaldi, except the hosted one in Vivaldi. `XENON_SYNC_E2E_HEADED=1` opens windows, which Opera and
+Vivaldi need; on Linux that takes a display, such as Xvfb.
+`XENON_SYNC_E2E_BROWSER_ARGS` adds switches: `--disable-vivaldi` for Vivaldi,
+since an automated run can't use its own interface, and `--no-sandbox` in a
+container. After a run in a new browser or version, update `BROWSERS` in
+`extension/targets.ts` and [`docs/browsers.md`](docs/browsers.md).
 
 ### Web dashboard
 

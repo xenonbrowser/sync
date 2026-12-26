@@ -580,6 +580,22 @@ export const PAGES = {
   ],
 };
 
+/** `state` as a store listing shows it: only devices with a name. */
+export const forListing = (state) => ({
+  ...state,
+  hosted: { ...state.hosted, "vault:state": { ...vaultState, devices: vaultState.devices.filter((d) => d.label) } },
+});
+
+/** Runs in the page: plain names in place of those that test the layout. */
+export function shortenNames() {
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode())
+    texts.currentNode.data = texts.currentNode.data
+      .replace("Linux workstation with a long name in the living room", "Linux desktop")
+      .replace(" with a title that is longer than the row", "")
+      .replace(" in the office", "");
+}
+
 /** Runs in the page. */
 async function forgetDevice() {
   const database = await new Promise((resolve, reject) => {

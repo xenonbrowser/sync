@@ -64,6 +64,12 @@ describe("bookmarkRoots", () => {
     expect(isNativeRootId("4")).toBe(false);
   });
 
+  it("tells the root folders apart that only this browser has", async () => {
+    // Opera's Speed Dials and Trash.
+    getChildrenMock.mockResolvedValue(["1", "2", "3", "6", "9"].map((id) => ({ id })));
+    expect([...(await bookmarkRoots(guard)).unsyncedIds]).toEqual(["6", "9"]);
+  });
+
   it("creates suppressed stand-ins at the top of Mobile bookmarks when the bar and Other are missing", async () => {
     getChildrenMock.mockImplementation(async (parentId) => (parentId === "0" ? [{ id: "3" }] : [{ id: "50" }]));
     let nextId = 100;

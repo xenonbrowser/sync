@@ -1,15 +1,16 @@
 // `pnpm --dir extension run design:check`: checks the two built packages (dist/
 // in Chromium, dist-firefox/ in Firefox) against the shared design system.
 //
-// 1. The package files: only the expected ones, one stylesheet, and the design
-//    assets of the workspace's one pinned revision.
+// 1. The package's design files: one stylesheet, and the design assets of the
+//    workspace's one pinned revision (check-packages.mjs checks the rest).
 // 2. Every page state, with a synthetic `chrome` API and account service and
 //    every other request refused: both themes, Arabic, German and 200% text.
 // 3. @xenonbrowser/design/check on the source, both packages, and a static copy
 //    of each state in every mode.
 // 4. The Chromium package loaded as an extension, offline: the About links.
 //
-// Screenshots go to dist-design-check/screenshots.
+// Screenshots go to dist-design-check/screenshots, and those of the store
+// listing (store/listing.json) to dist-design-check/store.
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -27,7 +28,18 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { CHECK_MODES, defineDesignCheckConfig, launchPinnedBrowser, runDesignChecks } from "@xenonbrowser/design/check";
 import { readDesignPin } from "../../web/scripts/build-design-static.mjs";
-import { chromeOptions, installChrome, PAGES, READ_MESSAGES, routeAccountService } from "./design-fixtures.mjs";
+import listing from "../store/listing.json" with { type: "json" };
+import { STORES, TARGETS } from "../targets.ts";
+import { packageFiles } from "./check-packages.mjs";
+import {
+  chromeOptions,
+  forListing,
+  installChrome,
+  PAGES,
+  READ_MESSAGES,
+  routeAccountService,
+  shortenNames,
+} from "./design-fixtures.mjs";
 
 const EXTENSION_DIR = resolve(import.meta.dirname, "..");
 const WEB_DIR = resolve(EXTENSION_DIR, "../web");
@@ -41,20 +53,9 @@ const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest(
 
 // --- 1. Package files ---------------------------------------------------------
 
-const PACKAGE_FILES = [
-  /^(?:manifest\.json|popup\.html|portal-approve\.html|background\.js|portal-content\.js)$/u,
-  /^(?:LICENSE|NOTICE\.md|THIRD_PARTY_LICENSES\.txt|Unbounded-LICENSE\.txt)$/u,
-  /^_locales\/\w+\/messages\.json$/u,
-  /^icons\/icon\d+\.png$/u,
-  /^assets\/[\w-]+\.(?:js|css|svg|woff2)$/u,
-];
-
 function checkPackage(name, dir) {
   const fail = (message) => failures.push(`[${name}] ${message}`);
-  const files = readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1));
-  for (const file of files) if (!PACKAGE_FILES.some((pattern) => pattern.test(file))) fail(`Unexpected file ${file}`);
+  const files = packageFiles(dir);
 
   const design = realpathSync(join(EXTENSION_DIR, "node_modules/@xenonbrowser/design"));
   if (design !== realpathSync(join(WEB_DIR, "node_modules/@xenonbrowser/design")))
@@ -78,8 +79,6 @@ function checkPackage(name, dir) {
     fail("THIRD_PARTY_LICENSES.txt lacks the pinned design package or its font license");
 
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
-  if (manifest.web_accessible_resources || manifest.content_scripts.some((script) => script.css))
-    fail("The manifest exposes files or styles to web pages");
   return manifest.content_security_policy.extension_pages ?? manifest.content_security_policy;
 }
 
@@ -210,17 +209,17 @@ async function checkKeyboard(page, label) {
   if (reached.size !== expected) failures.push(`[${label}] Tab reached ${reached.size} of ${expected} controls`);
 }
 
-async function checkState({ browser, origin, name, state, variant, fixtureDir }) {
-  const label = `${name}-${state.name}-${variant}`;
+/** Opens a state in a context of its own, once it shows what it is about. */
+async function openState({ browser, origin, state, variant, problem, pixels = 1 }) {
   const { colorScheme = "light", language = "en", largeText = false } = VARIANTS[variant];
   const scale = largeText ? 2 : 1;
   const size = state.size ?? { width: 340, height: 600 };
   const context = await browser.newContext({
     viewport: { width: size.width * scale, height: Math.min(600, size.height * scale) },
+    deviceScaleFactor: pixels,
     colorScheme,
     locale: language,
   });
-  const problem = (message) => failures.push(`[${label}] ${message}`);
   const service = await routeAccountService(context, state, origin, problem);
   await context.addInitScript(installChrome, chromeOptions(state, { language, largeText }));
   const page = await context.newPage();
@@ -235,6 +234,13 @@ async function checkState({ browser, origin, name, state, variant, fixtureDir })
   await state.prepare?.(page);
   await page.locator(state.ready).first().waitFor({ timeout: 10_000 });
   await page.waitForLoadState("networkidle");
+  return { context, page, service };
+}
+
+async function checkState({ browser, origin, name, state, variant, fixtureDir }) {
+  const label = `${name}-${state.name}-${variant}`;
+  const problem = (message) => failures.push(`[${label}] ${message}`);
+  const { context, page, service } = await openState({ browser, origin, state, variant, problem });
   if (variant === "ar" && (await page.evaluate(() => document.documentElement.dir)) !== "rtl")
     problem("Arabic is not laid out right to left");
 
@@ -256,6 +262,51 @@ async function checkState({ browser, origin, name, state, variant, fixtureDir })
     await state.verify?.(page, problem);
   }
   await context.close();
+}
+
+/** Takes the screenshots of store/listing.json in the size of every store the package goes to. */
+async function takeListingScreenshots({ browser, origin, name, stores }) {
+  const problem = (message) => failures.push(`[${name}-listing] ${message}`);
+  for (const [index, { state: wanted, caption }] of listing.screenshots.entries()) {
+    const state = forListing(PAGES.states.find((candidate) => candidate.name === wanted));
+    const { context, page } = await openState({ browser, origin, state, variant: "dark", problem, pixels: 2 });
+    await page.evaluate(shortenNames);
+    const popup = `data:image/png;base64,${(await page.screenshot()).toString("base64")}`;
+    await context.close();
+    for (const store of stores) {
+      const { width, height } = STORES[store].screenshot;
+      const frame = await browser.newPage({ viewport: { width, height }, colorScheme: "dark" });
+      // Any file of the package: the stylesheet and font load from the same place.
+      await frame.goto(`${origin}/_locales/en/messages.json`);
+      await frame.evaluate(listingFrame, { popup, caption, styles: await stylesheet(origin) });
+      await frame.waitForLoadState("networkidle");
+      await frame.evaluate(() => document.fonts.ready);
+      const dir = join(EXTENSION_DIR, "dist-design-check", "store", store);
+      mkdirSync(dir, { recursive: true });
+      await frame.screenshot({ path: join(dir, `${index + 1}-${wanted}.png`) });
+      await frame.close();
+    }
+  }
+}
+
+const stylesheet = async (origin) =>
+  `${origin}${/href="([^"]+\.css)"/u.exec(await (await fetch(`${origin}/popup.html`)).text())[1]}`;
+
+/** Runs in the page: a caption beside the popup as it was photographed. */
+async function listingFrame({ popup, caption, styles }) {
+  document.head.replaceChildren(
+    Object.assign(document.createElement("link"), { rel: "stylesheet", href: styles }),
+    Object.assign(document.createElement("title"), { textContent: caption }),
+  );
+  const image = Object.assign(new Image(), { src: popup, alt: "" });
+  const title = Object.assign(document.createElement("h1"), { textContent: caption });
+  document.body.replaceChildren(title, image);
+  document.body.style.cssText = `box-sizing: border-box; width: 100vw; height: 100vh; margin: 0; padding: 0 8vw;
+    display: flex; align-items: center; justify-content: space-between; gap: 6vw; overflow: hidden;
+    background: linear-gradient(135deg, var(--xn-brand-indigo-950), var(--xn-brand-indigo-800));`;
+  title.style.cssText = `flex: 1; margin: 0; color: #fff; font: 600 4.4vw / 1.25 "Unbounded", sans-serif;`;
+  image.style.cssText = "height: 88vh; border-radius: 1.2vw; box-shadow: 0 2vh 6vh #0008;";
+  await image.decode();
 }
 
 // --- 4. The loaded extension ------------------------------------------------------
@@ -306,10 +357,11 @@ const chromium = await launchPinnedBrowser({ cwd: WEB_DIR });
 const firefox = await playwright.firefox.launch();
 try {
   const targets = [];
-  for (const [name, dir, browser] of [
-    ["chrome", join(EXTENSION_DIR, "dist"), chromium.browser],
-    ["firefox", join(EXTENSION_DIR, "dist-firefox"), firefox],
+  for (const [name, target, browser] of [
+    ["chrome", TARGETS.chromium, chromium.browser],
+    ["firefox", TARGETS.firefox, firefox],
   ]) {
+    const dir = join(EXTENSION_DIR, target.outDir);
     const policy = checkPackage(name, dir);
     const fixtureDir = join(temp, name);
     cpSync(dir, fixtureDir, { recursive: true });
@@ -321,6 +373,7 @@ try {
             checkState({ browser, origin: server.origin, name, state, variant, fixtureDir }),
           ),
         );
+      await takeListingScreenshots({ browser, origin: server.origin, name, stores: Object.keys(target.stores) });
     } finally {
       server.close();
     }

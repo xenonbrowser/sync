@@ -1,0 +1,61 @@
+{
+  "categories": {
+    "chrome-web-store": "Tools",
+    "opera-addons": "Productivity",
+    "firefox-amo": "Bookmarks"
+  },
+  "links": {
+    "homepage": "https://account.xenonbrowser.com",
+    "support": "https://github.com/xenonbrowser/sync/issues",
+    "privacy": "https://github.com/xenonbrowser/sync/blob/main/PRIVACY.md",
+    "source": "https://github.com/xenonbrowser/sync"
+  },
+  "license": "GPL-3.0-only",
+  "singlePurpose": "Keep one person's bookmarks, history and open tabs the same in their own browsers, encrypted before they leave each browser.",
+  "description": [
+    "Xenon Sync keeps your bookmarks and open tabs together across your browsers. Connect it to a Xenon Account, or to a Xenon Sync server you run yourself.",
+    "Everything it syncs is encrypted in your browser first. The service stores data it cannot read, and your keys never leave your devices.",
+    "It syncs bookmarks with their folders and order. If you turn them on, it also syncs open tabs and tab groups. With your own server it can sync browsing history too; a Xenon Account never receives history.",
+    "Send a page or a link to another of your browsers; if that one is offline, it opens when it next connects. Make encrypted restore points of your bookmarks that you can go back to.",
+    "Nothing is sent until you connect it. Private windows are never read. Passwords and cookies are not synced. There is no analytics or advertising.",
+    "New Xenon Accounts cannot be created yet. A server of your own works today."
+  ],
+  "versionNotes": "First release under the Xenon Sync name. Connect to a Xenon Account or to your own server, with one encrypted sync for bookmarks, tabs and tab groups.",
+  "permissions": {
+    "required": {
+      "storage": "Stores your settings and the encrypted sync queue in this browser.",
+      "unlimitedStorage": "Lets that queue hold a large bookmark or history collection.",
+      "bookmarks": "Reads bookmarks to sync them, and writes the ones that arrive from your other browsers.",
+      "history": "Reads visits and adds synced ones, only with your own server and only while history sync is on.",
+      "tabs": "Reads the address and title of open tabs to list them in your other browsers, only while tab sync is on, and opens the tabs you send or restore.",
+      "alarms": "Checks for changes from time to time while the extension is asleep.",
+      "contextMenus": "Adds the entries that send a page or a link to another of your browsers.",
+      "favicon": "Shows the site icons this browser already has beside your bookmarks in the account portal. Nothing is downloaded."
+    },
+    "optional": {
+      "tabGroups": "Reads and restores the name, color and state of tab groups. Asked for when you turn on tab group sync.",
+      "notifications": "Tells you when a page or a link was sent or has arrived. Asked for when you turn notifications on.",
+      "*://*/*": "Reaches the one server address you enter, asked for that address only. Checking bookmarks for dead links asks for all sites after you agree, and gives the access back when it ends.",
+      "ws://*/*": "The live connection to a server of your own on this computer.",
+      "wss://*/*": "The live connection to the server address you enter."
+    }
+  },
+  "dataUse": {
+    "collected": ["Web history", "Website content (bookmarks and open tabs)", "Personally identifiable information (the email address of an account)", "Authentication information"],
+    "sold": false,
+    "usedForOtherPurposes": false,
+    "usedForCredit": false,
+    "remoteCode": false
+  },
+  "reviewerNotes": [
+    "The scripts are bundled and minified, not obfuscated. The source archive xenon-sync-extension-source-{version}.zip rebuilds this package file for file.",
+    "Build: Node.js {node} (latest release of that major), pnpm {pnpm} (corepack enable pnpm installs it). From the source root: export VITE_XENON_ACCOUNTS_URL={accounts} VITE_XENON_DEPLOYMENT_URL={deployment} && pnpm install --frozen-lockfile && pnpm --dir extension run build && pnpm --dir extension run build:firefox. Output: extension/dist/ for Chromium browsers and extension/dist-firefox/ for Firefox.",
+    "Testing needs a Xenon Sync server: docker compose up (see README.md), then 'Use your own server' in the popup. innerHTML values in the popup are escaped (src/popup/main.ts, th/esc helpers)."
+  ],
+  "screenshots": [
+    { "state": "connect", "caption": "Use a Xenon Account or your own server" },
+    { "state": "account-tabs", "caption": "Open the tabs from your other browsers" },
+    { "state": "account-settings", "caption": "Choose what this browser shares" },
+    { "state": "restore-points", "caption": "Go back to earlier bookmarks" }
+  ]
+}

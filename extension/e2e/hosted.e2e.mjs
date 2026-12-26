@@ -6,16 +6,16 @@
 //   XENON_SYNC_E2E_BROWSER      Chromium-based browser to run (required)
 //   XENON_SYNC_E2E_CONVEX       the local backend (default http://127.0.0.1:3210)
 //   XENON_SYNC_E2E_CONVEX_SITE  its HTTP actions (default http://127.0.0.1:3211)
-import { chromium } from "playwright-core";
 import { execFileSync } from "child_process";
 import { createHash, X509Certificate } from "crypto";
 import { EventEmitter, once } from "events";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import http from "http";
 import https from "https";
 import net from "net";
 import { tmpdir } from "os";
 import { extname, join, resolve, sep } from "path";
+import { deviceIdentity, launchChromium, privateWindow, searchBookmarks, setVersion } from "./chromium-device.mjs";
 
 const BROWSER = process.env.XENON_SYNC_E2E_BROWSER;
 const local = (raw) => {
@@ -153,19 +153,21 @@ const spki = createHash("sha256")
 const browsers = [];
 
 /** A new profile with the extension, and its popup open in a tab. */
-async function launch() {
-  const ctx = await chromium.launchPersistentContext(mkdtempSync(join(WORK, "profile-")), {
-    executablePath: BROWSER,
-    headless: false,
+async function launch(extension = DIST) {
+  const dev = { extension, profile: mkdtempSync(join(WORK, "profile-")) };
+  await start(dev);
+  return dev;
+}
+
+/** Starts, or after `dev.ctx.close()` restarts, the browser on the device's profile. */
+async function start(dev) {
+  const { ctx, id } = await launchChromium({
+    exe: BROWSER,
+    profile: dev.profile,
+    extension: dev.extension,
     viewport: { width: 1000, height: 800 },
     acceptDownloads: true,
     args: [
-      "--headless=new",
-      "--lang=en-US",
-      `--disable-extensions-except=${DIST}`,
-      `--load-extension=${DIST}`,
-      "--no-first-run",
-      "--no-default-browser-check",
       // Chrome drops the extension's process to background priority while none of its
       // pages is in front, whatever --disable-renderer-backgrounding says. On a busy
       // computer its windows then take many seconds to open.
@@ -176,11 +178,16 @@ async function launch() {
   });
   browsers.push(ctx);
   ctx.setDefaultTimeout(20_000);
-  const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker"));
-  const dev = { ctx, popupUrl: `chrome-extension://${new URL(sw.url()).host}/popup.html` };
+  await ctx.addInitScript(`globalThis.searchBookmarks = ${searchBookmarks}`);
+  Object.assign(dev, {
+    ctx,
+    id,
+    popupUrl: `chrome-extension://${id}/popup.html`,
+    portal: undefined,
+    settings: undefined,
+  });
   dev.popup = await ctx.newPage();
   await reopen(dev);
-  return dev;
 }
 
 /** Runs `act` and returns the page it opens. */
@@ -283,11 +290,11 @@ const has = (dev, url, count) =>
     ([query, wanted]) =>
       new Promise((resolve) => {
         const look = async () => {
-          const found = await chrome.bookmarks.search({ url: query });
+          const found = await searchBookmarks({ url: query });
           if (found.length === wanted) resolve(true);
         };
-        const { onCreated, onRemoved, onChanged } = chrome.bookmarks;
-        for (const event of [onCreated, onRemoved, onChanged]) event.addListener(look);
+        const { onCreated, onRemoved, onChanged, onMoved } = chrome.bookmarks;
+        for (const event of [onCreated, onRemoved, onChanged, onMoved]) event.addListener(look);
         AbortSignal.timeout(30_000).addEventListener("abort", () => resolve(false));
         void look();
       }),
@@ -300,7 +307,7 @@ const holds = (dev, title, titles) =>
     ([name, wanted]) =>
       new Promise((resolve) => {
         const look = async () => {
-          const [found] = (await chrome.bookmarks.search({ title: name })).filter(({ url }) => !url);
+          const [found] = (await searchBookmarks({ title: name })).filter(({ url }) => !url);
           const inside = found ? await chrome.bookmarks.getChildren(found.id) : [];
           if (JSON.stringify(inside.map((item) => item.title)) === JSON.stringify(wanted)) resolve(true);
         };
@@ -341,7 +348,12 @@ async function pendingRequest(dev) {
 
 async function run() {
   // --- Before opting in ---
-  const a = await launch();
+  // Browser A starts on an older version of the package, from the same place.
+  const installed = join(WORK, "extension");
+  cpSync(DIST, installed, { recursive: true });
+  const { version } = JSON.parse(readFileSync(join(DIST, "manifest.json"), "utf8"));
+  setVersion(installed, "0.0.1");
+  const a = await launch(installed);
   await a.popup.locator("#use-hosted").waitFor();
   const portalFirst = await a.ctx.newPage();
   await portalFirst.goto(PORTAL);
@@ -468,6 +480,55 @@ async function run() {
     "the browser accepts the shortcut that sends a tab",
     commands.some(({ name, shortcut }) => name === "send-tab" && shortcut),
     JSON.stringify(commands),
+  );
+
+  // --- A private window stays private ---
+  const [openUrl, privateUrl] = ["open", "private"].map((path) => `https://${NEWS_HOST}/${path}`);
+  const hidden = await privateWindow(a.ctx, a.popup, privateUrl);
+  check(
+    "the extension has no access to a private window and does not see it",
+    hidden.open && !hidden.allowed && !hidden.seen,
+    JSON.stringify(hidden),
+  );
+  // Opened after it, so once this one is listed the private one would be too.
+  const plain = await a.ctx.newPage();
+  await plain.goto(openUrl);
+  const listed = b.popup.locator(".restore-item .item-title");
+  for (let i = 0; i < 10 && !(await b.popup.locator(`[title="${openUrl}"]`).count()); i++) {
+    await reopen(b);
+    await b.popup
+      .locator(`[title="${openUrl}"]`)
+      .first()
+      .waitFor({ timeout: 2_000 })
+      .catch(() => {});
+  }
+  const urls = await listed.evaluateAll((items) => items.map((item) => item.title));
+  check(
+    "the other browser lists a normal tab and not the private one",
+    urls.includes(openUrl) && !urls.includes(privateUrl),
+    urls.join(", "),
+  );
+  await plain.close();
+
+  // --- An update keeps this browser's place in the account ---
+  const before = { id: a.id, ...(await deviceIdentity(a.popup)) };
+  await a.ctx.close();
+  setVersion(installed, version);
+  await start(a);
+  const after = { id: a.id, ...(await deviceIdentity(a.popup)) };
+  const running = await a.popup.evaluate(() => chrome.runtime.getManifest().version);
+  check(
+    "an updated extension is the same device with the same keys",
+    running === version && !!before.deviceId && !!before.hostedKeys && JSON.stringify(after) === JSON.stringify(before),
+    `${before.deviceId} on 0.0.1, ${after.deviceId} on ${running}`,
+  );
+  const updated = "https://updated.example.test/";
+  await addBookmark(b, { parentId: "1", title: "Pilot book", url: updated });
+  check("it keeps syncing without signing in again", await has(a, updated, 1));
+  await settings(a);
+  check(
+    "the account lists no third device",
+    (await a.settings.getByRole("button", { name: /^Remove / }).count()) === 1,
   );
 
   // --- Backup and restore ---
@@ -628,8 +689,8 @@ async function run() {
   const codes = [kit, kit2, kit3].map((text) => /^Code: (.+)$/m.exec(text)[1]);
   const secrets = [
     "Kitchen laptop,Hallway tablet,Study tablet,Attic desktop".split(","),
-    "Tide tables,Lighthouse,Ferry times,Rowing club,Harbour master,Harbour news,Slipway".split(","),
-    [shared, onlyA, onlyB, fromPortal, news.url()].map((url) => new URL(url).host),
+    "Tide tables,Lighthouse,Ferry times,Rowing club,Harbour master,Harbour news,Slipway,Pilot book".split(","),
+    [shared, onlyA, onlyB, fromPortal, updated, news.url()].map((url) => new URL(url).host),
     codes,
     codes.map((code) => code.replace(/[ -]/g, "")),
   ].flat();

@@ -13,11 +13,11 @@
 //                            WebDriver BiDi) and adds Firefox-only checks.
 //   XENON_SYNC_E2E_URL        the stack's dashboard origin
 //                            (default http://localhost:5173)
-import { chromium } from "playwright-core";
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, join, resolve } from "path";
 import { randomBytes } from "crypto";
+import { deviceIdentity, fillServer, launchChromium, searchBookmarks, setVersion, SETUP } from "./chromium-device.mjs";
 import { launchFirefox, prepareFirefoxExtension } from "./firefox-device.mjs";
 
 const BASE = (process.env.XENON_SYNC_E2E_URL ?? "http://localhost:5173").replace(/\/$/, "");
@@ -62,7 +62,7 @@ const EXT = join(WORK, "extension");
 cpSync(DIST, EXT, { recursive: true });
 const manifest = JSON.parse(readFileSync(join(EXT, "manifest.json"), "utf8"));
 const origin = new URL(BASE);
-manifest.host_permissions = [`${origin.origin}/*`, `ws://${origin.host}/*`];
+manifest.host_permissions = [`${origin.origin}/*`, `${origin.protocol.replace("http", "ws")}//${origin.host}/*`];
 manifest.permissions = [...manifest.permissions, "tabGroups"];
 // Likewise "notifications" (send tab's optional toast), so the toast path runs.
 manifest.permissions = [...manifest.permissions, "notifications"];
@@ -113,30 +113,26 @@ function watchWorker(label, sw) {
 
 async function launch(label, exe) {
   if (isFirefox(exe)) {
+    setVersion(EXT_FIREFOX, "0.0.1");
     const dev = await launchFirefox({ label, exe, work: WORK, extDir: EXT_FIREFOX, log: LOG });
-    return Object.assign(dev, { bar: "toolbar_____" });
+    return Object.assign(dev, { bar: "toolbar_____", extDir: EXT_FIREFOX });
   }
   const profile = mkdtempSync(join(WORK, `profile-${label}-`));
-  const dev = { label, kind: "chromium", bar: "1" };
+  // Each device has its own copy, on an older version until the test updates it.
+  const dev = { label, kind: "chromium", bar: "1", extDir: `${EXT}-${label}` };
+  cpSync(EXT, dev.extDir, { recursive: true });
+  setVersion(dev.extDir, "0.0.1");
   /** Starts (or, after `ctx.close()`, restarts) the browser on the same
    * profile, as quitting and reopening it does. */
   dev.start = async () => {
-    const ctx = await chromium.launchPersistentContext(profile, {
-      executablePath: exe,
-      headless: false,
+    const { ctx, sw, id } = await launchChromium({
+      exe,
+      profile,
+      extension: dev.extDir,
       viewport: { width: 1000, height: 800 },
-      args: [
-        "--headless=new",
-        "--lang=en-US",
-        `--disable-extensions-except=${EXT}`,
-        `--load-extension=${EXT}`,
-        "--no-first-run",
-        "--no-default-browser-check",
-      ],
+      args: BASE.startsWith("https:") ? ["--ignore-certificate-errors"] : [],
     });
-    const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker", { timeout: 15_000 }));
     watchWorker(label, sw);
-    const id = new URL(sw.url()).host;
     Object.assign(dev, { ctx, sw, id, extensionOrigin: `chrome-extension://${id}` });
     // A stopped worker restarts as a new one; keep `dev.sw` on the live one.
     ctx.on("serviceworker", (next) => {
@@ -190,7 +186,7 @@ async function openPage(dev, url, kind) {
 
 async function connect(dev, deviceName) {
   const popup = await openPage(dev, `${dev.extensionOrigin}/popup.html`, "popup");
-  await popup.fill("#serverUrl", BASE);
+  await fillServer(popup, BASE);
   await popup.fill("#email", EMAIL);
   await popup.fill("#password", PASSWORD);
   await popup.fill("#deviceName", deviceName);
@@ -203,7 +199,14 @@ async function connect(dev, deviceName) {
 }
 
 const syncNow = (popup) => popup.evaluate(() => chrome.runtime.sendMessage({ type: "SYNC_NOW" }));
-const findBookmark = (dev) => dev.sw.evaluate((url) => chrome.bookmarks.search({ url }), BOOKMARK_URL);
+const findBookmark = (dev) => dev.sw.evaluate(searchBookmarks, { url: BOOKMARK_URL });
+/** The folder with that title, and what is directly in it. */
+const findFolders = async (dev, title) =>
+  (await dev.sw.evaluate(searchBookmarks, { title })).filter((node) => !node.url);
+const childrenIn = async (dev, title) => {
+  const [folder] = await findFolders(dev, title);
+  return folder ? dev.sw.evaluate((id) => chrome.bookmarks.getChildren(id), folder.id) : [];
+};
 const listDevices = (page) => page.evaluate(() => fetch("/api/xenon/v1/devices").then((r) => r.json()));
 
 /** Saves the popup's settings form with `changes` applied, returning the
@@ -311,7 +314,7 @@ async function dashboardPage(path) {
   return page;
 }
 
-const countByUrl = (dev, url) => dev.sw.evaluate((url) => chrome.bookmarks.search({ url }).then((r) => r.length), url);
+const countByUrl = async (dev, url) => (await dev.sw.evaluate(searchBookmarks, { url })).length;
 const devices = [];
 try {
   const a = await launch("A", BROWSER_A);
@@ -763,19 +766,32 @@ try {
     );
   }
 
-  // Restarting B's extension (a browser restart or an update): it comes back
-  // connected and keeps syncing.
+  // Updating B's extension, which restarts it: it comes back connected as the
+  // same device and keeps syncing.
   {
+    const before = await deviceIdentity(cb.popup);
+    setVersion(b.extDir, manifest.version);
     cb.popup = await restartExtension(b);
+    const after = await deviceIdentity(cb.popup);
+    const running = await b.sw.evaluate(() => chrome.runtime.getManifest().version);
+    check(
+      "update: B's extension is the same device with the same keys",
+      running === manifest.version && !!before.accountKey && JSON.stringify(after) === JSON.stringify(before),
+      `${before.deviceId} on 0.0.1, ${after.deviceId} on ${running}`,
+    );
+    for (const dev of [a, b]) {
+      const allowed = await dev.sw.evaluate(() => chrome.extension.isAllowedIncognitoAccess());
+      check(`private windows: the extension has no access to them in ${dev.label}`, allowed === false);
+    }
     const statusB = (await cb.popup.textContent(".status-card").catch(() => ""))?.replace(/\s+/g, " ").trim();
-    check("restart: B's extension comes back connected", /^Synced|^Syncing/.test(statusB ?? ""), statusB);
+    check("update: B's extension comes back connected", /^Synced|^Syncing/.test(statusB ?? ""), statusB);
     const AFTER_RESTART_URL = `https://example.com/xenonsync-e2e-after-restart-${RUN}`;
     await a.sw.evaluate(
       (args) => chrome.bookmarks.create({ parentId: args.bar, title: "After restart", url: args.url }),
       { bar: a.bar, url: AFTER_RESTART_URL },
     );
     check(
-      "restart: B keeps syncing after the restart",
+      "update: B keeps syncing after it",
       (await syncUntil([ca.popup, cb.popup], async () => (await countByUrl(b, AFTER_RESTART_URL)) === 1, 90_000)) ===
         true,
     );
@@ -785,13 +801,8 @@ try {
   // restores it from a point; B gets the folder and its children back.
   const RESTORE_FOLDER = `Restore folder ${RUN}`;
   const restoreKids = [`${BASE}/xenonsync-e2e-kid-1-${RUN}`, `${BASE}/xenonsync-e2e-kid-2-${RUN}`];
-  const folderIn = (dev) =>
-    dev.sw.evaluate((title) => chrome.bookmarks.search({ title }).then((r) => r.filter((n) => !n.url)), RESTORE_FOLDER);
-  const kidsIn = (dev) =>
-    dev.sw.evaluate(async (title) => {
-      const [folder] = (await chrome.bookmarks.search({ title })).filter((n) => !n.url);
-      return folder ? (await chrome.bookmarks.getChildren(folder.id)).map((n) => n.url) : [];
-    }, RESTORE_FOLDER);
+  const folderIn = (dev) => findFolders(dev, RESTORE_FOLDER);
+  const kidsIn = async (dev) => (await childrenIn(dev, RESTORE_FOLDER)).map((n) => n.url);
   /** objectId the device's mapping table holds for a Chromium node. */
   const objectIdOf = (dev, chromiumId) =>
     dev.sw.evaluate(
@@ -839,10 +850,18 @@ try {
   const objectIdBefore = folderInA ? await objectIdOf(a, folderInA.id) : null;
   if (folderInA) await a.sw.evaluate((id) => chrome.bookmarks.removeTree(id), folderInA.id);
   const removeInfo = await a.sw.evaluate(() => globalThis.__removeInfo);
+  const trashed = await a.sw.evaluate(
+    (id) =>
+      chrome.bookmarks.get(id).then(
+        () => true,
+        () => false,
+      ),
+    folderInA?.id ?? "",
+  );
   check(
     "restore: onRemoved's node carries the removed folder's children",
-    removeInfo?.children === 2,
-    JSON.stringify(removeInfo),
+    trashed || removeInfo?.children === 2,
+    trashed ? "moved to this browser's Trash instead" : JSON.stringify(removeInfo),
   );
   check(
     "restore: deleting the folder in A removes it from B",
@@ -903,13 +922,18 @@ try {
     const OUTSIDE_URL = `https://example.com/xenonsync-e2e-outside-${RUN}`;
     await a.sw.evaluate(
       async (args) => {
-        const [folder] = (await chrome.bookmarks.search({ title: args.title })).filter((n) => !n.url);
-        const [first] = await chrome.bookmarks.search({ url: args.remove });
+        const first = args.kids.find((node) => node.url === args.remove);
         await chrome.bookmarks.remove(first.id);
-        await chrome.bookmarks.create({ parentId: folder.id, title: "extra", url: args.extra });
+        await chrome.bookmarks.create({ parentId: first.parentId, title: "extra", url: args.extra });
         await chrome.bookmarks.create({ parentId: args.bar, title: "outside", url: args.outside });
       },
-      { title: RESTORE_FOLDER, remove: restoreKids[0], extra: EXTRA_URL, bar: a.bar, outside: OUTSIDE_URL },
+      {
+        kids: await childrenIn(a, RESTORE_FOLDER),
+        remove: restoreKids[0],
+        extra: EXTRA_URL,
+        bar: a.bar,
+        outside: OUTSIDE_URL,
+      },
     );
     await syncUntil([ca.popup, cb.popup], async () => (await kidsIn(b)).includes(EXTRA_URL), 90_000);
     const [folderNow] = await folderIn(a);
@@ -966,11 +990,7 @@ try {
       },
       { bar: a.bar, title: MASS_FOLDER, run: RUN },
     );
-    const massKidsIn = (dev) =>
-      dev.sw.evaluate(async (title) => {
-        const [folder] = (await chrome.bookmarks.search({ title })).filter((n) => !n.url);
-        return folder ? (await chrome.bookmarks.getChildren(folder.id)).length : 0;
-      }, MASS_FOLDER);
+    const massKidsIn = async (dev) => (await childrenIn(dev, MASS_FOLDER)).length;
     await syncUntil([ca.popup, cb.popup], async () => (await massKidsIn(b)) === 55, 120_000);
     await a.sw.evaluate(async (title) => {
       const [folder] = (await chrome.bookmarks.search({ title })).filter((n) => !n.url);
@@ -1017,10 +1037,7 @@ try {
   check("worker: a new bookmark restarts A's stopped worker", wokenByBookmark === true);
   const asleepBookmark = await syncUntil(
     [cb.popup],
-    async () => {
-      const found = await b.sw.evaluate((url) => chrome.bookmarks.search({ url }), ASLEEP_BOOKMARK_URL);
-      return found.length === 1;
-    },
+    async () => (await countByUrl(b, ASLEEP_BOOKMARK_URL)) === 1,
     90_000,
   );
   check("sync: a bookmark created while A's worker was stopped reaches B", asleepBookmark === true);
@@ -1052,11 +1069,7 @@ try {
     const uiKids = [`https://example.com/ui-kid-1-${RUN}`, `https://example.com/ui-kid-2-${RUN}`];
     const UI_EXTRA = `https://example.com/ui-kid-extra-${RUN}`;
     const p = cb.popup;
-    const uiKidsIn = (dev) =>
-      dev.sw.evaluate(async (title) => {
-        const [folder] = (await chrome.bookmarks.search({ title })).filter((n) => !n.url);
-        return folder ? (await chrome.bookmarks.getChildren(folder.id)).map((n) => n.url).sort() : [];
-      }, UI_FOLDER);
+    const uiKidsIn = (dev) => childrenIn(dev, UI_FOLDER).then((kids) => kids.map((n) => n.url).sort());
     await b.sw.evaluate(
       async (args) => {
         const folder = await chrome.bookmarks.create({ parentId: args.bar, title: args.title });
@@ -1107,12 +1120,11 @@ try {
     // Change the folder after the point: remove one bookmark, add another.
     await b.sw.evaluate(
       async (args) => {
-        const [folder] = (await chrome.bookmarks.search({ title: args.title })).filter((n) => !n.url);
-        const [first] = await chrome.bookmarks.search({ url: args.remove });
+        const first = args.kids.find((node) => node.url === args.remove);
         await chrome.bookmarks.remove(first.id);
-        await chrome.bookmarks.create({ parentId: folder.id, title: "ui extra", url: args.extra });
+        await chrome.bookmarks.create({ parentId: first.parentId, title: "ui extra", url: args.extra });
       },
-      { title: UI_FOLDER, remove: uiKids[0], extra: UI_EXTRA },
+      { kids: await childrenIn(b, UI_FOLDER), remove: uiKids[0], extra: UI_EXTRA },
     );
 
     await newest().getByRole("button", { name: "Restore…", exact: true }).click();
@@ -1271,7 +1283,14 @@ try {
   const askedForGroups = (await ca.popup.evaluate(() => globalThis.__permissionRequests ?? [])).some((r) =>
     r.permissions?.includes("tabGroups"),
   );
-  check("settings: saving with Tab Groups on requests the tabGroups permission", askedForGroups);
+  // Opera cannot keep synced groups, and its settings say so instead of asking.
+  const keepsGroups = !(await a.sw.evaluate(() => navigator.userAgent.includes(" OPR/")));
+  check(
+    keepsGroups
+      ? "settings: saving with Tab Groups on requests the tabGroups permission"
+      : "settings: Tab Groups asks for no permission, as groups do not sync in this browser",
+    askedForGroups === keepsGroups,
+  );
   const saveB = await saveSettings(cb.popup, {});
   check(
     "settings: B shows the account-wide settings saved in A",
@@ -1337,43 +1356,51 @@ try {
 
   // "Automatic": a grouped tab opened in A opens in B, in a matching group.
   await saveSettings(cb.popup, { tabRestorePolicy: "automatic" });
-  await a.sw.evaluate(async (url) => {
-    const tab = await chrome.tabs.create({ url, active: false });
-    const groupId = await chrome.tabs.group({ tabIds: tab.id });
-    await chrome.tabGroups.update(groupId, { title: "E2E group", color: "purple" });
-  }, GROUPED_TAB_URL);
+  await a.sw.evaluate(
+    async ({ url, keepsGroups }) => {
+      const tab = await chrome.tabs.create({ url, active: false });
+      const groupId = await chrome.tabs.group({ tabIds: tab.id });
+      if (keepsGroups) await chrome.tabGroups.update(groupId, { title: "E2E group", color: "purple" });
+    },
+    { url: GROUPED_TAB_URL, keepsGroups },
+  );
   const grouped = await syncUntil(
     [ca.popup, cb.popup],
     async () => {
       const tabs = await tabsAt(b, GROUPED_TAB_URL);
+      if (!keepsGroups) return tabs.length === 1 && tabs[0].group === null;
       return tabs.length === 1 && tabs[0].group?.title === "E2E group" && tabs[0].group.color === "purple";
     },
     90_000,
   );
   check(
-    "tab groups (automatic): a grouped tab in A opens once in B, in a group with the same title and color",
+    keepsGroups
+      ? "tab groups (automatic): a grouped tab in A opens once in B, in a group with the same title and color"
+      : "tab groups (automatic): a grouped tab in A opens once in B, without a group",
     grouped === true,
     JSON.stringify(await tabsAt(b, GROUPED_TAB_URL)),
   );
 
   // Changes to the group in A reach B's group.
-  await a.sw.evaluate(async (url) => {
-    const [tab] = (await chrome.tabs.query({})).filter((t) => t.url === url);
-    await chrome.tabGroups.update(tab.groupId, { title: "E2E group renamed", color: "green", collapsed: true });
-  }, GROUPED_TAB_URL);
-  const updated = await syncUntil(
-    [ca.popup, cb.popup],
-    async () => {
-      const [t] = await tabsAt(b, GROUPED_TAB_URL);
-      return t?.group?.title === "E2E group renamed" && t.group.color === "green" && t.group.collapsed === true;
-    },
-    90_000,
-  );
-  check(
-    "tab groups: title, color and collapsed state changed in A reach B",
-    updated === true,
-    JSON.stringify((await tabsAt(b, GROUPED_TAB_URL))[0]),
-  );
+  if (keepsGroups) {
+    await a.sw.evaluate(async (url) => {
+      const [tab] = (await chrome.tabs.query({})).filter((t) => t.url === url);
+      await chrome.tabGroups.update(tab.groupId, { title: "E2E group renamed", color: "green", collapsed: true });
+    }, GROUPED_TAB_URL);
+    const updated = await syncUntil(
+      [ca.popup, cb.popup],
+      async () => {
+        const [t] = await tabsAt(b, GROUPED_TAB_URL);
+        return t?.group?.title === "E2E group renamed" && t.group.color === "green" && t.group.collapsed === true;
+      },
+      90_000,
+    );
+    check(
+      "tab groups: title, color and collapsed state changed in A reach B",
+      updated === true,
+      JSON.stringify((await tabsAt(b, GROUPED_TAB_URL))[0]),
+    );
+  }
 
   // A tab opened in B opens in A. The policy is account-wide, but each device
   // caches it for up to 30 minutes (api/client.ts), so A saves it too.
@@ -1448,13 +1475,17 @@ try {
     await reset.locator("code").waitFor({ timeout: 30_000 });
     const requestPhrase = (await reset.locator("code").textContent())?.trim();
 
-    const resetCard = async (dev) => {
+    // The request's card once it shows that many phrases. The second approver's has two, but only after the server
+    // has the first approval; until then it looks like the first approver's.
+    const resetCard = async (dev, phrases) => {
       return waitFor(
         async () => {
           await dev.popup.reload();
           const card = dev.popup.locator(".auth-request.password-reset");
           return (await card
             .first()
+            .locator("[data-xn-code-block]")
+            .nth(phrases - 1)
             .waitFor({ timeout: 15_000 })
             .then(
               () => true,
@@ -1467,7 +1498,7 @@ try {
       );
     };
 
-    const cardA = await resetCard(ca);
+    const cardA = await resetCard(ca, 1);
     const shownA = cardA ? (await cardA.locator("[data-xn-code-block]").first().textContent())?.trim() : undefined;
     check(
       "reset: A shows the request with the same phrase",
@@ -1480,11 +1511,8 @@ try {
     );
     if (cardA) await cardA.getByRole("button", { name: "Approve" }).click();
 
-    const cardB = await resetCard(cb);
-    const keyPhrase =
-      cardB && (await cardB.locator("[data-xn-code-block]").count()) === 2
-        ? (await cardB.locator("[data-xn-code-block]").nth(1).textContent())?.trim()
-        : undefined;
+    const cardB = await resetCard(cb, 2);
+    const keyPhrase = cardB ? (await cardB.locator("[data-xn-code-block]").nth(1).textContent())?.trim() : undefined;
     check("reset: B asks as the second approver and shows the key check phrase", !!keyPhrase, keyPhrase ?? "");
     if (cardB) await cardB.getByRole("button", { name: "Approve" }).click();
 
@@ -1693,7 +1721,7 @@ try {
   await cb.popup.click("#open-settings");
   await cb.popup.click("#disconnect");
   await cb.popup.click("#modal-confirm");
-  const backToSetup = await cb.popup.waitForSelector("#setup-form", { timeout: 30_000 }).then(
+  const backToSetup = await cb.popup.waitForSelector(SETUP, { timeout: 30_000 }).then(
     () => true,
     () => false,
   );
@@ -1703,7 +1731,7 @@ try {
   // Reconnect B by approval from A (no password), with B still holding all
   // the account's bookmarks: nothing gets duplicated.
   {
-    await cb.popup.fill("#serverUrl", BASE);
+    await fillServer(cb.popup, BASE);
     await cb.popup.fill("#email", EMAIL);
     await cb.popup.fill("#deviceName", "E2E device B again");
     await cb.popup.click("#device-login");
@@ -1852,7 +1880,7 @@ try {
         await syncNow(cb.popup).catch(() => {});
         await cb.popup.reload();
         return cb.popup
-          .locator("#setup-form, .status-card")
+          .locator(`${SETUP}, .status-card`)
           .first()
           .waitFor({ timeout: 10_000 })
           .then(
@@ -1898,7 +1926,7 @@ try {
         await syncNow(ca.popup).catch(() => {});
         await ca.popup.reload();
         return ca.popup
-          .locator("#setup-form, .status-card")
+          .locator(`${SETUP}, .status-card`)
           .first()
           .waitFor({ timeout: 10_000 })
           .then(

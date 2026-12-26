@@ -339,6 +339,17 @@ jobs:
           fi
       # A release may check out a commit from before the extension had this audit.
       - run: pnpm run --if-present design:check
+      # What a release does with the extension, for a service that does not exist. The packages are thrown away.
+      - run: pnpm run --if-present package
+        env:
+          VITE_XENON_ACCOUNTS_URL: https://accounts.example.test
+          VITE_XENON_DEPLOYMENT_URL: https://deployment.example.test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-screenshots
+          path: extension/dist-design-check/store/
+          if-no-files-found: ignore
+          retention-days: 7
 
   web:
     name: web / test (typecheck, tests, build, design)

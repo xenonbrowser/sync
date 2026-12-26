@@ -8,7 +8,50 @@ the pipeline is shaped this way, see
 
 ## Publish a version
 
-Dispatch the Release workflow on main with the version tag and optional commit SHA. Preflight pins that commit and looks up each CI suite (`server`, `extension`, `web`, `js`) that a push or manual run of `ci.yml` already passed on it. The workflow runs every other suite on that commit, and any failure stops the release before anything publishes or is tagged. It then publishes the multi-architecture server and web images, and builds the Chromium and Firefox packages. The workflow sets the managed service's two origins once, for both packages and for the note that tells Mozilla's reviewers how to rebuild the Firefox one, and `extension/scripts/check-origins.mjs` stops the release when a package lacks either or names an address the script does not list. Stable releases submit to the configured store listings. The final release job creates the tag and attaches the packages. Prerelease images use versioned tags only.
+Dispatch the Release workflow on main with the version tag and optional commit SHA. Preflight pins that commit and looks up each CI suite (`server`, `extension`, `web`, `js`) that a push or manual run of `ci.yml` already passed on it. The workflow runs every other suite on that commit, and any failure stops the release before anything publishes or is tagged. It then publishes the multi-architecture server and web images, and builds [the extension packages](#the-extension-packages). Stable releases submit to the configured store listings. The final release job creates the tag and attaches the packages. Prerelease images use versioned tags only.
+
+## The extension packages
+
+`pnpm --dir extension run package <version>` writes everything a release or a
+store needs to `extension/dist-packages/`. The release workflow runs it with the
+managed service's two origins, and CI runs it for every extension change with
+made-up ones.
+
+| File | For |
+|------|-----|
+| `xenon-sync-extension-chromium-<version>.zip` | Chrome Web Store and Opera Add-ons, and a manual install in a Chromium browser |
+| `xenon-sync-extension-firefox-<version>.zip` | Firefox Add-ons. Unsigned, so Firefox installs it only as a temporary add-on |
+| `xenon-sync-extension-source-<version>.zip` | Reviewers at Mozilla and Opera, who rebuild the packages |
+| `xenon-sync-extension-<version>.json` | Later release steps, the website and store submissions |
+| `SHA256SUMS` | Checking a download: `shasum -a 256 -c SHA256SUMS` |
+
+The command stops when a package differs from
+[`targets.ts`](../extension/targets.ts) or
+[`store/listing.json`](../extension/store/listing.json), or when the source
+archive does not rebuild both packages file for file. The same commit, version
+and origins give the same bytes on macOS and Linux.
+
+The JSON file has `schema` 1. `targets` gives each package's file, SHA-256, size,
+manifest version, minimum browser version, stores with their extension IDs (`null`
+until the first upload there), allowed handoff sites and capabilities. `browsers`
+is the coverage of [`browsers.md`](browsers.md). `listing` has the store text,
+with the name and summary in every language, the reasons for the permissions and
+the reviewer notes with this release's values. Screenshots for each store come
+from the [design check](../CONTRIBUTING.md#extension).
+
+An installed copy updates in place and keeps its account only while:
+
+- the add-on ID stays `sync@xenonbrowser.com` and each store keeps its one item
+- the required permissions stay the same: a new one turns the extension off in
+  Chromium browsers until the person accepts it
+- the version goes up. A package of a prerelease has its release's number, so
+  never upload one to a store
+
+What each store asks for:
+[Chrome](https://developer.chrome.com/docs/webstore/update/),
+[Firefox](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/) and
+[Opera](https://help.opera.com/en/extensions/publishing-guidelines/).
+Nothing is submitted to Opera Add-ons automatically.
 
 ## Deploy the managed service
 

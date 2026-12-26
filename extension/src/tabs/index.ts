@@ -37,6 +37,7 @@ import type { ObjectMappingRecord, RemoteObjectRecord } from "../storage/db";
 import { createMicroBatchQueue } from "../sync/micro-batch";
 import { isSyncableUrl } from "../util/url-scheme";
 import { createSuppressionGuard } from "../sync/suppress";
+import { platform } from "@platform";
 import { tabGroupUpdateProps, tabsGroupOptions } from "./groupSync";
 import { readCaptureSettings } from "../api/capture";
 import { fetchTabRestorePolicy } from "../api/client";
@@ -62,7 +63,7 @@ const GROUP_TYPE: ObjectType = "tabGroup";
 // the user has granted it from the popup, which can happen while this worker
 // runs, so availability is checked at each use rather than once at load.
 function tabGroupsSupported(): boolean {
-  return typeof chrome.tabGroups !== "undefined";
+  return platform.keepsTabGroups() && typeof chrome.tabGroups !== "undefined";
 }
 
 // Remote-apply chrome.tabs/tabGroups mutations run inside guard.run so their

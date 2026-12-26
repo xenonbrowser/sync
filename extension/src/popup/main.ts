@@ -60,6 +60,7 @@ import {
   showConfirmDialog,
   showError,
   switchHtml,
+  tabGroupsSwitchHtml,
   TAB_GROUPS_PERMISSION,
   th,
   thWithLink,
@@ -279,8 +280,8 @@ function statusLabel(status: string): string {
 
 function defaultDeviceName(): string {
   const ua = navigator.userAgent;
-  const platform = /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "Device";
-  return `${platform} - ${/Firefox/.test(ua) ? "Firefox" : "Helium"}`;
+  const system = /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "Device";
+  return `${system} - ${platform.browserName()}`;
 }
 
 // Rendering every pending tab would make each popup open janky for devices
@@ -750,7 +751,7 @@ async function renderDeviceLoginWait(pending: PendingDeviceLogin): Promise<void>
     deviceLoginPollTimer = undefined;
     try {
       const result = await pollAuthRequest(pending.serverUrl, pending.requestId, pending.secret, {
-        browser: "helium",
+        browser: platform.browserName().toLowerCase(),
         extensionVersion: chrome.runtime.getManifest().version,
       });
       if (result.status === "approved") {
@@ -868,7 +869,7 @@ async function attemptConnect(input: ConnectInput, status: HTMLElement): Promise
       email,
       authKey,
       name: deviceName,
-      browser: "helium",
+      browser: platform.browserName().toLowerCase(),
       extensionVersion: chrome.runtime.getManifest().version,
     });
 
@@ -1403,7 +1404,7 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
       ${switchHtml("syncBookmarks", th("settings_bookmarks"))}
       ${switchHtml("syncHistory", th("settings_history"))}
       ${switchHtml("syncTabs", th("settings_tabs"))}
-      ${switchHtml("syncTabGroups", th("settings_tabGroups"))}
+      ${tabGroupsSwitchHtml()}
     </fieldset>
     <fieldset>
       <legend>${th("settings_tabRestore")}</legend>
@@ -1490,7 +1491,11 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
     saveButton.disabled = false;
     // The setting is account-wide (it can be turned on from the dashboard or
     // another browser), but each browser grants the permission itself.
-    if (inputById("syncTabGroups").checked && !(await chrome.permissions.contains(TAB_GROUPS_PERMISSION))) {
+    if (
+      platform.keepsTabGroups() &&
+      inputById("syncTabGroups").checked &&
+      !(await chrome.permissions.contains(TAB_GROUPS_PERMISSION))
+    ) {
       status.textContent = t("settings_tabGroupsNeedPermission");
     }
   } catch (err) {
@@ -1512,9 +1517,10 @@ async function renderSettings(device: DeviceRecord): Promise<void> {
     const patch: UpdateSettingsRequest = changedSettings(loaded, form);
     // Requested before any await: chrome.permissions.request() must run inside
     // the click's user gesture. Resolves at once when already granted.
-    const tabGroupsGranted = form.syncTabGroups
-      ? chrome.permissions.request(TAB_GROUPS_PERMISSION)
-      : Promise.resolve(true);
+    const tabGroupsGranted =
+      form.syncTabGroups && platform.keepsTabGroups()
+        ? chrome.permissions.request(TAB_GROUPS_PERMISSION)
+        : Promise.resolve(true);
     try {
       if (!(await tabGroupsGranted)) {
         showError(status, t("settings_tabGroupsDenied"));

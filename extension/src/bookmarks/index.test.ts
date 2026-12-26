@@ -115,6 +115,7 @@ vi.mock("./roots", async (importOriginal) => {
     objectIdByChromiumId,
     chromiumIdByObjectId: new Map([...objectIdByChromiumId].map(([chromiumId, objectId]) => [objectId, chromiumId])),
     standInIds: new Set<string>(),
+    unsyncedIds: new Set<string>(),
   };
   return {
     ...actual,

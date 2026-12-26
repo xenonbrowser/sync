@@ -3,6 +3,7 @@
 // once at load and the group listeners added only then, so a grant made while
 // the worker ran never turned tab group capture on.
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { platform } from "@platform";
 
 const tabsOnCreatedAddListener = vi.fn();
 const chromeMock = {
@@ -92,5 +93,15 @@ describe("tab group capture follows the optional tabGroups permission", () => {
 
     expect(tabGroups.onUpdated.addListener).toHaveBeenCalledTimes(1);
     expect(tabGroups.onRemoved.addListener).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds none in a browser that cannot keep synced groups, permission or not", () => {
+    const keeps = vi.spyOn(platform, "keepsTabGroups").mockReturnValue(false);
+    const tabGroups = grantTabGroups();
+    registerCapture();
+    keeps.mockRestore();
+
+    expect(tabGroups.onUpdated.addListener).not.toHaveBeenCalled();
+    expect(tabsOnCreatedAddListener).toHaveBeenCalledTimes(1);
   });
 });

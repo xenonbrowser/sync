@@ -70,6 +70,7 @@ import {
   lazyRootObjectIds,
   presentRoots,
   standInRootObjectId,
+  unsyncedRoots,
   type BookmarkRoots,
 } from "./roots";
 import { platform } from "@platform";
@@ -267,6 +268,10 @@ function opKey(lamportTimestamp: number, deviceId: string, operationId: string, 
 // changes to it are recorded but not applied. With any `includeFolder` rule,
 // only the included folders (and what is under them) sync. Nothing is ever
 // deleted by a rule: a folder that is already synced is frozen where it is.
+//
+// A root folder that only this browser has is left out the same way, rules or
+// not, but moving a node into one deletes it on the account: Opera deletes by
+// moving to its Trash.
 
 /** The folder rules as the browser's tree sees them: the rules' objectIds
  * resolved to this browser's node ids. A folder that isn't here (not
@@ -278,6 +283,8 @@ export interface LocalRules {
   includeMode: boolean;
   excluded: ReadonlySet<string>;
   included: ReadonlySet<string>;
+  /** Those of `excluded` that are roots only this browser has. */
+  unsyncedIds: ReadonlySet<string>;
 }
 
 const INACTIVE_LOCAL_RULES: LocalRules = {
@@ -286,11 +293,14 @@ const INACTIVE_LOCAL_RULES: LocalRules = {
   includeMode: false,
   excluded: new Set(),
   included: new Set(),
+  unsyncedIds: new Set(),
 };
 
 export async function localRules(preloadedRules?: EffectiveRules): Promise<LocalRules> {
   const rules = preloadedRules ?? (await getEffectiveRules());
-  if (!hasFolderRules(rules)) return rules === NO_RULES ? INACTIVE_LOCAL_RULES : { ...INACTIVE_LOCAL_RULES, rules };
+  const { unsyncedIds } = await roots();
+  if (!hasFolderRules(rules) && unsyncedIds.size === 0)
+    return rules === NO_RULES ? INACTIVE_LOCAL_RULES : { ...INACTIVE_LOCAL_RULES, rules };
   const resolved = await chromiumIdsFor([...rules.excludedFolders, ...rules.includedFolders]);
   const pick = (ids: ReadonlySet<string>) =>
     new Set([...ids].map((id) => resolved.get(id)).filter((id): id is string => !!id));
@@ -298,8 +308,9 @@ export async function localRules(preloadedRules?: EffectiveRules): Promise<Local
     rules,
     active: true,
     includeMode: rules.includedFolders.size > 0,
-    excluded: pick(rules.excludedFolders),
+    excluded: new Set([...pick(rules.excludedFolders), ...unsyncedIds]),
     included: pick(rules.includedFolders),
+    unsyncedIds,
   };
 }
 
@@ -633,11 +644,11 @@ async function stageMoved(
 }
 
 /** What a rule makes of one capture event. */
-type RuleDecision = "normal" | "skip" | "subtree";
+type RuleDecision = "normal" | "skip" | "subtree" | "removed";
 
 /** `skip`: the node is, or stays, left out of sync. `subtree`: a node moved
  * out of an excluded folder into a synced one, so it and what is under it join
- * the account. */
+ * the account. `removed`: a synced node moved to a root only this browser has. */
 async function decideForRules(event: QueuedBookmarkEvent, rc: RuleRuntime): Promise<RuleDecision> {
   const { lr, chainOf } = rc;
   const excludedFrom = async (parentId: string | undefined): Promise<boolean> =>
@@ -652,6 +663,7 @@ async function decideForRules(event: QueuedBookmarkEvent, rc: RuleRuntime): Prom
     case "moved": {
       const was = await excludedFrom(event.moveInfo.oldParentId);
       const now = await excludedFrom(event.moveInfo.parentId);
+      if (!was && (await chainOf(event.moveInfo.parentId)).some((id) => lr.unsyncedIds.has(id))) return "removed";
       if (now) return "skip"; // moved into (or inside) an excluded folder: stop tracking
       return was ? "subtree" : "normal";
     }
@@ -852,11 +864,17 @@ export async function flushBookmarkEvents(events: QueuedBookmarkEvent[]): Promis
   for (const event of events) countPlacement(placing, event, 1);
   const unsettled: HasId = { has: (id) => placing.has(id) || queuedPlacements.has(id) };
 
-  for (const event of events) {
+  for (const captured of events) {
+    let event = captured;
     countPlacement(placing, event, -1);
     try {
       let op: StagedBookmarkOp | null;
       const decision = rc ? await decideForRules(event, rc) : "normal";
+      if (decision === "removed" && event.kind === "moved") {
+        const [node] = await chrome.bookmarks.getSubTree(event.id);
+        const { oldParentId: parentId, oldIndex: index } = event.moveInfo;
+        event = { kind: "removed", id: event.id, removeInfo: { parentId, index, node } };
+      }
       if (decision === "skip") {
         // Left out of sync: no operation. A removed node's mapping still goes,
         // as it would have.
@@ -911,7 +929,7 @@ export async function flushBookmarkEvents(events: QueuedBookmarkEvent[]): Promis
       }
     } catch (e) {
       // One bad event must not drop the rest of the burst.
-      console.error(`Xenon Sync bookmarks capture (${event.kind})`, event.id, e);
+      console.error(`Xenon Sync bookmarks capture (${captured.kind})`, captured.id, e);
     }
   }
   if (staged.length === 0) {
@@ -1391,9 +1409,11 @@ export async function previewMerge(items: Array<{ op: OperationOut; payload: unk
   }
 
   const rootIds = await presentRoots();
+  const tree = await chrome.bookmarks.getTree();
+  const unsynced = unsyncedRoots(tree[0]?.children ?? []);
   const preview: MergePreview = { toBrowser: 0, toAccount: 0, shared: 0 };
   const compare = (local: chrome.bookmarks.BookmarkTreeNode[], accountIds: string[]) => {
-    const nodes = local.filter((node) => !rootIds.has(node.id));
+    const nodes = local.filter((node) => !rootIds.has(node.id) && !unsynced.has(node.id));
     for (const objectId of accountIds) {
       const url = valueOf(objectId, "url") ?? null;
       const i = nodes.findIndex(
@@ -1412,7 +1432,7 @@ export async function previewMerge(items: Array<{ op: OperationOut; payload: unk
     if (root && waiting.delete(root)) compare(node.children ?? [], childrenOf.get(root) ?? []);
     for (const child of node.children ?? []) visit(child);
   };
-  for (const node of await chrome.bookmarks.getTree()) visit(node);
+  for (const node of tree) visit(node);
   // Roots this browser has no folder for yet.
   for (const root of waiting) compare([], childrenOf.get(root) ?? []);
   return preview;

@@ -1,14 +1,13 @@
 import { cpSync, existsSync, mkdirSync } from "fs";
 import { resolve } from "path";
 import { defineConfig, type Plugin } from "vite";
-import { chromeTarget } from "./chrome/target";
-import { firefoxTarget } from "./firefox/target";
+import { TARGETS } from "./targets";
 import { thirdPartyLicenses } from "../third-party-licenses";
 
 /// TARGET=firefox builds the Firefox package (firefox/) into dist-firefox/;
-/// anything else builds the Chrome one (chrome/) into dist/. Shared code in
+/// anything else builds the Chromium one (chrome/) into dist/. Shared code in
 /// src/ reaches the browser-specific code only through `@platform`.
-const target = process.env.TARGET === "firefox" ? firefoxTarget : chromeTarget;
+const target = process.env.TARGET === "firefox" ? TARGETS.firefox : TARGETS.chromium;
 const OUT_DIR = target.outDir;
 
 /// Copies static extension assets (manifest.json, icons, _locales) into the

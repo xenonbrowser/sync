@@ -24,6 +24,8 @@ const isSeparatorNode = (node: BookmarkNodeLike): boolean => node.type === "sepa
 type BadgeApi = ReturnType<Platform["toolbarAction"]>;
 
 export const platform: Platform = {
+  browserName: () => "Firefox",
+  keepsTabGroups: () => true,
   nativeRootIds: {
     "0": "root________",
     "1": "toolbar_____",

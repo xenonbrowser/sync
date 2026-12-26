@@ -345,7 +345,10 @@ and publishes the browser extension (the procedure and one-time setup are in
 installed copy, the pipeline is set up so that no single compromised step can
 ship one:
 
-- The extension build runs with read-only repository access. Separate jobs use the store credentials to submit its packaged artifacts. The final job tags the verified commit and attaches those packages to the GitHub release.
+- The extension build runs with read-only repository access and stops when a
+  package asks for a permission that `extension/store/listing.json` does not
+  explain, names an unknown address or does not rebuild from its source archive.
+  Separate jobs use the store credentials to submit its packaged artifacts. The final job tags the verified commit and attaches those packages to the GitHub release.
 - `publish-chrome-web-store` targets the `chrome-web-store` GitHub
   environment. Store the
   `CHROME_CLIENT_ID`, `CHROME_CLIENT_SECRET`, `CHROME_REFRESH_TOKEN`,

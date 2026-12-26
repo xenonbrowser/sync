@@ -11,11 +11,11 @@
 //
 //   XENON_SYNC_E2E_BROWSER    Chromium-based browser (required)
 //   XENON_SYNC_E2E_URL        the stack's dashboard origin (default http://localhost:5173)
-import { chromium } from "playwright-core";
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { randomBytes } from "crypto";
+import { fillServer, launchChromium } from "./chromium-device.mjs";
 
 const BASE = (process.env.XENON_SYNC_E2E_URL ?? "http://localhost:5173").replace(/\/$/, "");
 const BROWSER = process.env.XENON_SYNC_E2E_BROWSER;
@@ -80,28 +80,21 @@ async function waitFor(fn, { timeout = 90_000, interval = 1_500 } = {}) {
 
 async function launch(label) {
   const profile = mkdtempSync(join(WORK, `profile-${label}-`));
-  const ctx = await chromium.launchPersistentContext(profile, {
-    executablePath: BROWSER,
-    headless: false,
+  const { ctx, sw, id } = await launchChromium({
+    exe: BROWSER,
+    profile,
+    extension: EXT,
     viewport: { width: 1200, height: 900 },
-    args: [
-      "--headless=new",
-      "--lang=en-US",
-      `--disable-extensions-except=${EXT}`,
-      `--load-extension=${EXT}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-    ],
   });
   const dev = { label, ctx };
   const watch = (sw) => sw.on("console", (m) => appendFileSync(LOG, `[${label} worker ${m.type()}] ${m.text()}\n`));
-  dev.sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent("serviceworker", { timeout: 15_000 }));
+  dev.sw = sw;
   watch(dev.sw);
   ctx.on("serviceworker", (next) => {
     watch(next);
     dev.sw = next;
   });
-  dev.extensionOrigin = `chrome-extension://${new URL(dev.sw.url()).host}`;
+  dev.extensionOrigin = `chrome-extension://${id}`;
   return dev;
 }
 
@@ -123,7 +116,7 @@ async function openPage(dev, url, kind) {
 
 async function connect(dev, deviceName) {
   const popup = await openPage(dev, `${dev.extensionOrigin}/popup.html`, "popup");
-  await popup.fill("#serverUrl", BASE);
+  await fillServer(popup, BASE);
   await popup.fill("#email", EMAIL);
   await popup.fill("#password", PASSWORD);
   await popup.fill("#deviceName", deviceName);

@@ -68,6 +68,8 @@ export interface BookmarkRoots {
   objectIdByChromiumId: ReadonlyMap<string, string>;
   chromiumIdByObjectId: ReadonlyMap<string, string>;
   standInIds: ReadonlySet<string>;
+  /** Root folders only this browser has, such as Opera's Trash, Speed Dials and Pinboard. */
+  unsyncedIds: ReadonlySet<string>;
 }
 
 type SuppressionGuard = ReturnType<typeof createSuppressionGuard>;
@@ -100,6 +102,10 @@ export async function presentRoots(): Promise<Map<string, string>> {
   const ids = [...Object.entries(platform.nativeRootIds), ...Object.entries(await storedStandIns())];
   return new Map(ids.map(([rootId, chromiumId]) => [chromiumId, ROOT_OBJECT_IDS[rootId]]));
 }
+
+/** Of these children of the tree's root, the ones an account has no counterpart for. */
+export const unsyncedRoots = (shown: chrome.bookmarks.BookmarkTreeNode[]): ReadonlySet<string> =>
+  new Set(shown.map((node) => node.id).filter((id) => !isNativeRootId(id)));
 
 /** Resolved once per worker. `guard` suppresses capture of the stand-in
  * folders this creates. */
@@ -158,7 +164,8 @@ async function mergeStandInIntoRoot(guard: SuppressionGuard, standInId: string, 
 
 async function resolveRoots(guard: SuppressionGuard): Promise<BookmarkRoots> {
   const native = platform.nativeRootIds;
-  const shownRootIds = new Set((await chrome.bookmarks.getChildren(native["0"])).map((node) => node.id));
+  const shown = await chrome.bookmarks.getChildren(native["0"]);
+  const shownRootIds = new Set(shown.map((node) => node.id));
   const hostFor = (preference: string[]) =>
     preference.map((id) => native[id]).find((id) => id !== undefined && shownRootIds.has(id));
   const stored = await storedStandIns();
@@ -205,5 +212,6 @@ async function resolveRoots(guard: SuppressionGuard): Promise<BookmarkRoots> {
     objectIdByChromiumId,
     chromiumIdByObjectId: new Map([...objectIdByChromiumId].map(([chromiumId, objectId]) => [objectId, chromiumId])),
     standInIds,
+    unsyncedIds: unsyncedRoots(shown),
   };
 }
