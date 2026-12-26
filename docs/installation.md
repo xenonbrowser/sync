@@ -14,8 +14,8 @@ them on its own ([protocol §18.6](protocol.md#186-switching-services)).
 | | Self-hosted (this guide) | Managed Xenon Account |
 | --- | --- | --- |
 | Who runs it | You, on your own server | The Xenon project. Not open for public registration yet |
-| Sign-in | Email and password, recovery code | Passkeys, optional email code, recovery kit |
-| Synced data | Bookmarks, history, tabs, tab groups, rulesets, restore points, sent links | Bookmarks, tabs, settings, rules, restore points, sent links. No history |
+| Sign-in | Email and password, recovery code | Passkey, Apple, Google or GitHub, and an email code for an address you add. A recovery kit opens your data |
+| Synced data | Bookmarks, history, tabs, tab groups, rulesets, restore points, sent links | Bookmarks, tabs, tab groups, restore points, sent links. No history or rulesets |
 | Where data lives | Your PostgreSQL or SQLite database and file store | Convex, with restore points in Convex File Storage |
 | Backups | Yours to take, copy and restore | Daily, including encrypted files, kept 7 days |
 | Analytics | None | Aggregate daily totals to PostHog ([details](analytics.md)) |
@@ -358,8 +358,10 @@ server must serve, on that origin:
   [version document](protocol.md#13-protocol-compatibility);
 - the WebSocket at `/api/xenon/v1/ws`, with the upgrade forwarded and
   long-lived connections allowed ([option D](#d-reverse-proxy-with-https));
-- a certificate the browsers trust, and no redirect to another origin:
-  clients refuse one.
+- a certificate the browsers trust, also when only your own network reaches
+  the server. For a self-signed one or your own authority, every computer has
+  to trust it first;
+- no redirect, not even to another path or from `http://`: clients refuse one.
 
 Check it from another machine before connecting a browser:
 
@@ -507,32 +509,57 @@ internet, close it once your accounts exist** (see
 
 ## 3. Install the extension
 
-Pick one:
+No browser's store has the extension yet. Download the file for your browser
+from the [Releases](https://github.com/xenonbrowser/sync/releases) page and
+compare its SHA-256 sum with the release's `SHA256SUMS`.
 
-- **Prebuilt zip:** download `xenon-sync-extension-chromium-<version>.zip` from the
-  [Releases](https://github.com/xenonbrowser/sync/releases) page, unzip it,
-  open `chrome://extensions` (or your browser's equivalent), enable
-  **Developer mode**, choose **Load unpacked**, and select the unzipped folder.
-- **From source:**
+| Browser | File |
+|---------|------|
+| Chrome, Chromium, Brave, Helium, Opera, Vivaldi | `xenon-sync-extension-chromium-<version>.zip` |
+| Firefox | `xenon-sync-extension-firefox-<version>.zip` |
 
-  ```bash
-  pnpm install --frozen-lockfile
-  pnpm --dir extension run build
-  ```
+[Browsers](browsers.md) lists the versions it was tested in and what each one
+cannot do. Microsoft Edge, Safari and phones are not supported.
 
-  Then load `extension/dist/` as an unpacked extension, as above.
-- **Firefox (from source):** build with `pnpm --dir extension run build:firefox` and load it as described
-  in [`firefox.md`](firefox.md).
+**Chromium browsers:**
+
+1. Unzip the file into a folder that stays where it is. The browser loads the
+   extension from there every time it starts.
+2. Open `chrome://extensions` (`opera://extensions` in Opera) and turn on
+   **Developer mode**.
+3. Choose **Load unpacked** and select the folder.
+
+To update, replace what is in the folder and press the extension's reload button
+on the same page. It stays connected.
+
+**Firefox:**
+
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Choose **Load Temporary Add-on…** and pick the ZIP file.
+
+The file is not signed by Mozilla, so Firefox removes the extension when it
+closes. Load it again after each start.
+
+**From source**, for your own server only:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --dir extension run build            # Chromium: load extension/dist
+pnpm --dir extension run build:firefox    # Firefox: load extension/dist-firefox/manifest.json
+```
 
 ## 4. Connect your browser, and lock the server down
 
-1. Click the Xenon Sync toolbar icon. In **Connect this browser**, enter the
-   **Server URL** (the same origin as your dashboard, for example
-   `https://sync.example.com`), your **Email**, your **Password**, and a
-   **Device name** for this browser.
+1. Click the Xenon Sync toolbar icon. In **Connect this browser**, open **Use
+   your own server** if it is there, and enter the **Server URL**, your
+   **Email**, your **Password**, and a **Device name** for this browser. The
+   Server URL is [the address](#the-servers-address) of your dashboard, for
+   example `https://sync.example.com`, with its port if that is not 443 and
+   without a path.
 2. Click **Connect**. The browser asks for permission to talk to that one
-   server address; allow it. The extension requests access to that origin only,
-   never to all sites.
+   server address; allow it. The extension requests access to that origin only
+   (in Firefox to that host with every port), never to all sites. If it cannot
+   connect, [troubleshooting](troubleshooting.md) has the common causes.
 3. Repeat on every browser you want to sync. Each one signs in with the same
    email and password and ends up with the same account key. Instead of the
    password, you can click **Log in with device instead** and approve the

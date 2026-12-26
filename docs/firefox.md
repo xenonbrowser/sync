@@ -20,9 +20,9 @@ Chromium-based browsers on the same account.
   ordinary visits, so they sync as normal visits.
 - **Private windows** are never visible to the extension, as on Chromium.
 - **Server permission.** Firefox ignores a site permission that names a
-  port, so for a server such as `http://nas.local:8080` the extension asks
-  for the whole host (`http://nas.local/*`, every port) instead of that one
-  port.
+  port, so for a server such as `https://nas.example.com:8443` the extension
+  asks for the whole host (`https://nas.example.com/*`, every port) instead of
+  that one port.
 
 ## Build it yourself
 
