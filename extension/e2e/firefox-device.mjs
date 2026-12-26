@@ -1,4 +1,4 @@
-// A Firefox device for sync.e2e.mjs, driven over WebDriver BiDi (built into
+// A Firefox device for the end-to-end tests, driven over WebDriver BiDi (built into
 // Firefox; no geckodriver). Playwright can't load an extension into Firefox,
 // so this gives the e2e test the small part of Playwright's Page API it uses,
 // against a real Firefox with dist-firefox/ installed as a temporary add-on.
@@ -6,7 +6,9 @@ import { spawn } from "child_process";
 import { appendFileSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { createServer as createHttpServer } from "http";
 import { createServer } from "net";
-import { join } from "path";
+import { basename, join } from "path";
+
+export const isFirefox = (exe) => /firefox/i.test(basename(exe ?? ""));
 
 const ADDON_ID = "xenonsync-e2e@example.test";
 const UUID = "4d1c7f2e-0b6a-4f5e-9a3c-e2e0e2e0e2e0";
@@ -115,20 +117,38 @@ class Bidi {
 // Runs in the page: finds the elements a locator's steps describe.
 const RESOLVE = `(steps) => {
   let els = [document];
-  const textOf = (e) => (e.getAttribute("aria-label") || e.textContent || e.value || "").replace(/\\s+/g, " ").trim();
+  const nameOf = (e) => {
+    const labels = (e.getAttribute("aria-labelledby") ?? "").split(" ").map((id) => document.getElementById(id));
+    const named = [...labels, ...(e.labels ?? [])].map((label) => label?.textContent).filter(Boolean).join(" ");
+    return (e.getAttribute("aria-label") || named || e.textContent || e.value || "").replace(/\\s+/g, " ").trim();
+  };
   for (const s of steps) {
     if (s.css) {
       els = els.flatMap((e) => [...e.querySelectorAll(s.css)]);
       if (s.has) els = els.filter((e) => e.querySelector(s.has));
       if (s.hasText) els = els.filter((e) => e.textContent.includes(s.hasText));
     } else if (s.role) {
-      els = els.flatMap((e) => [...e.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]')]);
-      els = els.filter((e) => (s.exact ? textOf(e) === s.name : textOf(e).toLowerCase().includes(s.name.toLowerCase())));
+      const roles = {
+        button: 'button:not([role]), [role="button"], input[type="submit"], input[type="button"]',
+        heading: "h1, h2, h3, h4",
+        link: "a[href]",
+        row: 'tr, [role="row"]',
+        textbox: "input:not([type]), input[type=text], input[type=email], input[type=url], textarea",
+      };
+      els = els.flatMap((e) => [...e.querySelectorAll(roles[s.role] ?? '[role="' + s.role + '"]')]);
+      if (s.level) els = els.filter((e) => e.localName === "h" + s.level);
+      if (s.name) els = els.filter((e) => (s.exact ? nameOf(e) === s.name : nameOf(e).toLowerCase().includes(s.name.toLowerCase())));
+    } else if (s.text) {
+      const inside = (e) => e.textContent.replace(/\\s+/g, " ").includes(s.text);
+      els = els.flatMap((e) => [...e.querySelectorAll("body *")]);
+      els = els.filter((e) => !e.closest("script, style") && inside(e) && ![...e.children].some(inside));
     } else if (s.nth !== undefined) {
-      els = els.slice(s.nth, s.nth + 1);
+      els = [els.at(s.nth)].filter(Boolean);
     }
   }
-  return els.filter((e) => e !== document);
+  // What the person can't see is not there, except to a plain CSS locator.
+  const seen = steps.some((s) => s.role || s.text);
+  return els.filter((e) => e !== document && (!seen || e.checkVisibility({ visibilityProperty: true })));
 }`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -141,8 +161,14 @@ class Locator {
   locator(css, opts = {}) {
     return new Locator(this.page, [...this.steps, { css, has: opts.has?.cssOnly(), hasText: opts.hasText }]);
   }
-  getByRole(role, { name, exact } = {}) {
-    return new Locator(this.page, [...this.steps, { role, name, exact }]);
+  getByRole(role, { name, exact, level } = {}) {
+    return new Locator(this.page, [...this.steps, { role, name, exact, level }]);
+  }
+  getByText(text) {
+    return new Locator(this.page, [...this.steps, { text }]);
+  }
+  last() {
+    return new Locator(this.page, [...this.steps, { nth: -1 }]);
   }
   first() {
     return new Locator(this.page, [...this.steps, { nth: 0 }]);
@@ -164,13 +190,35 @@ class Locator {
   count() {
     return this.#run("(els) => els.length");
   }
-  async waitFor({ timeout = 30_000 } = {}) {
+  async waitFor({ timeout = 30_000, state } = {}) {
+    const gone = state === "detached";
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
-      if ((await this.count().catch(() => 0)) > 0) return;
+      if ((await this.count().catch(() => (gone ? 1 : 0))) > 0 !== gone) return;
       await sleep(250);
     }
-    throw new Error(`timed out waiting for ${JSON.stringify(this.steps)}`);
+    throw new Error(`timed out waiting for ${gone ? "the end of " : ""}${JSON.stringify(this.steps)}`);
+  }
+  isVisible() {
+    return this.#run("(els) => els.length > 0 && els[0].checkVisibility({ visibilityProperty: true })");
+  }
+  isChecked() {
+    return this.#run("([el]) => el.checked ?? el.getAttribute('aria-checked') === 'true'");
+  }
+  allTextContents() {
+    return this.#run("(els) => els.map((e) => e.textContent)");
+  }
+  async fill(value) {
+    await this.waitFor();
+    await this.#run(
+      `([el], value) => {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }`,
+      value,
+    );
   }
   async textContent() {
     await this.waitFor();
@@ -188,6 +236,11 @@ class Locator {
     await this.page.clickElement(this.steps);
   }
 }
+
+const noPage = () =>
+  sleep(30_000).then(() => {
+    throw new Error("no page opened");
+  });
 
 class FirefoxPage {
   constructor(dev, context, kind) {
@@ -210,12 +263,17 @@ class FirefoxPage {
   async close() {
     await this.bidi.send("browsingContext.close", { context: this.context }).catch(() => {});
   }
+  /** Firefox runs no preload script in an extension's pages, so what one defines is defined here. */
+  prelude() {
+    if (!this.lastUrl.startsWith("moz-extension:") || !this.dev.initScripts?.length) return "";
+    return `if (!globalThis.__e2ePrelude) { globalThis.__e2ePrelude = true; ${this.dev.initScripts.join(";")} }`;
+  }
   /** Like Playwright's page.evaluate: `fn` is serialized, `arg` is JSON. */
   async evaluate(fn, arg) {
     const r = await this.bidi.send("script.evaluate", {
       target: { context: this.context },
       awaitPromise: true,
-      expression: `(async () => { const v = await (${fn})(${arg === undefined ? "" : JSON.stringify(arg)}); return v === undefined ? "__undefined__" : JSON.stringify(v); })()`,
+      expression: `(async () => { ${this.prelude()} const v = await (${fn})(${arg === undefined ? "" : JSON.stringify(arg)}); return v === undefined ? "__undefined__" : JSON.stringify(v); })()`,
     });
     if (r.type === "exception") throw new Error(`evaluate: ${r.exceptionDetails.text}`);
     const value = r.result.value;
@@ -226,6 +284,23 @@ class FirefoxPage {
   }
   getByRole(role, opts) {
     return new Locator(this, []).getByRole(role, opts);
+  }
+  getByText(text) {
+    return new Locator(this, []).getByText(text);
+  }
+  /** Resolves once a page someone opened has loaded. */
+  async waitForLoadState() {
+    const loaded = () => document.readyState === "complete" && location.href !== "about:blank" && location.href;
+    for (let i = 0; i < 80; i++) {
+      const url = await this.evaluate(loaded).catch(() => false);
+      if (url) return void (this.lastUrl = url);
+      await sleep(250);
+    }
+    throw new Error("a new page did not load");
+  }
+  async screenshot({ path }) {
+    const { data } = await this.bidi.send("browsingContext.captureScreenshot", { context: this.context });
+    writeFileSync(path, Buffer.from(data, "base64"));
   }
   /** A real (trusted) click, so permissions.request() sees user input. Like
    * Playwright's, it waits until the element has stopped moving and nothing
@@ -276,18 +351,8 @@ class FirefoxPage {
   async waitForSelector(css, { timeout = 30_000 } = {}) {
     await this.locator(css).waitFor({ timeout });
   }
-  async fill(css, value) {
-    await this.waitForSelector(css);
-    await this.evaluate(
-      ({ css, value }) => {
-        const el = document.querySelector(css);
-        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-      },
-      { css, value },
-    );
+  fill(css, value) {
+    return this.locator(css).fill(value);
   }
   async selectOption(css, value) {
     await this.waitForSelector(css);
@@ -320,6 +385,38 @@ class FirefoxPage {
     return sleep(ms);
   }
   on() {}
+}
+
+/** What the extension at `popup` learns of a private window with `url` open in it. Needs MOZ_REMOTE_ALLOW_SYSTEM_ACCESS. */
+export async function firefoxPrivateWindow(bidi, popup, url) {
+  const allowed = await popup.evaluate(() => browser.extension.isAllowedIncognitoAccess());
+  const { contexts } = await bidi.send("browsingContext.getTree", { "moz:scope": "chrome" });
+  const inBrowser = async (body) => {
+    const target = { context: contexts[0].context };
+    const expression = `(async () => { ${body} })()`;
+    const reply = await bidi.send("script.evaluate", { target, awaitPromise: true, expression });
+    if (reply.type === "exception") throw new Error(reply.exceptionDetails.text);
+    return reply.result.value;
+  };
+  const open = await inBrowser(`
+    const win = OpenBrowserWindow({ private: true });
+    await new Promise((resolve) => win.addEventListener("load", resolve, { once: true }));
+    await win.delayedStartupPromise;
+    globalThis.e2ePrivateWindow = win;
+    const { linkedBrowser } = win.gBrowser.selectedTab;
+    const arrived = new Promise((resolve) => win.gBrowser.addTabsProgressListener({
+      onLocationChange: (at, progress, request, location) => location.spec === ${JSON.stringify(url)} && resolve(),
+    }));
+    linkedBrowser.fixupAndLoadURIString(${JSON.stringify(url)}, {
+      triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    });
+    await arrived;
+    return PrivateBrowsingUtils.isWindowPrivate(win) && linkedBrowser.currentURI.spec === ${JSON.stringify(url)};`);
+  const seen = await popup.evaluate(async (wanted) => {
+    const [tabs, windows] = await Promise.all([browser.tabs.query({}), browser.windows.getAll()]);
+    return tabs.some((tab) => tab.incognito || tab.url === wanted) || windows.some((w) => w.incognito);
+  }, url);
+  return { allowed, open, seen, close: () => inBrowser("e2ePrivateWindow.close();") };
 }
 
 /** Starts Firefox with the prepared extension installed. The returned device
@@ -364,10 +461,10 @@ export async function launchFirefox({ label, exe, work, extDir, log, prefs = {} 
     ws.addEventListener("error", reject);
   });
   const bidi = new Bidi(ws);
-  await bidi.send("session.new", {
+  const { capabilities } = await bidi.send("session.new", {
     capabilities: { alwaysMatch: { acceptInsecureCerts: true, unhandledPromptBehavior: { default: "ignore" } } },
   });
-  await bidi.send("session.subscribe", { events: ["log.entryAdded"] });
+  await bidi.send("session.subscribe", { events: ["log.entryAdded", "browsingContext"] });
   const kinds = new Map();
   bidi.listeners.push((msg) => {
     if (msg.method !== "log.entryAdded") return;
@@ -377,18 +474,43 @@ export async function launchFirefox({ label, exe, work, extDir, log, prefs = {} 
   });
   await bidi.send("webExtension.install", { extensionData: { type: "path", path: extDir } });
 
-  const dev = { label, kind: "firefox", bidi, proc, extensionOrigin: FIREFOX_EXTENSION_ORIGIN };
+  const version = { name: "Firefox", version: capabilities.browserVersion };
+  const dev = {
+    label,
+    kind: "firefox",
+    version,
+    bidi,
+    proc,
+    extensionOrigin: FIREFOX_EXTENSION_ORIGIN,
+    initScripts: [],
+  };
+  const pages = new Map();
+  const pageOf = (context) => {
+    if (!pages.has(context)) pages.set(context, new FirefoxPage(dev, context, "page"));
+    return pages.get(context);
+  };
+  const opened = [];
+  bidi.listeners.push(({ method, params }) => {
+    if (params.parent) return;
+    if (method === "browsingContext.contextCreated") for (const done of opened.splice(0)) done(pageOf(params.context));
+    if (method === "browsingContext.contextDestroyed") pages.delete(params.context);
+    if (method === "browsingContext.navigationCommitted" || method === "browsingContext.historyUpdated")
+      pageOf(params.context).lastUrl = params.url;
+  });
+  let api;
   dev.newPage = async (url, kind = "page") => {
-    const { context } = await bidi.send("browsingContext.create", { type: "tab", background: true });
+    // Beside the extension's own page: the window in front can be a private one.
+    const beside = api && { referenceContext: api.context };
+    const { context } = await bidi.send("browsingContext.create", { type: "tab", background: true, ...beside });
     kinds.set(context, kind);
-    const page = new FirefoxPage(dev, context, kind);
+    const page = Object.assign(pageOf(context), { kind });
     if (url) await page.goto(url);
     return page;
   };
-  let api;
   /** (Re)opens the extension page API calls run in; after the extension
    * reloads, its old pages are gone and the new ones load once it is back. */
   dev.reopenApi = async () => {
+    api = undefined;
     const deadline = Date.now() + 60_000;
     for (;;) {
       await sleep(1_000);
@@ -407,7 +529,16 @@ export async function launchFirefox({ label, exe, work, extDir, log, prefs = {} 
   };
   await dev.reopenApi();
   dev.sw = { evaluate: (fn, arg) => api.evaluate(fn, arg) };
+  // The part of Playwright's BrowserContext the tests use.
   dev.ctx = {
+    newPage: () => dev.newPage(),
+    pages: () => [...pages.values()],
+    setDefaultTimeout() {},
+    waitForEvent: () => Promise.race([new Promise((resolve) => opened.push(resolve)), noPage()]),
+    async addInitScript(script) {
+      dev.initScripts.push(script);
+      await bidi.send("script.addPreloadScript", { functionDeclaration: `() => { ${script} }` });
+    },
     close: async () => {
       ws.close();
       proc.kill();

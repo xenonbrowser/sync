@@ -15,17 +15,17 @@
 //                            (default http://localhost:5173)
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { basename, join, resolve } from "path";
+import { join, resolve } from "path";
 import { randomBytes } from "crypto";
 import { deviceIdentity, fillServer, launchChromium, searchBookmarks, setVersion, SETUP } from "./chromium-device.mjs";
-import { launchFirefox, prepareFirefoxExtension } from "./firefox-device.mjs";
+import { isFirefox, launchFirefox, prepareFirefoxExtension } from "./firefox-device.mjs";
+import { check, finish } from "./results.mjs";
 
 const BASE = (process.env.XENON_SYNC_E2E_URL ?? "http://localhost:5173").replace(/\/$/, "");
 const BROWSER_A = process.env.XENON_SYNC_E2E_BROWSER;
 const BROWSER_B = process.env.XENON_SYNC_E2E_BROWSER_B ?? BROWSER_A;
 const DIST = resolve(import.meta.dirname, "../dist");
 const DIST_FIREFOX = resolve(import.meta.dirname, "../dist-firefox");
-const isFirefox = (exe) => /firefox/i.test(basename(exe ?? ""));
 
 if (!BROWSER_A) {
   console.error("Set XENON_SYNC_E2E_BROWSER to a Chromium-based browser, e.g. /usr/bin/chromium.");
@@ -90,12 +90,6 @@ const SEND_URL_B = `${BASE}/xenonsync-e2e-send-b-${RUN}`;
 const HISTORY_URL_B = `${BASE}/xenonsync-e2e-history-b-${RUN}`;
 const TAB_URL_B = `${BASE}/xenonsync-e2e-tab-b-${RUN}`;
 
-const results = [];
-function check(name, ok, detail = "") {
-  results.push({ name, ok });
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? ` (${detail})` : ""}`);
-}
-
 async function waitFor(fn, { timeout = 90_000, interval = 1_500 } = {}) {
   const deadline = Date.now() + timeout;
   let last;
@@ -125,7 +119,7 @@ async function launch(label, exe) {
   /** Starts (or, after `ctx.close()`, restarts) the browser on the same
    * profile, as quitting and reopening it does. */
   dev.start = async () => {
-    const { ctx, sw, id } = await launchChromium({
+    const { ctx, sw, id, version } = await launchChromium({
       exe,
       profile,
       extension: dev.extDir,
@@ -133,7 +127,7 @@ async function launch(label, exe) {
       args: BASE.startsWith("https:") ? ["--ignore-certificate-errors"] : [],
     });
     watchWorker(label, sw);
-    Object.assign(dev, { ctx, sw, id, extensionOrigin: `chrome-extension://${id}` });
+    Object.assign(dev, { ctx, sw, id, version, extensionOrigin: `chrome-extension://${id}` });
     // A stopped worker restarts as a new one; keep `dev.sw` on the live one.
     ctx.on("serviceworker", (next) => {
       watchWorker(label, next);
@@ -316,10 +310,12 @@ async function dashboardPage(path) {
 
 const countByUrl = async (dev, url) => (await dev.sw.evaluate(searchBookmarks, { url })).length;
 const devices = [];
+const versions = [];
 try {
   const a = await launch("A", BROWSER_A);
   const b = await launch("B", BROWSER_B);
   devices.push(a, b);
+  versions.push(a.version, b.version);
   console.log(`server ${BASE}, device A ${BROWSER_A}, device B ${BROWSER_B}`);
 
   // Register on the dashboard, in A's browser.
@@ -1979,8 +1975,7 @@ check(
     : "",
 );
 
-const failed = results.filter((r) => !r.ok).length;
-console.log(`\n${results.length - failed}/${results.length} checks passed`);
+const failed = finish("own-server", versions);
 if (failed) {
   console.log(`Browser console output and profiles kept in ${WORK}`);
 } else {

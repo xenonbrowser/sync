@@ -26,7 +26,14 @@ async function blockerReady(browser) {
   await browser.send("Target.detachFromTarget", { sessionId });
 }
 
-/** Resolves to the browser's context and the extension's worker and ID. */
+/** The browser and its version. Every one calls itself Chrome to pages, so the name is its file's. */
+function nameOf(ctx, exe) {
+  const file = basename(exe).toLowerCase();
+  const name = ["Opera", "Brave", "Helium", "Vivaldi"].find((known) => file.includes(known.toLowerCase()));
+  return { name: name ?? (isBranded(exe) ? "Chrome" : "Chromium"), version: ctx.browser().version() };
+}
+
+/** Resolves to the browser's context and version, and the extension's worker and ID. */
 export async function launchChromium({ exe, profile, extension, args = [], ...options }) {
   const branded = isBranded(exe);
   const ctx = await chromium.launchPersistentContext(profile, {
@@ -53,7 +60,7 @@ export async function launchChromium({ exe, profile, extension, args = [], ...op
   const sw =
     ctx.serviceWorkers().find(ours) ?? (await ctx.waitForEvent("serviceworker", { predicate: ours, timeout: 15_000 }));
   await blockerReady(browser);
-  return { ctx, sw, id: new URL(sw.url()).host };
+  return { ctx, sw, id: new URL(sw.url()).host, version: nameOf(ctx, exe) };
 }
 
 /** What the extension at `popup` learns of a private window with `url` open in it. */

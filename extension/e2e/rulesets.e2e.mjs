@@ -16,6 +16,7 @@ import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { randomBytes } from "crypto";
 import { fillServer, launchChromium } from "./chromium-device.mjs";
+import { check, finish } from "./results.mjs";
 
 const BASE = (process.env.XENON_SYNC_E2E_URL ?? "http://localhost:5173").replace(/\/$/, "");
 const BROWSER = process.env.XENON_SYNC_E2E_BROWSER;
@@ -61,12 +62,6 @@ const DOMAIN_URL = `http://127.0.0.1:${origin.port || 80}/rs-domain-${RUN}`;
 const ALLOWED_URL = `${BASE}/rs-allowed-${RUN}`;
 const OTHER = "2"; // Other bookmarks
 
-const results = [];
-function check(name, ok, detail = "") {
-  results.push({ name, ok });
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? ` (${detail})` : ""}`);
-}
-
 async function waitFor(fn, { timeout = 90_000, interval = 1_500 } = {}) {
   const deadline = Date.now() + timeout;
   let last;
@@ -80,13 +75,13 @@ async function waitFor(fn, { timeout = 90_000, interval = 1_500 } = {}) {
 
 async function launch(label) {
   const profile = mkdtempSync(join(WORK, `profile-${label}-`));
-  const { ctx, sw, id } = await launchChromium({
+  const { ctx, sw, id, version } = await launchChromium({
     exe: BROWSER,
     profile,
     extension: EXT,
     viewport: { width: 1200, height: 900 },
   });
-  const dev = { label, ctx };
+  const dev = { label, ctx, version };
   const watch = (sw) => sw.on("console", (m) => appendFileSync(LOG, `[${label} worker ${m.type()}] ${m.text()}\n`));
   dev.sw = sw;
   watch(dev.sw);
@@ -388,8 +383,10 @@ check(
     : "",
 );
 
-const failed = results.filter((r) => !r.ok).length;
-console.log(`\n${results.length - failed}/${results.length} checks passed`);
+const failed = finish(
+  "rulesets",
+  devices.map(({ version }) => version),
+);
 if (failed) console.log(`Browser console output and profiles kept in ${WORK}`);
 else rmSync(WORK, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);
