@@ -133,7 +133,8 @@ credential, real account or user data is involved.
 Before XSYNC-19 provisions anything:
 
 - A passing `xenon-readiness-report` for the revision to deploy, and the website
-  commits it names or later ones.
+  commits it names or later ones. Only the commit in `handoff.json` was checked
+  against this repository, by a passing [handoff report](handoff.md).
 - The managed service's configuration from [deployment.md](deployment.md#managed-accounts),
   with `XENON_REGISTRATION` unset so sign-up stays closed, and secrets set by
   reference.

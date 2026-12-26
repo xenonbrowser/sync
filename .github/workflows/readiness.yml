@@ -139,6 +139,8 @@ jobs:
           ref: ${{ steps.website.outputs.commit }}
           path: website
           persist-credentials: false
+      # Not a change to this revision.
+      - run: echo /website/ >>.git/info/exclude
       # Its own workspace and lockfile.
       - run: pnpm install --frozen-lockfile --ignore-scripts
         working-directory: website

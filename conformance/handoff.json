@@ -161,7 +161,6 @@
       "own-server": [
         "worker: a new bookmark restarts A's stopped worker",
         "sync: a bookmark created while A's worker was stopped reaches B",
-        "send tab: the link that waited opens, once",
         "update: B keeps syncing after it",
         "restore: B gets the folder and its children back",
         "restore (exact, one folder): the folder holds exactly what the point holds",
@@ -204,7 +203,7 @@
         "another tab of the portal can't use the session",
         "leaving the portal's origin locks the Vault",
         "signing out locks the Vault",
-        "closing the tab ends the session"
+        "closing the tab ends the approval it was waiting for"
       ]
     },
     "rulesets on a server of your own": {

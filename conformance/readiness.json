@@ -43,7 +43,7 @@
       "ticket": "XEN-601",
       "pullRequest": 414,
       "commit": "4023cc70cf7e0ba26546808242cd7c5bff4bfce8",
-      "covers": "xenonbrowser.com /sync, /privacy and /support as they are built today, checked against the packages by conformance/website.mjs"
+      "covers": "xenonbrowser.com /sync, /privacy and /support. conformance/website.mjs checks them at the later commit conformance/handoff.json records"
     }
   ],
   "hostedVerification": "XSYNC-19"

@@ -25,13 +25,13 @@ disconnecting and removing a device. In Firefox, the Xenon Account test covers
 sign-in, pairing, bookmarks, tabs, the account portal's Vault, removing a device
 and disconnecting. In the others it covers sign-up,
 pairing, choosing what to sync, bookmarks, tabs, restore points, removing a
-device, disconnecting and recovery, against a local copy of the service. Both
-check that an update keeps the device and its keys, and that the extension has no
-access to private windows.
+device, disconnecting, recovery and an update, against a local copy of the service. An
+update keeps the device and its keys, also in Firefox with your own server. Both
+tests check that the extension has no access to private windows.
 
 ## Not tested
 
-- Restore points and recovery of a Xenon Account in an installed Firefox.
+- Restore points, recovery and an update with a Xenon Account in an installed Firefox.
   Simulated Firefox browsers cover them in the [client tests](testing.md).
 - A copy installed or updated by a store, signed by it.
 - The browser's own permission questions. The tests grant them in advance.

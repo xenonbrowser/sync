@@ -3,12 +3,12 @@
 // facts and its links with the packages and guides here, then runs the website's own tests. No page is published.
 //
 //   node conformance/website.mjs <checkout, with its packages installed>
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { check, finish } from "../extension/e2e/results.mjs";
+import { check, finish, sourceOf } from "../extension/e2e/results.mjs";
 import { BROWSERS, STORES, TARGETS } from "../extension/targets.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -44,8 +44,12 @@ function pages(name, env, syncClients) {
 const listed = (html) => [...html.matchAll(/<h4>([^<]+)<\/h4>/gu)].map(([, name]) => name);
 const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
-const commit = execFileSync("git", ["-C", website, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-check("the website is the recorded commit", commit === recorded.commit, commit);
+const { revision, clean } = sourceOf(website);
+check(
+  "the website is the recorded commit",
+  revision === recorded.commit && clean,
+  `${revision}${clean ? "" : " with changes"}`,
+);
 
 // The download list and its links.
 const desktop = clients.filter(({ kind }) => kind === "desktop");
@@ -74,9 +78,14 @@ check(
     ),
 );
 const launched = pages("launched", LAUNCH);
+const live = clients.filter(({ status }) => status === "verified");
+const withoutLive = (html) => live.reduce((rest, { url }) => rest.replaceAll(url, ""), html);
 check(
   "after launch a pending app or extension still has no link",
-  listed(launched["sync.html"]).length === 0 && !Object.values(launched).some((html) => stores.test(html)),
+  same(
+    listed(launched["sync.html"]),
+    live.map(({ name }) => name),
+  ) && !Object.values(launched).some((html) => stores.test(withoutLive(html))),
 );
 // What a store approval will change, with the packages' own capabilities.
 const approved = clients.map((client) => {

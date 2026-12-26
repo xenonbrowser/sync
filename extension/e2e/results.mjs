@@ -6,7 +6,18 @@ import { execFileSync } from "child_process";
 import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 
+const { XENON_SYNC_E2E_REPORTS: directory, XENON_SYNC_E2E_LABEL: label } = process.env;
 const checks = [];
+
+/** The commit a checkout is at, and whether its files are the commit's. */
+export function sourceOf(checkout) {
+  const git = (...args) => execFileSync("git", args, { cwd: checkout, encoding: "utf8" }).trim();
+  // The Convex CLI writes this one while a local backend runs. It ignores the CLI's other files.
+  const changes = git("status", "--porcelain", "--", ":/", ":(top,exclude)hosted/.gitignore");
+  return { revision: git("rev-parse", "HEAD"), clean: !changes };
+}
+// Read before the run too: edits undone while it ran were still what it ran.
+const before = directory && sourceOf(import.meta.dirname);
 
 export function check(name, ok, detail = "") {
   checks.push({ name, ok: !!ok });
@@ -17,11 +28,9 @@ export function check(name, ok, detail = "") {
 export function finish(suite, browsers) {
   const failed = checks.filter(({ ok }) => !ok).length;
   console.log(`\n${checks.length - failed}/${checks.length} checks passed`);
-  const { XENON_SYNC_E2E_REPORTS: directory, XENON_SYNC_E2E_LABEL: label } = process.env;
   if (directory) {
-    const git = (...args) => execFileSync("git", args, { cwd: import.meta.dirname, encoding: "utf8" }).trim();
-    const revision = git("rev-parse", "HEAD");
-    const clean = !git("status", "--porcelain", "--untracked-files=no");
+    const { revision, clean: cleanAfter } = sourceOf(import.meta.dirname);
+    const clean = before.clean && cleanAfter && before.revision === revision;
     const report = { schema: 1, suite, ...(label && { label }), revision, clean, browsers, checks };
     const name = [suite, label, ...browsers.map(({ name }) => name)].filter(Boolean).join("-").toLowerCase();
     mkdirSync(directory, { recursive: true });

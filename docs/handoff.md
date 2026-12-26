@@ -28,12 +28,17 @@ To reproduce it locally from a clean checkout of the commit:
 1. Write the runs into one directory: `export XENON_SYNC_E2E_REPORTS="$(mktemp -d)"`.
 2. Run the two [hosted end-to-end tests](../CONTRIBUTING.md#extension) in
    Chromium, then `accounts.e2e.mjs` with Firefox. They need Linux.
-3. Run `docker buildx bake`, then `conformance/installed.sh` with `sqlite` and
-   with `postgresql`. Give both that directory.
+3. Build both packages (`pnpm --dir extension run build`, then `build:firefox`)
+   and the image (`docker buildx bake`). Set `XENON_SYNC_E2E_BROWSER` to a
+   Chromium and `XENON_SYNC_E2E_FIREFOX` to a Firefox, then run
+   `conformance/installed.sh sqlite "$XENON_SYNC_E2E_REPORTS"`, and again with
+   `postgresql`.
 4. Check out the website's recorded commit, run
    `pnpm install --frozen-lockfile --ignore-scripts` in it, and pass it to
    `node conformance/website.mjs`.
-5. Build the packages with `pnpm --dir extension run package` and make the
+5. Set `VITE_XENON_ACCOUNTS_URL=https://accounts.example.test` and
+   `VITE_XENON_DEPLOYMENT_URL=https://deployment.example.test`, build the
+   packages with `pnpm --dir extension run package`, and make the
    [readiness report](readiness.md#run-it).
 6. Pass all of it to `node conformance/handoff.mjs`. It prints its arguments.
 
@@ -48,7 +53,7 @@ without the other fails `conformance/handoff.test.mjs`.
 | Sign-up with a passkey, Apple, Google and GitHub, with and without an email address; a code that signs in; a provider that is cancelled or down | [`accounts.e2e.mjs`](../extension/e2e/accounts.e2e.mjs) |
 | Pairing approved, denied and cancelled; removed devices; export; recovery with the kit | [`hosted.e2e.mjs`](../extension/e2e/hosted.e2e.mjs) |
 | Bookmarks both ways, edits made offline in both browsers, tabs, deletion of the account | `accounts.e2e.mjs` |
-| The portal's Vault: approval in the extension's own window, nothing shown when declined, edits, an address refused that is no web page, no key in the page, and the lock on leaving, signing out or closing the tab | `accounts.e2e.mjs`, in Chromium and in Firefox |
+| The portal's Vault: approval in the extension's own window, nothing shown when declined, edits, an address refused that is no web page, no key in the page, and the lock on leaving or signing out. When the tab closes, the run sees the extension close the window it opened for that tab. [`bridge.test.ts`](../extension/src/portal/bridge.test.ts) checks that the same call ends the session | `accounts.e2e.mjs`, in Chromium and in Firefox |
 | Nothing sent before opting in or after disconnecting, and no private window | Both |
 | Analytics hold daily totals only, and the service contacts its providers only | [`hosted-backend.mjs`](../extension/e2e/hosted-backend.mjs) |
 | What the public status page reads of the service | `hosted/tests/health.test.ts`, in the `hosted` suite |
@@ -79,9 +84,11 @@ that revision's report.
 - `versions`: migrations, protocol and design pin. `configurations` and
   `operatorGuides`: from the readiness report.
 - `packages`: both packages' files, versions and SHA-256, with the state of
-  each store. They are built for synthetic origins, so a release's differ.
-- `browsers`: each tested browser and version with what the extension can do in
-  it.
+  each store. They are built for synthetic origins, so a release's differ. The
+  runs load builds of the same commit made for the test, not these files.
+- `browsers`: what [`targets.ts`](../extension/targets.ts) records: each tested
+  browser and version with what the extension can do in it. The versions of this
+  report's own runs are in `runs`.
 - `fixtures`, `website`, `limits`, `liveGates` and `errors`.
 
 ## What it does not prove

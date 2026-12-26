@@ -126,7 +126,7 @@ for (const name of tests) {
 if (linux) {
   // What the service counted for its analytics, and whom it talked to. docs/analytics.md has the rules.
   const convex = (...args) => spawnSync("pnpm", [...cli, ...args], { cwd: HOSTED, env, encoding: "utf8" });
-  convex("run", "metrics:report");
+  const report = convex("run", "metrics:report");
   const rows = JSON.parse(convex("data", "metrics", "--limit", "8000", "--format", "jsonArray").stdout || "[]");
   const totalOnly = ({ _id, _creationTime, day, name, shard, value, ...rest }) =>
     Object.keys(rest).length === 0 &&
@@ -141,7 +141,11 @@ if (linux) {
     rows.length > 0 && rows.every(totalOnly),
     JSON.stringify(rows.find((row) => !totalOnly(row)) ?? `${rows.length} totals`),
   );
-  check("analytics get nothing while there are too few accounts", reports.length === 0);
+  check(
+    "analytics get nothing while there are too few accounts",
+    report.status === 0 && reports.length === 0,
+    report.status === 0 ? "" : report.stderr,
+  );
   check(
     "the service talks to its providers only",
     refused.length === 0,

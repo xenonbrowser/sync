@@ -413,9 +413,18 @@ async function run() {
   await continueWith(b, "GitHub", RUN);
   await b.portal.getByRole("link", { name: "Vault" }).first().waitFor();
   check("GitHub signs in to the account it made", true);
-  ({ sessionId } = await unlock(b));
+  // Nobody can ask for a closed tab's session. What shows that the extension noticed is its window for that tab:
+  // one call, `revokeTab`, closes it and ends the session, which bridge.test.ts checks.
+  await visit(b, "Vault");
+  const waiting = (await handoff(b, "Unlock with Xenon")).url();
+  const windowOpen = () =>
+    b.popup.evaluate((url) => chrome.tabs.query({}).then((tabs) => tabs.some((tab) => tab.url === url)), waiting);
+  const wasOpen = await windowOpen();
   await b.portal.close();
-  check("closing the tab ends the session", (await other()) === "locked");
+  check(
+    "closing the tab ends the approval it was waiting for",
+    wasOpen && (await until(async () => !(await windowOpen()), 10_000)),
+  );
 
   // --- A removed browser ---
   await settings(a);
