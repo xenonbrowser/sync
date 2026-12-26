@@ -235,6 +235,33 @@ const act = (dev, name) => dev.portal.getByRole("button", { name, exact: true })
 /** Presses a handoff button and returns the extension window it opens. */
 const handoff = (dev, name) => opens(dev, () => act(dev, name));
 
+async function answerUnlock(dev, answer) {
+  const approval = await handoff(dev, "Unlock with Xenon");
+  const button = approval.locator(answer === "approve" ? "#approve:enabled" : "#deny");
+  // The extension can close the window before Playwright acknowledges the click.
+  // Closing it without clicking also counts as a refusal, so observe the button itself.
+  let clicked = false;
+  await approval.exposeFunction("recordClick", () => {
+    clicked = true;
+  });
+  await button.evaluate((el) => {
+    el.addEventListener("click", (event) => event.isTrusted && window.recordClick(), { capture: true, once: true });
+  });
+  await Promise.all([
+    approval.waitForEvent("close"),
+    button.click().catch((error) => {
+      if (!error.message.includes("Target page, context or browser has been closed")) throw error;
+    }),
+  ]);
+  if (!clicked) throw new Error(`Unlock window closed without a click on ${answer}`);
+  if (answer === "approve") {
+    await dev.portal.getByRole("button", { name: "Lock vault" }).waitFor();
+  } else {
+    await dev.portal.getByText("Cancelled in Xenon.").waitFor();
+    await dev.portal.getByText("Vault locked", { exact: true }).waitFor();
+  }
+}
+
 /** Saves the kit shown in `page` and checks the saved copy. */
 async function saveKit(page, file) {
   const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#kit-download").click()]);
@@ -552,9 +579,7 @@ async function run() {
 
   // --- The portal's Vault through the extension ---
   await visit(b, "Vault");
-  let approval = await handoff(b, "Unlock with Xenon");
-  await approval.locator("#approve:enabled").click();
-  await b.portal.getByRole("button", { name: "Lock vault" }).waitFor();
+  await answerUnlock(b, "approve");
   check("the Vault opens only after approval in the extension", true);
   await b.portal.getByText("Rowing club").first().waitFor();
   const fromPortal = "https://portal.example.test/";
@@ -636,9 +661,7 @@ async function run() {
   await b.portal.getByText("Device 1").waitFor();
   check("leaving the page locks the Vault", (await b.portal.getByText("Study tablet").count()) === 0);
   await visit(b, "Vault");
-  approval = await handoff(b, "Unlock with Xenon");
-  await approval.locator("#deny").click();
-  await b.portal.getByText("Cancelled in Xenon.").waitFor();
+  await answerUnlock(b, "deny");
   check("a refused unlock leaves the Vault locked", true);
 
   // --- Export ---
