@@ -374,23 +374,29 @@ export const has = (dev, url, count) =>
     [url, count],
   );
 
-/** Resolves once the folder called `title` holds exactly `titles` in this order; false when that never happens. */
-export const holds = (dev, title, titles) =>
-  dev.popup.evaluate(
+/** Resolves once the folder called `title` holds exactly `titles` in this order; false, after printing what it holds, when that never happens. */
+export async function holds(dev, title, titles) {
+  const found = await dev.popup.evaluate(
     ([name, wanted]) =>
       new Promise((resolve) => {
+        let last;
         const look = async () => {
-          const [found] = (await searchBookmarks({ title: name })).filter(({ url }) => !url);
-          const inside = found ? await chrome.bookmarks.getChildren(found.id) : [];
-          if (JSON.stringify(inside.map((item) => item.title)) === JSON.stringify(wanted)) resolve(true);
+          const [folder] = (await searchBookmarks({ title: name })).filter(({ url }) => !url);
+          const inside = folder ? await chrome.bookmarks.getChildren(folder.id) : [];
+          last = inside.map((item) => item.title);
+          if (JSON.stringify(last) === JSON.stringify(wanted)) resolve(last);
         };
         const { onCreated, onRemoved, onMoved } = chrome.bookmarks;
         for (const event of [onCreated, onRemoved, onMoved]) event.addListener(look);
-        AbortSignal.timeout(30_000).addEventListener("abort", () => resolve(false));
+        AbortSignal.timeout(30_000).addEventListener("abort", () => resolve(last));
         void look();
       }),
     [title, titles],
   );
+  const same = JSON.stringify(found) === JSON.stringify(titles);
+  if (!same) console.log(`${title} holds ${JSON.stringify(found)}`);
+  return same;
+}
 
 export async function restorePoints(dev) {
   await reopen(dev);

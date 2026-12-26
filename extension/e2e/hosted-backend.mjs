@@ -120,7 +120,8 @@ let failed = 0;
 for (const name of tests) {
   console.log(`\n${name}`);
   const test = spawn(process.execPath, [join(import.meta.dirname, name)], { stdio: "inherit", env: testEnv });
-  failed ||= (await once(test, "exit"))[0] ?? 1;
+  const [code] = await once(test, "exit");
+  failed ||= code ?? 1;
 }
 if (linux) {
   // What the service counted for its analytics, and whom it talked to. docs/analytics.md has the rules.
