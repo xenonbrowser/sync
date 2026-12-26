@@ -133,4 +133,5 @@ export const BROWSERS: {
     xenonAccount: false,
   },
   { browser: "Firefox", version: "162.0.2", system: "macOS", target: "firefox", ownServer: true, xenonAccount: false },
+  { browser: "Firefox", version: "162.0.2", system: "Linux", target: "firefox", ownServer: true, xenonAccount: true },
 ];

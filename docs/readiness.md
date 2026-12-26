@@ -19,10 +19,11 @@ The [Readiness workflow](../.github/workflows/readiness.yml) runs on a manual
 dispatch (with an optional `sha`), and on a pull request that changes the
 readiness scripts, the single-container image or the Compose files. Each job
 checks out the same commit. On a pull request that is its merge commit. The
-workflow has three parts:
+workflow has three parts, and a fourth for the
+[handoff to the native app](handoff.md):
 
-1. `ci` calls [ci.yml](../.github/workflows/ci.yml) with the `server`, `hosted`,
-   `web`, `js` and `conformance` suites. It publishes `xenon-conformance-report`.
+1. `ci` calls [ci.yml](../.github/workflows/ci.yml) with every suite. It
+   publishes `xenon-conformance-report`.
 2. `readiness / operator guides (two clients)` builds the single-container image
    with `docker buildx bake` and runs
    [conformance/operators.sh](../conformance/operators.sh). It publishes
@@ -118,14 +119,14 @@ credential, real account or user data is involved.
 - The managed profile runs in `convex-test`, not a Convex deployment. Its
   external services are fakes: Resend at a recording transport, PostHog at
   `fetch`.
-- The two clients are synthetic. The extension and the native app are not built
-  or installed, and no store listing is needed. Client-only behaviour stays with
-  their own adapters, as [conformance/profiles.json](../conformance/profiles.json)
-  declares.
+- The two clients are synthetic. The [handoff report](handoff.md) covers the
+  installed extension. The native app is not built, and no store listing is
+  needed. Client-only behaviour stays with their own adapters, as
+  [conformance/profiles.json](../conformance/profiles.json) declares.
 - Argon2id is not run. The server treats `authKey` and the wrapped keys as
   opaque, so the clients derive them from random input.
-- The website evidence is the merged commits recorded in `readiness.json`. This
-  workflow does not build the website.
+- The website evidence is the merged commits recorded in `readiness.json`. The
+  [handoff report](handoff.md) builds the website and compares it.
 
 ## Deployment prerequisites
 

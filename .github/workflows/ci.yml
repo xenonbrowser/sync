@@ -339,11 +339,18 @@ jobs:
           fi
       # A release may check out a commit from before the extension had this audit.
       - run: pnpm run --if-present design:check
-      # What a release does with the extension, for a service that does not exist. The packages are thrown away.
+      # What a release does with the extension, for a service that does not exist. Only their manifest is kept, for the
+      # handoff report (docs/handoff.md).
       - run: pnpm run --if-present package
         env:
           VITE_XENON_ACCOUNTS_URL: https://accounts.example.test
           VITE_XENON_DEPLOYMENT_URL: https://deployment.example.test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xenon-extension-packages
+          path: extension/dist-packages/*.json
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: store-screenshots
@@ -396,17 +403,17 @@ jobs:
       - *vitest-checks
       - *upload-conformance
 
-  # The built extension, the built account portal and the account service together, in Chromium profiles, with a local
-  # Convex backend the run starts and removes itself (CONTRIBUTING.md). Nothing outside the runner is contacted once
-  # the backend is downloaded.
+  # The built extension, the built account portal and the account service together, in Chromium profiles and in Chromium
+  # with Firefox, with a local Convex backend and local providers that each run starts and removes itself
+  # (CONTRIBUTING.md). Nothing outside the runner is contacted once the backend is downloaded.
   e2e:
-    name: e2e / test (Xenon Accounts in Chromium)
+    name: e2e / test (Xenon Accounts in Chromium and Firefox)
     env:
       PLAYWRIGHT_BROWSERS: chromium
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: extension
@@ -417,11 +424,22 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - *playwright-cache
       - *playwright-install
-      - name: Run the hosted end-to-end test
+      - name: Run the hosted end-to-end tests
         run: |
           XENON_SYNC_E2E_BROWSER="$(cd ../web && node -p "require('playwright-core').chromium.executablePath()")"
           export XENON_SYNC_E2E_BROWSER
-          pnpm run test:e2e:hosted
+          XENON_SYNC_E2E_REPORTS="$RUNNER_TEMP/e2e/chromium" pnpm run test:e2e:hosted
+          # The second browser is the runner's own Firefox. A release may check out a commit from before this test.
+          [ ! -f e2e/accounts.e2e.mjs ] || XENON_SYNC_E2E_REPORTS="$RUNNER_TEMP/e2e/firefox" \
+            XENON_SYNC_E2E_BROWSER_B="$(command -v firefox)" node e2e/hosted-backend.mjs accounts.e2e.mjs
+      # What each check found, for the handoff report (docs/handoff.md).
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xenon-e2e-accounts
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore
+          retention-days: 14
       # Every page as it was when the run failed.
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
