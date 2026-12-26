@@ -99,7 +99,11 @@ function release(t, { chromeId = CHROME_ID, contents = {}, manifest: change = ()
       firefox: { ...packed("firefox"), version: VERSION, stores: { "firefox-amo": built(GUID) } },
     },
     source: packed("source"),
-    listing: { reviewerNotes: "Build it like this", license: "GPL-3.0-only" },
+    listing: {
+      reviewerNotes: "Build it like this",
+      license: "GPL-3.0-only",
+      locales: { en: { name: "Xenon Sync", summary: "Bookmarks and tabs" } },
+    },
   };
   change(manifest);
   writeFileSync(join(dir, MANIFEST), JSON.stringify(manifest));
@@ -293,7 +297,7 @@ test("a Chrome submission that failed after the upload is resumed", (t) => {
   assert.equal(resumed.state.state, "under-review");
 });
 
-test("Chrome's refusals stop the release and are never sent as a submission", (t) => {
+test("Chrome's refusals stop the release", (t) => {
   const refusal = (dir, answers) => {
     const { status, output, requests, state } = store("chrome", dir, answers);
     assert.equal(status, 1);
@@ -305,6 +309,12 @@ test("Chrome's refusals stop the release and are never sent as a submission", (t
   assert.equal(refusal(release(t), chromeAnswers({ takenDown: true })).state, "rejected");
   const failed = { body: { itemId: CHROME_ID, uploadState: "FAILED" } };
   assert.equal(refusal(release(t), chromeAnswers({}, { [UPLOAD]: failed })).state, "rejected");
+  const answered = store(
+    "chrome",
+    release(t),
+    chromeAnswers({}, { [PUBLISH]: { body: { itemId: CHROME_ID, state: "REJECTED" } } }),
+  );
+  assert.deepEqual([answered.status, answered.state.state], [1, "rejected"]);
   const other = { body: { itemId: CHROME_ID, uploadState: "SUCCEEDED", crxVersion: "1.2.9" } };
   assert.match(refusal(release(t), chromeAnswers({}, { [UPLOAD]: other })).output, /another version than 1\.3\.0/);
   assert.match(refusal(release(t), chromeAnswers({ itemId: "p".repeat(32) })).output, /another item/);
@@ -416,7 +426,7 @@ test("a version that Firefox has with other files stops the release and the look
   }
 });
 
-test("Firefox's refusals stop the release before a version is created", (t) => {
+test("Firefox's refusals stop the release", (t) => {
   const refusal = (answers) => {
     const { status, output, requests, state } = store("firefox", release(t), amoAnswers(answers));
     assert.equal(status, 1);
@@ -428,6 +438,8 @@ test("Firefox's refusals stop the release before a version is created", (t) => {
   assert.equal(invalid.state, "rejected");
   assert.match(invalid.output, /Bad manifest/);
   assert.equal(refusal({ [FOUND]: amoVersion("disabled") }).state, "rejected");
+  const created = store("firefox", release(t), amoAnswers({ [CREATE]: amoVersion("disabled") }));
+  assert.deepEqual([created.status, created.state.state], [1, "rejected"]);
   const unlisted = { [ADDON]: { status: 404 } };
   assert.match(refusal(unlisted).output, /Make the first submission by hand/);
 });
@@ -498,7 +510,7 @@ test("the manifest gets what the stores said, and a store that was not asked sta
   assert.equal(record(release(t)).status, 0, "no store was asked");
 });
 
-test("an operator can say how Opera's review stands, but a public link has to open and show the version", (t) => {
+test("an operator can say how Opera's review stands, but a public link has to open and show this extension's version", (t) => {
   const page = (body, status = 200) => ({ [`GET ${OPERA_LISTING}`]: { status, body } });
   const opera = (env, answers) => {
     const { status, stores } = record(release(t), env, answers);
@@ -511,15 +523,17 @@ test("an operator can say how Opera's review stands, but a public link has to op
     state: "under-review",
     url: null,
   });
-  assert.deepEqual(opera(link, page(`<dd>${VERSION}</dd>`)), {
+  const shows = (text) => page(`<h1>Xenon Sync</h1> ${text}`);
+  assert.deepEqual(opera(link, shows(`<dd>${VERSION}</dd>`)), {
     status: 0,
     id: null,
     state: "public",
     url: OPERA_LISTING,
   });
   const refused = { status: 1, id: null, state: "built", url: null };
-  assert.deepEqual(opera(link, page("<dd>11.3.0</dd> <dd>1.3.01</dd> <dd>1x3.0</dd>")), refused);
-  assert.deepEqual(opera(link, page(VERSION, 404)), refused);
+  assert.deepEqual(opera(link, shows("<dd>11.3.0</dd> <dd>1.3.01</dd> <dd>1x3.0</dd>")), refused);
+  assert.deepEqual(opera(link, page(`<h1>Another add-on</h1> <dd>${VERSION}</dd>`)), refused);
+  assert.deepEqual(opera(link, page(`Xenon Sync ${VERSION}`, 404)), refused);
   assert.deepEqual(opera({ ...link, OPERA_URL: "https://example.test/extensions/details/xenon-sync/" }), refused);
 });
 

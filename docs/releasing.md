@@ -107,7 +107,8 @@ to show.
 4. **[Read the store back](#read-the-stores-back).** It proves the credentials
    without sending anything.
 5. **Switch submissions on**: set `STORE_SUBMISSIONS` to `enabled` in that
-   environment. With any other value a release skips the store, says so in a notice
+   environment, never for the repository or organization, which would switch on every
+   store. With any other value a release skips the store, says so in a notice
    and leaves its state at `built`.
 
 Each release then waits for an approval per environment before a store job
@@ -160,7 +161,15 @@ ask for approval first. A store without its settings keeps its state.
 
 For Opera, add what its developer page says: `-f opera=under-review`. `public`
 also needs `-f opera_url=https://addons.opera.com/en/extensions/details/<name>/`,
-and is refused unless that page opens and shows the version.
+and is refused unless that page opens and shows the extension's name and the version.
+
+Runs for one version wait for each other. If replacing the JSON file fails, the
+release can be left without it. Put back the copy the run kept:
+
+```sh
+gh run download <run ID> --name xenon-sync-extension-manifest
+gh release upload v1.2.3 xenon-sync-extension-1.2.3.json --clobber
+```
 
 Do this after a review ends, after publishing in Chrome's dashboard, and after a
 rollback or takedown. Then read the release the website links to as well.

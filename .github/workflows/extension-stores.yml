@@ -26,6 +26,11 @@ on:
 permissions:
   contents: read
 
+# Two runs for one version would each write what the other has not read.
+concurrency:
+  group: extension-stores-${{ inputs.tag }}
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash
@@ -201,7 +206,9 @@ jobs:
           published=$(call POST "$api/v2/$item:publish" "${auth[@]}" -H 'Content-Type: application/json' \
             -d '{"publishType":"STAGED_PUBLISH"}')
           same_item <<<"$published"
-          record "$(jq .state <<<"$published" | state_of)"
+          state=$(jq .state <<<"$published" | state_of)
+          record "$state"
+          [[ "$state" != rejected ]] || fail "Chrome rejected the submission of $VERSION. The dashboard says why."
 
       # An upload replaces the one of an earlier attempt.
       - &state
@@ -411,7 +418,9 @@ jobs:
             # The license is set below, with the reviewer notes.
             created=$(call POST "$api/addon/$guid/versions/" -F "upload=$uuid" -F "source=@$source")
             version_id=$(jq -er .id <<<"$created")
-            record "$(state_of <<<"$created")"
+            state=$(state_of <<<"$created")
+            record "$state"
+            [[ "$state" != rejected ]] || fail "AMO rejected or disabled $VERSION. Fix the cause and release the next version."
           fi
 
           # Set on a new and a reused version alike.
@@ -451,6 +460,8 @@ jobs:
               [[ "$OPERA_URL" =~ ^https://addons\.opera\.com/([a-z-]+/)?extensions/details/[A-Za-z0-9_-]+/$ ]] ||
                 fail "opera_url is not a listing on addons.opera.com."
               page=$(curl -sS -f -L --proto-redir =https "$OPERA_URL") || fail "$OPERA_URL is not public."
+              name=$(jq -er .listing.locales.en.name "$manifest")
+              grep -qF "$name" <<<"$page" || fail "$OPERA_URL is not the listing of $name."
               grep -qE "(^|[^0-9.])${VERSION//./\\.}([^0-9.]|$)" <<<"$page" || fail "$OPERA_URL does not show $VERSION."
             fi
             jq --arg state "$OPERA" --arg url "$OPERA_URL" '
@@ -468,8 +479,8 @@ jobs:
           jq -r '.targets[].stores | to_entries[] | "\(.key): \(.value.state) \(.value.url // "")"' "$manifest" |
             tee -a "$GITHUB_STEP_SUMMARY"
 
-      - if: inputs.submit
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # The release's last job attaches it. For a version that is out it is the copy to restore the manifest from.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xenon-sync-extension-manifest
           path: xenon-sync-extension-${{ env.VERSION }}.json
@@ -480,4 +491,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-        run: gh release upload "$TAG" "xenon-sync-extension-$VERSION.json" --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          # gh deletes the old file first, so a failed upload can leave the release without one.
+          gh release upload "$TAG" "xenon-sync-extension-$VERSION.json" --clobber --repo "$GITHUB_REPOSITORY" || {
+            echo "::error::$TAG may have no manifest now. Restore it from this run's artifact (docs/releasing.md)."
+            exit 1
+          }
