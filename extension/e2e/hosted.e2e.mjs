@@ -13,6 +13,7 @@ import {
   act,
   addBookmark,
   answered,
+  answerUnlock,
   askToJoin,
   authenticator,
   browsersFrom,
@@ -250,9 +251,7 @@ async function run() {
 
   // --- The portal's Vault through the extension ---
   await visit(b, "Vault");
-  let approval = await handoff(b, "Unlock with Xenon");
-  await approval.locator("#approve:enabled").click();
-  await b.portal.getByRole("button", { name: "Lock vault" }).waitFor();
+  await answerUnlock(b, "approve");
   check("the Vault opens only after approval in the extension", true);
   await b.portal.getByText("Rowing club").first().waitFor();
   const fromPortal = "https://portal.example.test/";
@@ -334,9 +333,7 @@ async function run() {
   await b.portal.getByText("Device 1").waitFor();
   check("leaving the page locks the Vault", (await b.portal.getByText("Study tablet").count()) === 0);
   await visit(b, "Vault");
-  approval = await handoff(b, "Unlock with Xenon");
-  await approval.locator("#deny").click();
-  await b.portal.getByText("Cancelled in Xenon.").waitFor();
+  await answerUnlock(b, "deny");
   check("a refused unlock leaves the Vault locked", true);
 
   // --- Export ---

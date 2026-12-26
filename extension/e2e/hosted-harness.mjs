@@ -274,6 +274,39 @@ export const act = (dev, name) => dev.portal.getByRole("button", { name, exact: 
 /** Presses a handoff button and returns the extension window it opens. */
 export const handoff = (dev, name) => opens(dev, () => act(dev, name));
 
+/** Unlocks the open Vault, or refuses to, in the extension's window, and returns what the window showed. */
+export async function answerUnlock(dev, answer) {
+  const approval = await handoff(dev, "Unlock with Xenon");
+  const asked = { url: approval.url(), text: await approval.locator("body").innerText() };
+  const css = answer === "approve" ? "#approve:enabled" : "#deny";
+  await approval.locator(css).waitFor();
+  // The extension can close the window before the click is acknowledged. Closing it without a click
+  // also counts as a refusal, so the button itself notes the click where the popup can read it.
+  await approval.evaluate((button) => {
+    const note = (event) => event.isTrusted && localStorage.setItem("e2eAnswer", button);
+    document.querySelector(button).addEventListener("click", note, { capture: true, once: true });
+  }, css);
+  await approval
+    .locator(css)
+    .click()
+    .catch((error) => {
+      if (!/has been closed|no such frame/.test(error.message)) throw error;
+    });
+  if (answer === "approve") {
+    await dev.portal.getByRole("button", { name: "Lock vault" }).waitFor();
+  } else {
+    await shows(dev.portal, "Cancelled in Xenon.");
+    await shows(dev.portal, "Vault locked");
+  }
+  const noted = await dev.popup.evaluate(() => {
+    const button = localStorage.getItem("e2eAnswer");
+    localStorage.removeItem("e2eAnswer");
+    return button;
+  });
+  if (noted !== css) throw new Error(`the unlock window closed without a click on ${answer}`);
+  return asked;
+}
+
 /** Saves the kit shown in `page` and checks the saved copy. */
 export async function saveKit(page, file) {
   const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#kit-download").click()]);

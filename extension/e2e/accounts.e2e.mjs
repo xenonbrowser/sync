@@ -13,6 +13,7 @@ import {
   accountText,
   act,
   addToBar,
+  answerUnlock,
   askToJoin,
   authenticator,
   browsersFrom,
@@ -113,10 +114,7 @@ const firstDevice = (dev) => dev.portal.getByRole("heading", { name: "Set up you
 /** Opens the Vault with the extension's approval and returns its session. */
 async function unlock(dev) {
   await visit(dev, "Vault");
-  const approval = await handoff(dev, "Unlock with Xenon");
-  const asked = { url: approval.url(), text: await approval.locator("body").innerText() };
-  await approval.locator("#approve:enabled").click();
-  await dev.portal.getByRole("button", { name: "Lock vault" }).waitFor();
+  const asked = await answerUnlock(dev, "approve");
   const [{ sessionId }] = (await replies(dev, "vault.unlocked")).slice(-1);
   return { sessionId, asked };
 }
@@ -309,9 +307,7 @@ async function run() {
 
   // --- The Vault stays closed until the extension's own window says yes ---
   await visit(b, "Vault");
-  const refusal = await handoff(b, "Unlock with Xenon");
-  await refusal.locator("#deny").click();
-  await shows(b.portal, "Cancelled in Xenon.");
+  await answerUnlock(b, "deny");
   const got = await replies(b, "vault.unlocked", "vault.snapshot", "vault.changed", "vault.pointList", "vault.iconSet");
   const guess = await askBridge(b.portal, { type: "vault.read", sessionId: crypto.randomUUID() });
   check(
