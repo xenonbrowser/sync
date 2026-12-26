@@ -358,255 +358,24 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  publish-chrome-web-store:
+  # Submits a stable version to the stores that are switched on, and records in the extension's manifest how far each
+  # one is. The packages come from the job above, so re-running a failed store builds nothing again.
+  stores:
     needs: [preflight, extension]
     if: ${{ !failure() && !cancelled() && needs.preflight.outputs.prerelease != 'true' }}
-    runs-on: ubuntu-latest
-    environment: chrome-web-store
-    concurrency:
-      group: release-publish
-      cancel-in-progress: false
+    # The most extension-stores.yml's jobs ask for. The jobs that hold store credentials get contents: read.
     permissions:
-      contents: read
-    env:
-      VERSION: ${{ needs.preflight.outputs.version }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: xenon-sync-extension
-
-      - name: Publish to Chrome Web Store
-        env:
-          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
-          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
-          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
-          CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID }}
-          CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
-        run: |
-          if [ -z "$CHROME_EXTENSION_ID" ]; then
-            echo "CHROME_EXTENSION_ID not set, skipping Web Store publish"
-            exit 0
-          fi
-
-          # Prints the response body on failure (still fails the step via
-          # `exit 1`, since -f alone would swallow it silently) so a
-          # rejected upload/publish is diagnosable from the CI log.
-          call() {
-            local method="$1" url="$2"
-            shift 2
-            local status
-            status=$(curl -s -o /tmp/cws_response.json -w '%{http_code}' -X "$method" "$@" "$url")
-            if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
-              # Diagnostics go to stderr: callers either capture this
-              # function's stdout into a variable or redirect it to
-              # /dev/null, either of which would otherwise swallow the
-              # error silently.
-              echo "Chrome Web Store API call failed: $method $url (HTTP $status)" >&2
-              cat /tmp/cws_response.json >&2
-              exit 1
-            fi
-            cat /tmp/cws_response.json
-          }
-
-          token_response=$(call POST "https://oauth2.googleapis.com/token" \
-            -d "client_id=$CHROME_CLIENT_ID" \
-            -d "client_secret=$CHROME_CLIENT_SECRET" \
-            -d "refresh_token=$CHROME_REFRESH_TOKEN" \
-            -d "grant_type=refresh_token")
-          access_token=$(echo "$token_response" | jq -r '.access_token')
-          if [ -z "$access_token" ] || [ "$access_token" = "null" ]; then
-            echo "Failed to obtain an access token"
-            exit 1
-          fi
-
-          item="https://chromewebstore.googleapis.com/v2/publishers/$CHROME_PUBLISHER_ID/items/$CHROME_EXTENSION_ID"
-          revision=$(call GET "$item:fetchStatus" -H "Authorization: Bearer $access_token")
-          if jq -e --arg v "$VERSION" 'any((.publishedItemRevisionStatus, .submittedItemRevisionStatus) | objects;
-            (.state == "STAGED" or .state == "PUBLISHED" or .state == "PENDING_REVIEW") and
-            any(.distributionChannels[]?; .crxVersion == $v))' <<<"$revision" >/dev/null; then
-            echo "Chrome already accepted $VERSION"
-            exit 0
-          fi
-
-          call POST "https://chromewebstore.googleapis.com/upload/v2/publishers/$CHROME_PUBLISHER_ID/items/$CHROME_EXTENSION_ID:upload" \
-            -H "Authorization: Bearer $access_token" \
-            -T "xenon-sync-extension-chromium-${VERSION}.zip" > /dev/null
-
-          # STAGED_PUBLISH: once the store approves the upload it is staged,
-          # not released. Publishing it is a manual click in the Web Store
-          # dashboard, so a pipeline compromise cannot ship to users alone.
-          call POST "https://chromewebstore.googleapis.com/v2/publishers/$CHROME_PUBLISHER_ID/items/$CHROME_EXTENSION_ID:publish" \
-            -H "Authorization: Bearer $access_token" \
-            -H "Content-Type: application/json" \
-            -d '{"publishType":"STAGED_PUBLISH"}' > /dev/null
-
-  # Submits this version to addons.mozilla.org, which reviews, signs and
-  # publishes it. Built like publish-chrome-web-store: the AMO_* secrets live
-  # in a protected `firefox-amo` environment, and the job only downloads the
-  # already-built zips and calls AMO's API with curl and openssl, so no
-  # package install script ever runs next to them. The add-on must already
-  # exist on AMO (first version uploaded by hand) under the manifest's
-  # gecko.id. Skips itself while AMO_JWT_ISSUER is unset.
-  publish-firefox-amo:
-    needs: [preflight, extension]
-    if: ${{ !failure() && !cancelled() && needs.preflight.outputs.prerelease != 'true' }}
-    runs-on: ubuntu-latest
-    environment: firefox-amo
-    concurrency:
-      group: release-publish-firefox
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    env:
-      VERSION: ${{ needs.preflight.outputs.version }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: xenon-sync-extension
-
-      - name: Submit to addons.mozilla.org
-        env:
-          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
-          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-        run: |
-          if [ -z "$AMO_JWT_ISSUER" ]; then
-            echo "AMO_JWT_ISSUER not set, skipping AMO submission"
-            exit 0
-          fi
-          api=https://addons.mozilla.org/api/v5/addons
-          zip="xenon-sync-extension-firefox-${VERSION}.zip"
-          source="xenon-sync-extension-source-${VERSION}.zip"
-          listing="xenon-sync-extension-${VERSION}.json"
-          guid=$(unzip -p "$zip" manifest.json | jq -er '.browser_specific_settings.gecko.id')
-
-          b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-          # A fresh token per call: AMO wants a unique jti and exp <= iat + 5 min.
-          token() {
-            local now header payload sig
-            now=$(date +%s)
-            header=$(printf '%s' '{"alg":"HS256","typ":"JWT"}' | b64url)
-            payload=$(jq -nc --arg iss "$AMO_JWT_ISSUER" --arg jti "$(openssl rand -hex 16)" \
-              --argjson iat "$now" --argjson exp "$((now + 240))" \
-              '{iss: $iss, jti: $jti, iat: $iat, exp: $exp}' | b64url)
-            sig=$(printf '%s' "$header.$payload" | openssl dgst -sha256 -hmac "$AMO_JWT_SECRET" -binary | b64url)
-            printf '%s' "$header.$payload.$sig"
-          }
-          # Prints the body; on a non-2xx status prints it to stderr and fails.
-          call() {
-            local method="$1" url="$2" status
-            shift 2
-            status=$(curl -s -o /tmp/amo_response.json -w '%{http_code}' -X "$method" \
-              -H "Authorization: JWT $(token)" "$@" "$url")
-            if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
-              echo "AMO API call failed: $method $url (HTTP $status)" >&2
-              cat /tmp/amo_response.json >&2
-              exit 1
-            fi
-            cat /tmp/amo_response.json
-          }
-
-          # AMO accepts a version string in place of a numeric version id.
-          status=$(curl -sS -o /tmp/amo_version.json -w '%{http_code}' \
-            -H "Authorization: JWT $(token)" "$api/addon/$guid/versions/$VERSION/")
-          case "$status" in
-            200)
-              version_id=$(jq -er --arg v "$VERSION" 'select(.version == $v and .file.status != "disabled") | .id' /tmp/amo_version.json)
-              amo_file_url=$(jq -r '(.file.url | strings) // empty' /tmp/amo_version.json)
-              if [[ ! "$amo_file_url" =~ ^https://addons\.mozilla\.org/[^[:space:]]+$ ]]; then
-                echo "AMO version $VERSION (id $version_id) returned unexpected file URL '${amo_file_url:-<missing>}'; reconcile on AMO before retrying" >&2
-                exit 1
-              fi
-              # Compare canonical archive contents instead of raw file.hash:
-              # AMO rewrites the archive when signing it (adding META-INF/*).
-              dl_status=$(curl -sS -L --proto =https --proto-redir =https -o /tmp/amo_existing.xpi -w '%{http_code}' \
-                -H "Authorization: JWT $(token)" "$amo_file_url")
-              if [[ "$dl_status" -lt 200 || "$dl_status" -ge 300 ]]; then
-                echo "Failed to download AMO version $VERSION (id $version_id) package from $amo_file_url (HTTP $dl_status)" >&2
-                exit 1
-              fi
-              python3 - "$VERSION" "$version_id" /tmp/amo_existing.xpi "$zip" <<'PY'
-          import hashlib, sys, zipfile
-
-          version, version_id, amo_path, local_path = sys.argv[1:5]
-          amo_signing_files = {
-              "META-INF/manifest.mf",
-              "META-INF/mozilla.sf",
-              "META-INF/mozilla.rsa",
-              "META-INF/cose.manifest",
-              "META-INF/cose.sig",
-          }
-
-          def content_digest(path, ignore):
-              entries = {}
-              try:
-                  with zipfile.ZipFile(path, "r") as zf:
-                      for info in zf.infolist():
-                          if info.is_dir():
-                              continue
-                          name = info.filename
-                          if name in ignore:
-                              continue
-                          if name in entries:
-                              raise SystemExit(f"Duplicate ZIP entry '{name}' in {path}")
-                          if ((info.external_attr >> 16) & 0o170000) == 0o120000:
-                              raise SystemExit(f"Unexpected symlink entry '{name}' in {path}")
-                          entries[name] = hashlib.sha256(zf.read(info)).hexdigest()
-              except zipfile.BadZipFile as exc:
-                  raise SystemExit(
-                      f"AMO version {version} (id {version_id}) package check failed for {path}: {exc}"
-                  )
-              h = hashlib.sha256()
-              for name in sorted(entries):
-                  name_bytes = name.encode("utf-8")
-                  h.update(f"{len(name_bytes)}:".encode("ascii") + name_bytes + b":" + entries[name].encode("ascii") + b"\n")
-              return f"sha256:{h.hexdigest()}"
-
-          amo_hash = content_digest(amo_path, amo_signing_files)
-          local_hash = content_digest(local_path, set())
-          if amo_hash != local_hash:
-              raise SystemExit(
-                  f"AMO version {version} (id {version_id}) package contents hash {amo_hash}, "
-                  f"expected {local_hash}; reconcile on AMO before retrying"
-              )
-          PY
-              rm -f /tmp/amo_existing.xpi
-              ;;
-            404) version_id="" ;;
-            *) echo "AMO version lookup failed (HTTP $status)" >&2; exit 1 ;;
-          esac
-          if [[ -z "$version_id" ]]; then
-            uuid=$(call POST "$api/upload/" -F "upload=@$zip" -F channel=listed | jq -er '.uuid')
-
-            # Wait for AMO's validator (usually under a minute).
-            for _ in $(seq 60); do
-              upload=$(call GET "$api/upload/$uuid/")
-              [ "$(echo "$upload" | jq -r '.processed')" = true ] && break
-              sleep 10
-            done
-            if [ "$(echo "$upload" | jq -r '.processed')" != true ]; then
-              echo "AMO did not finish validating upload $uuid in time" >&2
-              exit 1
-            fi
-            if [ "$(echo "$upload" | jq -r '.valid')" != true ]; then
-              echo "AMO rejected the package:" >&2
-              echo "$upload" | jq '.validation' >&2
-              exit 1
-            fi
-
-            # The license is set below, with the reviewer notes.
-            version_id=$(call POST "$api/addon/$guid/versions/" \
-              -F "upload=$uuid" -F "source=@$source" | jq -er '.id')
-          fi
-
-          # Set on a new and a reused version alike.
-          call PATCH "$api/addon/$guid/versions/$version_id/" \
-            -H "Content-Type: application/json" \
-            -d "$(jq -ce '.listing | {approval_notes: .reviewerNotes, license}' "$listing")" > /dev/null
-
-          echo "Submitted $VERSION to AMO for review (version $version_id)"
+      contents: write
+    uses: ./.github/workflows/extension-stores.yml
+    with:
+      tag: ${{ inputs.tag }}
+      sha: ${{ needs.preflight.outputs.sha }}
+      submit: true
+    # A called workflow gets its environments' secrets only when its caller passes secrets on. There are no others.
+    secrets: inherit
 
   release:
-    needs: [preflight, server-manifest, web-manifest, extension, publish-chrome-web-store, publish-firefox-amo]
+    needs: [preflight, server-manifest, web-manifest, extension, stores]
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     permissions: { contents: write }
@@ -614,6 +383,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: xenon-sync-extension
+      # The same manifest with what the stores said. A prerelease goes to no store.
+      - if: needs.stores.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xenon-sync-extension-manifest
       - uses: MaudeCode/.github/actions/release-tag@2f0903d0ba8559d799a6c4ab3109701d53b7b431
         with:
           tag: ${{ inputs.tag }}

@@ -5,8 +5,9 @@
 //   xenon-sync-extension-chromium-<version>.zip  for Chrome Web Store and Opera Add-ons
 //   xenon-sync-extension-firefox-<version>.zip   for addons.mozilla.org, unsigned
 //   xenon-sync-extension-source-<version>.zip    what store reviewers rebuild; checked here to give both packages
-//   xenon-sync-extension-<version>.json          targets, digests, browser coverage and listing (docs/releasing.md)
-//   SHA256SUMS
+//   xenon-sync-extension-<version>.json          targets, digests, store states, browser coverage and listing
+//                                                (docs/releasing.md)
+//   SHA256SUMS                                    of the ZIP files
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -108,7 +109,11 @@ try {
     const minimumVersion =
       manifest.minimum_chrome_version ?? manifest.browser_specific_settings.gecko.strict_min_version;
     const packed = pack(id, dir, ["--all", "--force", "."]);
-    return [id, { ...packed, version: manifest.version, stores, minimumVersion, handoffOrigins, capabilities }];
+    // No store has it yet. .github/workflows/extension-stores.yml writes down what each one says later.
+    const states = Object.fromEntries(
+      Object.entries(stores).map(([store, item]) => [store, { id: item, state: "built", url: null }]),
+    );
+    return [id, { ...packed, version: manifest.version, stores: states, minimumVersion, handoffOrigins, capabilities }];
   });
   // The commit with the manifests' version, so a rebuild gives the same files.
   const source = pack("source", ROOT, ["--update"], "HEAD");
@@ -139,7 +144,9 @@ try {
     },
   };
   writeFileSync(join(OUT, `xenon-sync-extension-${version}.json`), `${JSON.stringify(manifest, null, 2)}\n`);
+  // Not of the JSON file, which changes as the stores review the packages.
   const sums = readdirSync(OUT)
+    .filter((file) => file.endsWith(".zip"))
     .sort()
     .map((file) => `${digest(file).sha256}  ${file}\n`);
   writeFileSync(join(OUT, "SHA256SUMS"), sums.join(""));

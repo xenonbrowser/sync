@@ -303,6 +303,14 @@ parts Pipeline relies on. `hosted/tests/deploy-options.test.ts` checks that the
 installed Convex CLI still has the hidden option the build passes. No test
 reaches a provider.
 
+[`conformance/stores.test.mjs`](../conformance/stores.test.mjs) runs the scripts
+of [`extension-stores.yml`](../.github/workflows/extension-stores.yml) against
+recorded answers of the Chrome Web Store, Firefox Add-ons and Opera Add-ons. It
+covers the package checks, the switch for submissions, missing settings,
+refusals, staging, a run repeated after a failure, looking a version up and the
+states in the release's JSON file. The first real run against each store is not
+covered by any test.
+
 ## Readiness before hosted provisioning
 
 [readiness.md](readiness.md) combines the suites above for one revision with

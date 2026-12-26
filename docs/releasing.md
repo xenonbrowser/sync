@@ -8,7 +8,7 @@ the pipeline is shaped this way, see
 
 ## Publish a version
 
-Dispatch the Release workflow on main with the version tag and optional commit SHA. Preflight pins that commit and looks up each CI suite (`server`, `extension`, `web`, `js`) that a push or manual run of `ci.yml` already passed on it. The workflow runs every other suite on that commit, and any failure stops the release before anything publishes or is tagged. It then publishes the multi-architecture server and web images, and builds [the extension packages](#the-extension-packages). Stable releases submit to the configured store listings. The final release job creates the tag and attaches the packages. Prerelease images use versioned tags only.
+Dispatch the Release workflow on main with the version tag and optional commit SHA. Preflight pins that commit and looks up each CI suite (`server`, `extension`, `web`, `js`) that a push or manual run of `ci.yml` already passed on it. The workflow runs every other suite on that commit, and any failure stops the release before anything publishes or is tagged. It then publishes the multi-architecture server and web images, and builds [the extension packages](#the-extension-packages). Stable releases submit to the [extension stores](#extension-stores) that are switched on. The final release job creates the tag and attaches the packages. Prerelease images use versioned tags only.
 
 ## The extension packages
 
@@ -22,8 +22,8 @@ made-up ones.
 | `xenon-sync-extension-chromium-<version>.zip` | Chrome Web Store and Opera Add-ons, and a manual install in a Chromium browser |
 | `xenon-sync-extension-firefox-<version>.zip` | Firefox Add-ons. Unsigned, so Firefox installs it only as a temporary add-on |
 | `xenon-sync-extension-source-<version>.zip` | Reviewers at Mozilla and Opera, who rebuild the packages |
-| `xenon-sync-extension-<version>.json` | Later release steps, the website and store submissions |
-| `SHA256SUMS` | Checking a download: `shasum -a 256 -c SHA256SUMS` |
+| `xenon-sync-extension-<version>.json` | Store submissions, the website, and where each store is with this version |
+| `SHA256SUMS` | Checking the ZIP files: `shasum -a 256 -c SHA256SUMS` |
 
 The command stops when a package differs from
 [`targets.ts`](../extension/targets.ts) or
@@ -32,8 +32,8 @@ archive does not rebuild both packages file for file. The same commit, version
 and origins give the same bytes on macOS and Linux.
 
 The JSON file has `schema` 1. `targets` gives each package's file, SHA-256, size,
-manifest version, minimum browser version, stores with their extension IDs (`null`
-until the first upload there), allowed handoff sites and capabilities. `browsers`
+manifest version, minimum browser version, allowed handoff sites, capabilities and
+[`stores`](#store-states). `browsers`
 is the coverage of [`browsers.md`](browsers.md). `listing` has the store text,
 with the name and summary in every language, the reasons for the permissions and
 the reviewer notes with this release's values. Screenshots for each store come
@@ -47,11 +47,155 @@ An installed copy updates in place and keeps its account only while:
 - the version goes up. A package of a prerelease has its release's number, so
   never upload one to a store
 
-What each store asks for:
-[Chrome](https://developer.chrome.com/docs/webstore/update/),
-[Firefox](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/) and
-[Opera](https://help.opera.com/en/extensions/publishing-guidelines/).
-Nothing is submitted to Opera Add-ons automatically.
+## Extension stores
+
+Only [`extension-stores.yml`](../.github/workflows/extension-stores.yml) talks to
+the stores. A stable release calls it to submit. Started by hand, it only reads.
+A prerelease goes to no store.
+
+| | Chrome Web Store | Firefox Add-ons (AMO) | Opera Add-ons |
+|---|---|---|---|
+| First submission | by hand | by hand | by hand |
+| Updates | the release uploads and submits | the release uploads and submits, with the source | by hand, no API |
+| After the review | staged, until someone publishes it by hand | public by itself | Opera's moderators publish it |
+
+### Store states
+
+In the JSON file each store of a target has an `id`, a `state` and a `url`:
+
+| `state` | This version |
+|---|---|
+| `built` | has a package. The store was not asked |
+| `configured` | can be submitted: the store has the listing, and no submission of this version |
+| `submitted` | was accepted by the store, which has not said more |
+| `under-review` | waits for the store's review |
+| `staged` | is approved, but it is not what the listing offers |
+| `rejected` | was refused, or taken down |
+| `public` | is what the listing offers. Someone who is not signed in could open it |
+
+A tag, a GitHub release or a passed build says nothing about the stores. `url` is
+`null` unless the state is `public`. For each store, the website takes the newest
+release where it has a `url` and links to that, with the `capabilities` and
+`browsers` of the same file: they are what a person gets there. A browser's
+`without` lists what it cannot do. When no release has a `url`, there is no link
+to show.
+
+### Set up a store
+
+1. **Submit the first version by hand**, from a stable release's files. The
+   JSON file's `listing` has every text the forms ask for.
+   - Chrome: the Chromium package, in the
+     [developer dashboard](https://chrome.google.com/webstore/devconsole).
+   - Firefox: the Firefox package and the source archive, in the
+     [Developer Hub](https://addons.mozilla.org/developers/), listed on AMO.
+   - Opera: see [Submit to Opera](#submit-to-opera).
+2. **Add its extension ID** to [`targets.ts`](../extension/targets.ts), for
+   Chrome and Opera. Firefox's is there already.
+3. **Fill in the protected environment**, `chrome-web-store` or `firefox-amo`
+   (Settings → Environments). Each has a required reviewer and accepts
+   deployments from `main` only. Keep no copy of a secret at repository level.
+
+   | Environment | Secrets | Variables |
+   |---|---|---|
+   | `chrome-web-store` | `CHROME_SERVICE_ACCOUNT_KEY`, `CHROME_PUBLISHER_ID` | `CHROME_EXTENSION_ID`, `STORE_SUBMISSIONS` |
+   | `firefox-amo` | `AMO_JWT_ISSUER`, `AMO_JWT_SECRET` | `STORE_SUBMISSIONS` |
+
+   `CHROME_SERVICE_ACCOUNT_KEY` is the JSON key of a
+   [service account](https://developer.chrome.com/docs/webstore/service-accounts)
+   that the publisher account lists, in a Google Cloud project with the Chrome Web
+   Store API on. AMO's keys are under Developer Hub → Tools → Manage API Keys.
+4. **[Read the store back](#read-the-stores-back).** It proves the credentials
+   without sending anything.
+5. **Switch submissions on**: set `STORE_SUBMISSIONS` to `enabled` in that
+   environment. With any other value a release skips the store, says so in a notice
+   and leaves its state at `built`.
+
+Each release then waits for an approval per environment before a store job
+starts. The job checks the version, the add-on ID and the SHA-256 of every
+package against the JSON file, and stops when a setting is missing or the ID
+in `targets.ts` is not the environment's.
+
+### After a release
+
+- **Chrome**: when the review is over, the state is `staged`. Press **Publish**
+  in the developer dashboard within
+  [30 days](https://developer.chrome.com/docs/webstore/update/). After that the
+  submission becomes a draft again.
+- **Firefox**: AMO signs and publishes the version once it accepts it. A person
+  can still review and reject it later.
+- **Opera**: [submit it by hand](#submit-to-opera).
+
+Then read the stores back.
+
+### Submit to Opera
+
+Opera has no API for submissions, and nothing here signs in for you.
+
+1. Download the Chromium package, the source archive, the JSON file and
+   `SHA256SUMS` from the GitHub release, and run
+   `shasum -a 256 --ignore-missing -c SHA256SUMS`.
+2. Sign in at [addons.opera.com/developer](https://addons.opera.com/developer/)
+   and upload the Chromium package: a first version with the
+   [upload form](https://addons.opera.com/developer/upload/), a later one from the
+   extension's own page there.
+3. Fill in the form from `listing` in the JSON file. The code is minified, so give
+   the moderators `reviewerNotes` and the address of the source archive on the
+   GitHub release.
+   [Opera's guidelines](https://help.opera.com/en/extensions/publishing-guidelines/)
+   say what they check.
+4. Dispatch `extension-stores.yml` with `opera` set to `under-review`, and again
+   when the developer page says something else.
+
+### Read the stores back
+
+Dispatch `extension-stores.yml` on `main` with the released tag:
+
+```sh
+gh workflow run extension-stores.yml --ref main -f tag=v1.2.3
+```
+
+It asks Chrome, with read-only access, and AMO how that version stands, and
+replaces the JSON file of the GitHub release. It never submits. Both environments
+ask for approval first. A store without its settings keeps its state.
+
+For Opera, add what its developer page says: `-f opera=under-review`. `public`
+also needs `-f opera_url=https://addons.opera.com/en/extensions/details/<name>/`,
+and is refused unless that page opens and shows the version.
+
+Do this after a review ends, after publishing in Chrome's dashboard, and after a
+rollback or takedown. Then read the release the website links to as well.
+
+### When a store job fails
+
+No tag is created, and the images stay published. A store that accepted the
+version keeps it.
+
+- **A failed request, a timeout or a missing setting**: fix it and re-run the
+  failed jobs of the same run within 30 days, while it still has the packages. They
+  are not built again. A version the store already has is not sent again.
+- **The store rejected the version**: fix the cause and release the next version.
+- **AMO has the version with other files**: someone uploaded it by hand from
+  another build. Release the next version.
+- **You want the release without that store**: set `STORE_SUBMISSIONS` to `disabled`
+  in its environment and re-run the failed jobs.
+
+### Roll back
+
+No store takes a lower or used version number, so a rollback needs a new one. The
+next release must be higher than it.
+
+- **Chrome**: use [Rollback](https://developer.chrome.com/docs/webstore/rollback)
+  in the developer dashboard. The previous version is public again without a
+  review, and pending and staged submissions are discarded. A version that is only
+  staged needs no rollback: cancel it in the dashboard.
+- **Firefox**: use
+  [Rollback to a previous version](https://extensionworkshop.com/documentation/publish/version-rollback/)
+  in the Developer Hub. Only the approved version before the current one is
+  offered. Versions waiting for review are disabled.
+- **Opera**: release a fixed version and submit it.
+- **Every store**: a revert on `main` and a new release also works.
+
+Afterwards read back the version you withdrew, so that its link goes away.
 
 ## Deploy the managed service
 
@@ -106,28 +250,10 @@ with a checkout and build tools.
 
 ## One-time repository setup
 
-Publishing to the Chrome Web Store is a separate job that holds the store
-credentials, so it should be protected:
-
-1. **Create the `chrome-web-store` environment** (Settings → Environments →
-   New environment). Add **required reviewers** (yourself and any
-   co-maintainer) so a publish waits for an explicit approval, and restrict
-   **deployment branches** to `main`.
-2. **Put the Chrome secrets in that environment** (Environment secrets):
-   `CHROME_CLIENT_ID`, `CHROME_CLIENT_SECRET`, `CHROME_REFRESH_TOKEN`,
-   `CHROME_PUBLISHER_ID`, `CHROME_EXTENSION_ID`. Then **delete any
-   repository-level copies** so no other job can read them. The publish job
-   skips itself while `CHROME_EXTENSION_ID` is unset, so releases keep working
-   before this is set up. The store item must already exist from a manual first
-   submission; the API can only publish updates to it.
-3. **Create the `firefox-amo` environment** the same way, with the AMO API
-   keys (addons.mozilla.org Developer Hub → Tools → Manage API Keys) as
-   environment secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`. The publish job
-   skips itself while `AMO_JWT_ISSUER` is unset. The add-on must already exist
-   on AMO from a manual first upload; the job only adds versions to it.
-4. In Settings → Code security, enable **private vulnerability reporting**
+1. Set up each [extension store](#set-up-a-store).
+2. In Settings → Code security, enable **private vulnerability reporting**
    (the link in [`SECURITY.md`](../SECURITY.md) depends on it).
-5. In Settings → Branches, add a **protection rule for `main`** that requires
+3. In Settings → Branches, add a **protection rule for `main`** that requires
    pull requests and two status checks: `CI Gate` from `ci.yml`, which passes
    when every suite the change selected passed, and `release-freeze`.
 
