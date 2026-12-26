@@ -103,21 +103,21 @@ export async function fillServer(popup, url) {
   await popup.fill("#serverUrl", url);
 }
 
-/** Who this browser is to its account and what it signs in and decrypts with, read from an extension page. */
+/** Who this browser is to its account and what it signs in and decrypts with, read from an extension page. IndexedDB
+ * holds the keys encrypted anew at each write, so this reads the opened record. */
 export const deviceIdentity = (page) =>
   page.evaluate(
     () =>
       new Promise((resolve, reject) => {
-        const opening = indexedDB.open("xenonsync");
-        opening.onerror = () => reject(opening.error);
-        opening.onsuccess = () => {
-          const reading = opening.result.transaction("device").objectStore("device").get("self");
-          reading.onerror = () => reject(reading.error);
-          reading.onsuccess = () => {
-            opening.result.close();
-            const { deviceId, accountKey, hostedKeys } = reading.result;
-            resolve({ deviceId, accountKey, hostedKeys });
-          };
+        const session = chrome.storage.session;
+        const look = async () => {
+          const { deviceCache } = await session.get("deviceCache");
+          if (!deviceCache) return;
+          session.onChanged.removeListener(look);
+          const { deviceId, accountKey, hostedKeys } = deviceCache;
+          resolve({ deviceId, accountKey, hostedKeys });
         };
+        session.onChanged.addListener(look);
+        look().catch(reject);
       }),
   );

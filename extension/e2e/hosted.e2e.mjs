@@ -526,6 +526,7 @@ async function run() {
   await addBookmark(b, { parentId: "1", title: "Pilot book", url: updated });
   check("it keeps syncing without signing in again", await has(a, updated, 1));
   await settings(a);
+  await a.settings.locator("#replace-kit").waitFor();
   check(
     "the account lists no third device",
     (await a.settings.getByRole("button", { name: /^Remove / }).count()) === 1,

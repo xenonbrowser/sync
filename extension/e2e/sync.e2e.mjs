@@ -1284,7 +1284,9 @@ try {
     r.permissions?.includes("tabGroups"),
   );
   // Opera cannot keep synced groups, and its settings say so instead of asking.
-  const keepsGroups = !(await a.sw.evaluate(() => navigator.userAgent.includes(" OPR/")));
+  const inOpera = () => navigator.userAgent.includes(" OPR/");
+  const keepsGroups = !(await a.sw.evaluate(inOpera));
+  const bothKeepGroups = keepsGroups && !(await b.sw.evaluate(inOpera));
   check(
     keepsGroups
       ? "settings: saving with Tab Groups on requests the tabGroups permission"
@@ -1368,13 +1370,13 @@ try {
     [ca.popup, cb.popup],
     async () => {
       const tabs = await tabsAt(b, GROUPED_TAB_URL);
-      if (!keepsGroups) return tabs.length === 1 && tabs[0].group === null;
+      if (!bothKeepGroups) return tabs.length === 1 && tabs[0].group === null;
       return tabs.length === 1 && tabs[0].group?.title === "E2E group" && tabs[0].group.color === "purple";
     },
     90_000,
   );
   check(
-    keepsGroups
+    bothKeepGroups
       ? "tab groups (automatic): a grouped tab in A opens once in B, in a group with the same title and color"
       : "tab groups (automatic): a grouped tab in A opens once in B, without a group",
     grouped === true,
@@ -1382,7 +1384,7 @@ try {
   );
 
   // Changes to the group in A reach B's group.
-  if (keepsGroups) {
+  if (bothKeepGroups) {
     await a.sw.evaluate(async (url) => {
       const [tab] = (await chrome.tabs.query({})).filter((t) => t.url === url);
       await chrome.tabGroups.update(tab.groupId, { title: "E2E group renamed", color: "green", collapsed: true });
