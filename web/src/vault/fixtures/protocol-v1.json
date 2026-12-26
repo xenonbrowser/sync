@@ -31,6 +31,19 @@
     { "name": "wrong transport", "selected": "hosted", "offer": "hosted", "patch": { "transport": "websocket" }, "expect": "unsupported" },
     { "name": "hosted history forbidden", "selected": "hosted", "offer": "hosted", "patch": { "history": true }, "expect": "unsupported" }
   ],
+  "endpoints": [
+    { "name": "a domain", "typed": "https://sync.example.com", "version": "https://sync.example.com/api/xenon/v1/version", "live": "wss://sync.example.com/api/xenon/v1/ws" },
+    { "name": "a final slash and the spaces of a paste", "typed": " https://sync.example.com/ ", "version": "https://sync.example.com/api/xenon/v1/version", "live": "wss://sync.example.com/api/xenon/v1/ws" },
+    { "name": "a port of its own", "typed": "https://sync.example.com:8443", "version": "https://sync.example.com:8443/api/xenon/v1/version", "live": "wss://sync.example.com:8443/api/xenon/v1/ws" },
+    { "name": "this computer by name", "typed": "http://localhost:5173", "version": "http://localhost:5173/api/xenon/v1/version", "live": "ws://localhost:5173/api/xenon/v1/ws" },
+    { "name": "this computer by IPv4 address", "typed": "http://127.0.0.1:8080", "version": "http://127.0.0.1:8080/api/xenon/v1/version", "live": "ws://127.0.0.1:8080/api/xenon/v1/ws" },
+    { "name": "this computer by IPv6 address", "typed": "http://[::1]:8080", "version": "http://[::1]:8080/api/xenon/v1/version", "live": "ws://[::1]:8080/api/xenon/v1/ws" },
+    { "name": "plain HTTP to a domain", "typed": "http://sync.example.com", "expect": "insecure" },
+    { "name": "plain HTTP on the local network", "typed": "http://192.168.1.10:5173", "expect": "insecure" },
+    { "name": "a name that only starts with localhost", "typed": "http://localhost.example.com", "expect": "insecure" },
+    { "name": "no scheme", "typed": "sync.example.com", "expect": "invalid" },
+    { "name": "nothing", "typed": "", "expect": "invalid" }
+  ],
   "customAccount": {
     "_comment": "Synthetic derivation inputs from crypto/index.test.ts. Only registration goes on the wire. Fixed wrap nonces 40..57 and 60..77 hex.",
     "password": "correct horse battery staple",

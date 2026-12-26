@@ -122,7 +122,8 @@ export function onTabSend(handler: TabSendHandler): void {
   tabSendHandler = handler;
 }
 
-function wsUrlFor(serverUrl: string): string {
+/** Where the live connection to a server of your own is. */
+export function wsUrlFor(serverUrl: string): string {
   const url = new URL(serverUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = `${url.pathname.replace(/\/$/, "")}${SYNC_API_PATH}/ws`;

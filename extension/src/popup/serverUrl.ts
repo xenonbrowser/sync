@@ -12,3 +12,10 @@ export function assertSecureServerUrl(serverUrl: string): void {
     "The Server URL must use https:// (http:// is only allowed for localhost, 127.0.0.1 or [::1]).",
   );
 }
+
+/** The server address in what the user typed. */
+export function serverUrlFrom(typed: string): string {
+  const serverUrl = typed.trim().replace(/\/$/, "");
+  assertSecureServerUrl(serverUrl);
+  return serverUrl;
+}

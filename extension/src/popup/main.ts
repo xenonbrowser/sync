@@ -43,7 +43,7 @@ import {
   signApproval,
 } from "../crypto";
 import { retentionCutoffMs } from "../util/retention";
-import { assertSecureServerUrl, InsecureServerUrlError } from "./serverUrl";
+import { assertSecureServerUrl, InsecureServerUrlError, serverUrlFrom } from "./serverUrl";
 import {
   aboutHtml,
   app,
@@ -589,15 +589,15 @@ async function renderSetup(): Promise<void> {
     submitButton?.setAttribute("disabled", "");
 
     try {
-      const serverUrl = inputById("serverUrl").value.replace(/\/$/, "");
       const email = inputById("email").value;
       const password = inputById("password").value;
       const deviceName = inputById("deviceName").value;
 
       setStatus(status, "");
+      let serverUrl: string;
       let origins: string[];
       try {
-        assertSecureServerUrl(serverUrl);
+        serverUrl = serverUrlFrom(inputById("serverUrl").value);
         origins = hostPermissionOrigins(serverUrl);
       } catch (err) {
         showError(status, err instanceof InsecureServerUrlError ? t("setup_insecureUrl") : t("setup_serverUrlInvalid"));
@@ -626,7 +626,6 @@ async function renderSetup(): Promise<void> {
 
   document.getElementById("device-login")?.addEventListener("click", async () => {
     if (connectInFlight) return;
-    const serverUrl = inputById("serverUrl").value.replace(/\/$/, "");
     const email = inputById("email").value;
     const deviceName = inputById("deviceName").value;
 
@@ -635,9 +634,10 @@ async function renderSetup(): Promise<void> {
       showError(status, t("setup_emailAndName"));
       return;
     }
+    let serverUrl: string;
     let origins: string[];
     try {
-      assertSecureServerUrl(serverUrl);
+      serverUrl = serverUrlFrom(inputById("serverUrl").value);
       origins = hostPermissionOrigins(serverUrl);
     } catch (err) {
       showError(status, err instanceof InsecureServerUrlError ? t("setup_insecureUrl") : t("setup_serverUrlInvalid"));
