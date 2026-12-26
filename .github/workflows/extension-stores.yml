@@ -1,0 +1,499 @@
+name: Extension stores
+run-name: Extension stores ${{ inputs.tag }}
+
+# The one place that talks to the extension stores (docs/releasing.md). release.yml calls it to submit a stable version.
+# Dispatched by hand it only reads: it asks the stores how a released version stands and writes that into the release's
+# manifest, xenon-sync-extension-<version>.json.
+#
+# A job that can read a store's credentials runs nothing from the repository: it checks nothing out and installs
+# nothing, and it sends only files whose digest the manifest has. So its scripts are here and not in .github/scripts.
+# conformance/stores.test.mjs runs them against recorded answers.
+on:
+  workflow_call:
+    inputs:
+      tag: { required: true, type: string }
+      sha: { description: The commit the packages were built from, required: true, type: string }
+      submit: { required: true, type: boolean }
+  workflow_dispatch:
+    inputs:
+      tag: { description: "Released version to look up, such as v1.2.3", required: true, type: string }
+      opera:
+        description: What Opera's developer page says about this version. Opera has no API to ask
+        type: choice
+        options: [unchanged, submitted, under-review, rejected, public]
+      opera_url: { description: "With public: the address of the listing on addons.opera.com", type: string }
+
+permissions:
+  contents: read
+
+# Two runs for one version would each write what the other has not read.
+concurrency:
+  group: extension-stores-${{ inputs.tag }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  chrome:
+    name: Chrome Web Store
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: chrome-web-store
+    steps:
+      # A release's packages come from its own run, and a released version's from its GitHub release.
+      - &built
+        if: inputs.submit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xenon-sync-extension
+      - &released
+        if: ${{ !inputs.submit }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'xenon-sync-extension-*'
+
+      # Holds no credentials. Everything after it uses only files that passed here.
+      - &check
+        name: Check the packages
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]] ||
+            fail "Stores are reached only from a run started by hand on main."
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$TAG is not a stable version. A prerelease is never in a store."
+          version="${TAG#v}"
+          manifest="xenon-sync-extension-$version.json"
+          [[ -f "$manifest" ]] || fail "$TAG has no $manifest."
+          jq -e --arg version "$version" --arg sha "$SHA" '
+            .schema == 1 and .version == $version and ($sha == "" or .revision == $sha)
+            and all(.targets[]; .version == $version and all(.stores[]; has("id") and has("state") and has("url")))
+          ' "$manifest" > /dev/null || fail "$manifest is not of version $version at the released commit."
+          for name in chromium firefox source; do
+            file="xenon-sync-extension-$name-$version.zip"
+            digest="$(sha256sum "$file" | cut -d ' ' -f 1)"
+            jq -e --arg name "$name" --arg file "$file" --arg digest "$digest" '
+              (.targets + {source})[$name] | .file == $file and .sha256 == $digest
+            ' "$manifest" > /dev/null || fail "$file is not the package $manifest describes."
+            [[ "$name" != source ]] || continue
+            unzip -p "$file" manifest.json | jq -e --arg version "$version" --argjson stores \
+              "$(jq --arg name "$name" '.targets[$name].stores' "$manifest")" '
+              .version == $version and .browser_specific_settings.gecko.id == $stores["firefox-amo"].id
+            ' > /dev/null || fail "$file has another version or add-on ID than $manifest."
+          done
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # Uploads the Chromium package and submits it for a staged publication: once Chrome approves it, someone still
+      # has to press Publish in the developer dashboard, so a compromised release cannot reach users alone.
+      - name: Submit or look up
+        env:
+          SUBMIT: ${{ inputs.submit }}
+          STORE_SUBMISSIONS: ${{ vars.STORE_SUBMISSIONS }}
+          CHROME_EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID }}
+          CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID }}
+          CHROME_SERVICE_ACCOUNT_KEY: ${{ secrets.CHROME_SERVICE_ACCOUNT_KEY }}
+        run: |
+          fail() { echo "::error::$1" >&2; exit 1; }
+          # What is known by now, for the manifest. Later steps get it even when this one fails.
+          record() {
+            jq -n --arg id "$CHROME_EXTENSION_ID" --arg state "$1" --arg url "$listing" '
+              {"chrome-web-store": {$id, $state, url: (if $state == "public" then $url else null end)}}
+            ' > store-state-chrome.json
+            echo "Chrome Web Store: $VERSION is $1" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          # Prints the body. A failed request shows only the store's own message, never a header or the whole answer.
+          call() {
+            local method="$1" url="$2" status
+            shift 2
+            status=$(curl -sS -o response.json -w '%{http_code}' -X "$method" "$@" "$url") ||
+              { status=000; echo '{}' > response.json; }
+            if [[ "$status" != 2* ]]; then
+              fail "$method $url: HTTP $status $(jq -r '.error.message? // .error_description? // empty' response.json)"
+            fi
+            cat response.json
+          }
+
+          if [[ "$SUBMIT" == true && "$STORE_SUBMISSIONS" != enabled ]]; then
+            echo "::notice::Nothing was sent to Chrome Web Store: STORE_SUBMISSIONS is not 'enabled' in its environment."
+            exit 0
+          fi
+          for name in CHROME_EXTENSION_ID CHROME_PUBLISHER_ID CHROME_SERVICE_ACCOUNT_KEY; do
+            [[ -z "${!name}" ]] || continue
+            [[ "$SUBMIT" != true ]] || fail "The chrome-web-store environment has no $name."
+            echo "::notice::Chrome Web Store was not asked: its environment has no $name."
+            exit 0
+          done
+
+          # The item is created by hand, once. targets.ts then has its ID, and this environment must mean the same item.
+          expected=$(jq -r '.targets.chromium.stores["chrome-web-store"].id // empty' "xenon-sync-extension-$VERSION.json")
+          if [[ -z "$expected" && "$SUBMIT" == true ]]; then
+            fail "extension/targets.ts has no Chrome Web Store ID. Make the first submission by hand, then add its ID."
+          fi
+          [[ "${expected:-$CHROME_EXTENSION_ID}" == "$CHROME_EXTENSION_ID" ]] ||
+            fail "CHROME_EXTENSION_ID is not the item in extension/targets.ts."
+          listing="https://chromewebstore.google.com/detail/$CHROME_EXTENSION_ID"
+
+          # A service account signs its own request for an access token (RFC 7523).
+          b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          scope=https://www.googleapis.com/auth/chromewebstore
+          [[ "$SUBMIT" == true ]] || scope+=.readonly
+          claims=$(jq -ce --arg scope "$scope" --argjson now "$(date +%s)" '
+            {iss: .client_email, $scope, aud: "https://oauth2.googleapis.com/token", iat: $now, exp: ($now + 600)}
+          ' <<<"$CHROME_SERVICE_ACCOUNT_KEY")
+          unsigned="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url).$(printf '%s' "$claims" | b64url)"
+          signature=$(printf '%s' "$unsigned" |
+            openssl dgst -sha256 -sign <(jq -r .private_key <<<"$CHROME_SERVICE_ACCOUNT_KEY") -binary | b64url)
+          token=$(call POST https://oauth2.googleapis.com/token \
+            -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer -d "assertion=$unsigned.$signature" |
+            jq -er .access_token) || fail "Google issued no access token."
+          echo "::add-mask::$token"
+          auth=(-H "Authorization: Bearer $token")
+
+          api=https://chromewebstore.googleapis.com
+          item="publishers/$CHROME_PUBLISHER_ID/items/$CHROME_EXTENSION_ID"
+          same_item() { jq -e --arg id "$CHROME_EXTENSION_ID" '.itemId == $id' > /dev/null || fail "Chrome answered for another item."; }
+          status=$(call GET "$api/v2/$item:fetchStatus" "${auth[@]}")
+          same_item <<<"$status"
+
+          # Chrome's word for a submission as ours. Empty when Chrome has none.
+          state_of() {
+            jq -r '
+              {PENDING_REVIEW: "under-review", STAGED: "staged", PUBLISHED: "staged", PUBLISHED_TO_TESTERS: "staged",
+                REJECTED: "rejected", CANCELLED: "configured"}[. // ""] // "submitted"
+            '
+          }
+          # The published revision wins over a later submission of the same version.
+          found=$(jq --arg version "$VERSION" '
+            first((.publishedItemRevisionStatus, .submittedItemRevisionStatus) | objects
+              | select(any(.distributionChannels[]?; .crxVersion == $version)) | .state)
+          ' <<<"$status")
+          state=configured
+          if [[ -n "$found" ]]; then state=$(state_of <<<"$found"); fi
+          # Public means a person without an account can open the listing, not only that Chrome says so.
+          if jq -e .takenDown <<<"$status" > /dev/null; then
+            state=rejected
+          elif [[ "$found" == '"PUBLISHED"' ]]; then
+            page=$(curl -sS -L -o /dev/null -w '%{http_code}' "$listing") || page=000
+            if [[ "$page" == 200 ]]; then state=public; else echo "::warning::$listing answered HTTP $page."; fi
+          fi
+          record "$state"
+
+          [[ "$SUBMIT" == true ]] || exit 0
+          [[ "$state" != rejected ]] || fail "Chrome rejected $VERSION or took the item down. The dashboard says why."
+          # An earlier attempt submitted it. Sending it again would start a second review.
+          [[ "$state" == configured ]] || exit 0
+
+          upload=$(call POST "$api/upload/v2/$item:upload" "${auth[@]}" -T "xenon-sync-extension-chromium-$VERSION.zip")
+          same_item <<<"$upload"
+          uploaded=$(jq -r .uploadState <<<"$upload")
+          for _ in {1..60}; do
+            [[ "$uploaded" == IN_PROGRESS ]] || break
+            sleep 10
+            uploaded=$(call GET "$api/v2/$item:fetchStatus" "${auth[@]}" | jq -r .lastAsyncUploadState)
+          done
+          if [[ "$uploaded" == FAILED ]]; then
+            record rejected
+            fail "Chrome refused the package of $VERSION. The dashboard says why."
+          fi
+          [[ "$uploaded" == SUCCEEDED ]] || fail "Chrome did not finish the upload of $VERSION: $uploaded."
+          jq -e --arg version "$VERSION" '(.crxVersion // $version) == $version' <<<"$upload" > /dev/null ||
+            fail "Chrome read another version than $VERSION from the package."
+
+          published=$(call POST "$api/v2/$item:publish" "${auth[@]}" -H 'Content-Type: application/json' \
+            -d '{"publishType":"STAGED_PUBLISH"}')
+          same_item <<<"$published"
+          state=$(jq .state <<<"$published" | state_of)
+          record "$state"
+          [[ "$state" != rejected ]] || fail "Chrome rejected the submission of $VERSION. The dashboard says why."
+
+      # An upload replaces the one of an earlier attempt.
+      - &state
+        name: Keep the state
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-state-${{ github.job }}
+          path: store-state-*.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 30
+
+  # addons.mozilla.org reviews, signs and publishes what it gets here, with the source its reviewers rebuild. It has no
+  # staging: an approved version goes public by itself.
+  firefox:
+    name: Firefox Add-ons
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: firefox-amo
+    steps:
+      - *built
+      - *released
+      - *check
+      - name: Submit or look up
+        env:
+          SUBMIT: ${{ inputs.submit }}
+          STORE_SUBMISSIONS: ${{ vars.STORE_SUBMISSIONS }}
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          fail() { echo "::error::$1" >&2; exit 1; }
+          # What is known by now, for the manifest. Later steps get it even when this one fails.
+          record() {
+            jq -n --arg id "$guid" --arg state "$1" --arg url "$listing" '
+              {"firefox-amo": {$id, $state, url: (if $state == "public" then $url else null end)}}
+            ' > store-state-firefox.json
+            echo "Firefox Add-ons: $VERSION is $1" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [[ "$SUBMIT" == true && "$STORE_SUBMISSIONS" != enabled ]]; then
+            echo "::notice::Nothing was sent to Firefox Add-ons: STORE_SUBMISSIONS is not 'enabled' in its environment."
+            exit 0
+          fi
+          for name in AMO_JWT_ISSUER AMO_JWT_SECRET; do
+            [[ -z "${!name}" ]] || continue
+            [[ "$SUBMIT" != true ]] || fail "The firefox-amo environment has no $name."
+            echo "::notice::Firefox Add-ons was not asked: its environment has no $name."
+            exit 0
+          done
+
+          api=https://addons.mozilla.org/api/v5/addons
+          zip="xenon-sync-extension-firefox-$VERSION.zip"
+          source="xenon-sync-extension-source-$VERSION.zip"
+          manifest="xenon-sync-extension-$VERSION.json"
+          guid=$(jq -er '.targets.firefox.stores["firefox-amo"].id' "$manifest")
+
+          b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          # A fresh token per call: AMO wants a unique jti and exp <= iat + 5 min.
+          token() {
+            local now header payload sig
+            now=$(date +%s)
+            header=$(printf '%s' '{"alg":"HS256","typ":"JWT"}' | b64url)
+            payload=$(jq -nc --arg iss "$AMO_JWT_ISSUER" --arg jti "$(openssl rand -hex 16)" \
+              --argjson iat "$now" --argjson exp "$((now + 240))" \
+              '{iss: $iss, jti: $jti, iat: $iat, exp: $exp}' | b64url)
+            sig=$(printf '%s' "$header.$payload" | openssl dgst -sha256 -hmac "$AMO_JWT_SECRET" -binary | b64url)
+            printf '%s' "$header.$payload.$sig"
+          }
+          # Leaves the body in response.json and prints the HTTP status.
+          ask() {
+            local method="$1" url="$2"
+            shift 2
+            curl -sS -o response.json -w '%{http_code}' -X "$method" -H "Authorization: JWT $(token)" "$@" "$url" ||
+              { echo '{}' > response.json; echo 000; }
+          }
+          # Prints the body, or fails with AMO's own message.
+          call() {
+            local status
+            status=$(ask "$@")
+            [[ "$status" == 2* ]] || fail "$1 $2: HTTP $status $(jq -c '.detail? // .' response.json | head -c 500)"
+            cat response.json
+          }
+
+          # What everyone sees comes first. Only a listing that is not public needs the account's own view.
+          listing="" current=""
+          seen=$(curl -sS -o listing.json -w '%{http_code}' "$api/addon/$guid/") || seen=000
+          if [[ "$seen" == 200 ]]; then
+            jq -e --arg guid "$guid" '.guid == $guid' listing.json > /dev/null || fail "AMO answered for another add-on."
+            if jq -e '.status == "public" and (.is_disabled | not)' listing.json > /dev/null; then
+              listing=$(jq -er .url listing.json)
+              current=$(jq -r '.current_version.version // empty' listing.json)
+            fi
+          elif [[ "$seen" != 40[134] ]]; then
+            fail "AMO did not show the public listing: HTTP $seen."
+          else
+            case "$(ask GET "$api/addon/$guid/")" in
+              200) ;;
+              404) fail "AMO has no add-on $guid. Make the first submission by hand." ;;
+              *) fail "The AMO listing lookup failed: $(jq -c '.detail? // .' response.json | head -c 500)" ;;
+            esac
+          fi
+
+          # AMO's word for a version as ours. An approved one is public only while it is the one the listing offers.
+          state_of() {
+            local status
+            status=$(jq -r '.file.status // empty')
+            case "$status" in
+              public) if [[ "$current" == "$VERSION" ]]; then echo public; else echo staged; fi ;;
+              unreviewed) echo under-review ;;
+              disabled) echo rejected ;;
+              *) echo submitted ;;
+            esac
+          }
+          version_id=""
+          # AMO accepts a version string in place of a numeric version id.
+          case "$(ask GET "$api/addon/$guid/versions/$VERSION/")" in
+            200)
+              mv response.json version.json
+              jq -e --arg version "$VERSION" '.version == $version and .channel == "listed"' version.json > /dev/null ||
+                fail "AMO answered with another version than a listed $VERSION."
+              version_id=$(jq -er .id version.json)
+              state=$(state_of < version.json)
+              if [[ "$state" == rejected ]]; then
+                record rejected
+                [[ "$SUBMIT" != true ]] || fail "AMO rejected or disabled $VERSION. Fix the cause and release the next version."
+                exit 0
+              fi
+              amo_file_url=$(jq -r '(.file.url | strings) // empty' version.json)
+              if [[ ! "$amo_file_url" =~ ^https://addons\.mozilla\.org/[^[:space:]]+$ ]]; then
+                fail "AMO version $VERSION (id $version_id) returned unexpected file URL '${amo_file_url:-<missing>}'; reconcile on AMO before retrying"
+              fi
+              # Compare canonical archive contents instead of raw file.hash:
+              # AMO rewrites the archive when signing it (adding META-INF/*).
+              dl_status=$(curl -sS -L --proto =https --proto-redir =https -o amo_existing.xpi -w '%{http_code}' \
+                -H "Authorization: JWT $(token)" "$amo_file_url") || dl_status=000
+              [[ "$dl_status" == 2* ]] ||
+                fail "Failed to download AMO version $VERSION (id $version_id) package from $amo_file_url (HTTP $dl_status)"
+              python3 - "$VERSION" "$version_id" amo_existing.xpi "$zip" <<'PY'
+          import hashlib, sys, zipfile
+
+          version, version_id, amo_path, local_path = sys.argv[1:5]
+          amo_signing_files = {
+              "META-INF/manifest.mf",
+              "META-INF/mozilla.sf",
+              "META-INF/mozilla.rsa",
+              "META-INF/cose.manifest",
+              "META-INF/cose.sig",
+          }
+
+          def content_digest(path, ignore):
+              entries = {}
+              try:
+                  with zipfile.ZipFile(path, "r") as zf:
+                      for info in zf.infolist():
+                          if info.is_dir():
+                              continue
+                          name = info.filename
+                          if name in ignore:
+                              continue
+                          if name in entries:
+                              raise SystemExit(f"Duplicate ZIP entry '{name}' in {path}")
+                          if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                              raise SystemExit(f"Unexpected symlink entry '{name}' in {path}")
+                          entries[name] = hashlib.sha256(zf.read(info)).hexdigest()
+              except zipfile.BadZipFile as exc:
+                  raise SystemExit(
+                      f"AMO version {version} (id {version_id}) package check failed for {path}: {exc}"
+                  )
+              h = hashlib.sha256()
+              for name in sorted(entries):
+                  name_bytes = name.encode("utf-8")
+                  h.update(f"{len(name_bytes)}:".encode("ascii") + name_bytes + b":" + entries[name].encode("ascii") + b"\n")
+              return f"sha256:{h.hexdigest()}"
+
+          amo_hash = content_digest(amo_path, amo_signing_files)
+          local_hash = content_digest(local_path, set())
+          if amo_hash != local_hash:
+              raise SystemExit(
+                  f"AMO version {version} (id {version_id}) package contents hash {amo_hash}, "
+                  f"expected {local_hash}; reconcile on AMO before retrying"
+              )
+          PY
+              record "$state"
+              ;;
+            404) record configured ;;
+            *) fail "The AMO version lookup failed: $(jq -c '.detail? // .' response.json | head -c 500)" ;;
+          esac
+          [[ "$SUBMIT" == true ]] || exit 0
+
+          if [[ -z "$version_id" ]]; then
+            uuid=$(call POST "$api/upload/" -F "upload=@$zip" -F channel=listed | jq -er '.uuid')
+
+            # Wait for AMO's validator (usually under a minute).
+            for _ in {1..60}; do
+              upload=$(call GET "$api/upload/$uuid/")
+              [[ "$(jq -r .processed <<<"$upload")" != true ]] || break
+              sleep 10
+            done
+            [[ "$(jq -r .processed <<<"$upload")" == true ]] || fail "AMO did not finish validating upload $uuid in time."
+            if [[ "$(jq -r .valid <<<"$upload")" != true ]]; then
+              record rejected
+              jq '[.validation.messages[]? | select(.type == "error") | {id, message, file, line}]' <<<"$upload" >&2
+              fail "AMO refused the package of $VERSION."
+            fi
+
+            # The license is set below, with the reviewer notes.
+            created=$(call POST "$api/addon/$guid/versions/" -F "upload=$uuid" -F "source=@$source")
+            version_id=$(jq -er .id <<<"$created")
+            state=$(state_of <<<"$created")
+            record "$state"
+            [[ "$state" != rejected ]] || fail "AMO rejected or disabled $VERSION. Fix the cause and release the next version."
+          fi
+
+          # Set on a new and a reused version alike.
+          call PATCH "$api/addon/$guid/versions/$version_id/" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -ce '.listing | {approval_notes: .reviewerNotes, license}' "$manifest")" > /dev/null
+      - *state
+
+  # Puts what the stores said into the manifest: for a release as an artifact that its last job attaches, and for a
+  # version that is out into its GitHub release. A store that was not asked keeps what the manifest says.
+  record:
+    name: Record the states
+    needs: [chrome, firefox]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # to replace the manifest of a release that is out
+    steps:
+      - *built
+      - *released
+      - *check
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: store-state-*
+          merge-multiple: true
+      - name: Write the manifest
+        env:
+          OPERA: ${{ inputs.opera }}
+          OPERA_URL: ${{ inputs.opera_url }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          manifest="xenon-sync-extension-$VERSION.json"
+          # An operator's word is enough for every state but public.
+          if [[ -n "$OPERA" && "$OPERA" != unchanged ]]; then
+            if [[ "$OPERA" == public ]]; then
+              [[ "$OPERA_URL" =~ ^https://addons\.opera\.com/([a-z-]+/)?extensions/details/[A-Za-z0-9_-]+/$ ]] ||
+                fail "opera_url is not a listing on addons.opera.com."
+              page=$(curl -sS -f -L --proto-redir =https "$OPERA_URL") || fail "$OPERA_URL is not public."
+              name=$(jq -er .listing.locales.en.name "$manifest")
+              grep -qF "$name" <<<"$page" || fail "$OPERA_URL is not the listing of $name."
+              grep -qE "(^|[^0-9.])${VERSION//./\\.}([^0-9.]|$)" <<<"$page" || fail "$OPERA_URL does not show $VERSION."
+            fi
+            jq --arg state "$OPERA" --arg url "$OPERA_URL" '
+              .targets.chromium.stores["opera-addons"]
+              | {"opera-addons": {id, $state, url: (if $state == "public" then $url else null end)}}
+            ' "$manifest" > store-state-opera.json
+          fi
+
+          shopt -s nullglob
+          jq --slurpfile states <(cat /dev/null store-state-*.json) '
+            ($states | add // {}) as $states
+            | .targets[].stores |= with_entries(.value = ($states[.key] // .value))
+          ' "$manifest" > updated.json
+          mv updated.json "$manifest"
+          jq -r '.targets[].stores | to_entries[] | "\(.key): \(.value.state) \(.value.url // "")"' "$manifest" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The release's last job attaches it. For a version that is out it is the copy to restore the manifest from.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xenon-sync-extension-manifest
+          path: xenon-sync-extension-${{ env.VERSION }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+      - if: ${{ !inputs.submit }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          # gh deletes the old file first, so a failed upload can leave the release without one.
+          gh release upload "$TAG" "xenon-sync-extension-$VERSION.json" --clobber --repo "$GITHUB_REPOSITORY" || {
+            echo "::error::$TAG may have no manifest now. Restore it from this run's artifact (docs/releasing.md)."
+            exit 1
+          }

@@ -19,7 +19,8 @@ export interface Target {
   /** Put at the top of every script. */
   banner?: string;
   /** The stores this one package goes to, with the extension ID a copy from there has. Chrome and Opera give an item
-   * its ID at the first upload, so null means there is no item yet. An ID never changes once it is set. */
+   * its ID at the first upload, so null means there is no item yet, and a release submits nothing there. An ID never
+   * changes once it is set. */
   stores: Partial<Record<StoreId, string | null>>;
   /** The only sites whose pages can talk to the extension, for the account handoff. */
   handoffOrigins: string[];

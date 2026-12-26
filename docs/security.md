@@ -339,8 +339,8 @@ per-minute cap tuned for login-sized traffic.
 
 ## 8. Release Pipeline
 
-`.github/workflows/release.yml` builds the server and web images, and builds
-and publishes the browser extension (the procedure and one-time setup are in
+`.github/workflows/release.yml` builds the server and web images and the browser
+extension, and has `extension-stores.yml` submit the extension (the procedure and one-time setup are in
 [`releasing.md`](releasing.md)). Because a Web Store update reaches every
 installed copy, the pipeline is set up so that no single compromised step can
 ship one:
@@ -348,17 +348,20 @@ ship one:
 - The extension build runs with read-only repository access and stops when a
   package asks for a permission that `extension/store/listing.json` does not
   explain, names an unknown address or does not rebuild from its source archive.
-  Separate jobs use the store credentials to submit its packaged artifacts. The final job tags the verified commit and attaches those packages to the GitHub release.
-- `publish-chrome-web-store` targets the `chrome-web-store` GitHub
-  environment. Store the
-  `CHROME_CLIENT_ID`, `CHROME_CLIENT_SECRET`, `CHROME_REFRESH_TOKEN`,
-  `CHROME_PUBLISHER_ID` and `CHROME_EXTENSION_ID` secrets there rather than at
-  repo level, add yourself as a required reviewer, and restrict deployment
-  branches to `main` (Settings → Environments). The job also reads repo-level
-  secrets of the same names, so delete those once the environment has them.
-- The publish call uses `STAGED_PUBLISH`: after the store approves an upload,
-  it is staged and must be released with the Publish button in the Web Store
-  developer dashboard.
+  The final job tags the verified commit and attaches those packages to the GitHub release.
+- One job per store holds that store's credentials, from the protected
+  `chrome-web-store` or `firefox-amo` GitHub environment: a required reviewer
+  approves each run, and only `main` can use it. The job checks nothing out and
+  installs nothing, so no code of the repository or its dependencies runs beside
+  the credentials. It sends only packages whose SHA-256 the release's JSON file
+  has, only for a stable version, and only while `STORE_SUBMISSIONS` is `enabled`
+  in that environment. The settings are in
+  [`releasing.md`](releasing.md#set-up-a-store). Keep no repository-level copies.
+- Chrome's job signs in as a service account. A run that only looks a version up
+  asks Google for read-only access.
+- Chrome gets each version as `STAGED_PUBLISH`: after the store approves it, it
+  must be released with the Publish button in the Web Store developer dashboard.
+  Firefox Add-ons has no such step, and publishes what it approves.
 - Releases are serialized. Pull request CI runs independently.
 
 ## 9. Non-Goals

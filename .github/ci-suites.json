@@ -35,6 +35,8 @@
       "paths": [
         ".github/workflows/deploy-staging.yml",
         ".github/workflows/promote-production.yml",
+        ".github/workflows/release.yml",
+        ".github/workflows/extension-stores.yml",
         ".github/scripts/check-deploy-commit.sh",
         ".github/scripts/promote-vercel.sh",
         ".github/scripts/smoke-hosted.sh"
@@ -65,7 +67,6 @@
         ".github/pull_request_template.md",
         ".github/dependabot.yml",
         ".github/scripts/**",
-        ".github/workflows/release.yml",
         ".github/workflows/readiness.yml",
         ".github/workflows/release-freeze.yml"
       ],
