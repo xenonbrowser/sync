@@ -28,7 +28,7 @@
     "fake-indexeddb": "^6.2.8",
     "playwright-core": "^1.65.1",
     "typescript": "^7.0.2",
-    "vite": "^8.4.0",
+    "vite": "^8.4.5",
     "vitest": "^5.1.2"
   }
 }

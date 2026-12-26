@@ -16,7 +16,7 @@
     "@xenonbrowser/design": "catalog:",
     "convex-test": "0.0.76",
     "typescript": "^7.0.2",
-    "vite": "^8.4.0",
+    "vite": "^8.4.5",
     "vitest": "^5.1.2"
   }
 }
